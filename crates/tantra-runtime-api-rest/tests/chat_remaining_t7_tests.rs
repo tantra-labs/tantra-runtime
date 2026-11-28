@@ -220,10 +220,7 @@ async fn trade_intent_sink_enqueues_into_the_jobs_registry() {
     let (_dir, registry) = new_registry();
     let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(gate(true)), "ops-algo");
 
-    let status = sink
-        .propose_trade(&intent(), &IntentOrigin::default())
-        .await
-        .unwrap();
+    let status = sink.propose_trade(&intent(), &session("s0")).await.unwrap();
     assert_eq!(status.state, TradeIntentState::PendingApproval);
     assert!(status.intent_id.is_some());
 
@@ -249,10 +246,7 @@ async fn trade_intent_sink_refuses_unregistered_algo_without_touching_live_count
     let (_dir, registry) = new_registry();
     let engine = gate(false);
     let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(engine.clone()), "ops-algo");
-    let status = sink
-        .propose_trade(&intent(), &IntentOrigin::default())
-        .await
-        .unwrap();
+    let status = sink.propose_trade(&intent(), &session("s0")).await.unwrap();
     assert_eq!(status.state, TradeIntentState::RiskRejected);
     assert!(status.intent_id.is_none());
     assert!(registry.lock().unwrap().list_jobs().is_empty());
@@ -263,10 +257,26 @@ async fn trade_intent_sink_refuses_unregistered_algo_without_touching_live_count
 async fn trade_intent_sink_fails_closed_without_a_gate() {
     let (_dir, registry) = new_registry();
     let sink = FeedTradeIntentSink::new(Some(registry.clone()), None, "ops-algo");
-    let res = sink
-        .propose_trade(&intent(), &IntentOrigin::default())
-        .await;
+    let res = sink.propose_trade(&intent(), &session("s0")).await;
     assert!(res.is_err());
+    assert!(registry.lock().unwrap().list_jobs().is_empty());
+}
+
+fn session(id: &str) -> IntentOrigin {
+    IntentOrigin {
+        session_id: Some(id.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn trade_intent_sink_refuses_intents_without_a_session() {
+    let (_dir, registry) = new_registry();
+    let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(gate(true)), "ops-algo");
+    let status = sink
+        .propose_trade(&intent(), &IntentOrigin::default())
+        .await
+        .unwrap();
+    assert_eq!(status.state, TradeIntentState::RiskRejected);
     assert!(registry.lock().unwrap().list_jobs().is_empty());
 }
 

@@ -92,6 +92,17 @@ impl TradeIntentSink for FeedTradeIntentSink {
                 "pre-trade risk gate not wired for chat trade intents; see tantra-agent gap 0012",
             ));
         };
+        // Every intent must be attributable to a chat session so the per-session pending cap
+        // applies; an unattributed intent is refused rather than counted only globally.
+        if origin
+            .session_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Ok(rejected(
+                "trade intents require a chat session; none was attached".to_string(),
+            ));
+        }
         let decision = match intent.to_decision(&self.algo_id) {
             Ok(d) => d,
             Err(e) => return Ok(rejected(format!("invalid trade intent: {e}"))),
