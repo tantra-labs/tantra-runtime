@@ -13,8 +13,13 @@ use tantra_agent_chat_tools::ports::strategy_store::{
     StrategyParameterSpec, StrategySpec, StrategyStore,
 };
 use tantra_agent_chat_tools::ports::tax::TaxReportReader;
-use tantra_agent_chat_tools::ports::trade_intent::{TradeIntent, TradeIntentSink};
-use tantra_core::{AccountId, Currency, Exchange, InstrumentId, InstrumentKind, Price, Quantity};
+use tantra_agent_chat_tools::ports::trade_intent::{
+    IntentOrderType, IntentOrigin, TradeIntent, TradeIntentSink, TradeIntentState, TradeMode,
+};
+use tantra_core::{
+    AccountId, Currency, Exchange, InstrumentId, InstrumentKind, OrderSide, Price, Quantity,
+};
+use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_api_rest::chat_strategy_store::FeedStrategyStore;
 use tantra_runtime_api_rest::chat_tax::FeedTaxReportReader;
 use tantra_runtime_api_rest::chat_trade::FeedTradeIntentSink;
@@ -176,45 +181,113 @@ async fn strategy_store_answers_crud() {
     assert!(store.get_strategy("turtle_breakout").await.is_err());
 }
 
-#[tokio::test]
-async fn trade_intent_sink_enqueues_into_the_jobs_registry() {
+fn gate(register: bool) -> Arc<Mutex<RiskEngine>> {
+    let mut e = RiskEngine::new(
+        RiskLimits {
+            strictness: tantra_risk::RiskStrictness::Permissive,
+            ..RiskLimits::default()
+        },
+        OtrConfig::default(),
+    );
+    if register {
+        e.register_algo("ops-algo");
+    }
+    Arc::new(Mutex::new(e))
+}
+
+fn intent() -> TradeIntent {
+    TradeIntent::new(
+        iid(),
+        OrderSide::Buy,
+        IntentOrderType::Market,
+        Quantity::try_new(dec!(25)).unwrap(),
+        None,
+        TradeMode::Paper,
+        Some("test intent".to_string()),
+    )
+    .unwrap()
+}
+
+fn new_registry() -> (tempfile::TempDir, Arc<Mutex<FileJobRegistry>>) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("jobs.json");
     let registry = Arc::new(Mutex::new(FileJobRegistry::load_or_create(&path).unwrap()));
-    let sink = FeedTradeIntentSink::new(Some(registry.clone()));
+    (dir, registry)
+}
+
+#[tokio::test]
+async fn trade_intent_sink_enqueues_into_the_jobs_registry() {
+    let (_dir, registry) = new_registry();
+    let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(gate(true)), "ops-algo");
 
     let status = sink
-        .propose_trade(&TradeIntent {
-            algo_id: "my-algo-1".to_string(),
-            instrument: iid(),
-            side: "buy".to_string(),
-            order_type: "market".to_string(),
-            quantity: Quantity::try_new(dec!(25)).unwrap(),
-            price: None,
-            paper_trading: true,
-            rationale: Some("test intent".to_string()),
-        })
+        .propose_trade(&intent(), &IntentOrigin::default())
         .await
         .unwrap();
-
-    assert_eq!(status.status, "pending_approval");
+    assert_eq!(status.state, TradeIntentState::PendingApproval);
+    assert!(status.intent_id.is_some());
 
     let registry = registry.lock().unwrap();
     let jobs = registry.list_jobs();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].status, JobStatus::PendingApproval);
+    let m = &jobs[0].metadata;
+    assert_eq!(m.get("kind").map(String::as_str), Some("trade-intent"));
+    assert_eq!(m.get("algo_id").map(String::as_str), Some("ops-algo"));
+    assert_eq!(m.get("mode").map(String::as_str), Some("paper"));
+    assert_eq!(m.get("x-papertrading").map(String::as_str), Some("true"));
+    assert_eq!(m.get("instrument").map(String::as_str), Some("NSE:X"));
     assert_eq!(
-        jobs[0].metadata.get("kind").map(String::as_str),
-        Some("trade-intent")
+        m.get("model_rationale").map(String::as_str),
+        Some("test intent")
     );
-    assert_eq!(
-        jobs[0].metadata.get("x-papertrading").map(String::as_str),
-        Some("true")
-    );
-    assert_eq!(
-        jobs[0].metadata.get("instrument").map(String::as_str),
-        Some("NSE:X")
-    );
+    assert!(!jobs[0].goal.contains("test intent"));
+}
+
+#[tokio::test]
+async fn trade_intent_sink_refuses_unregistered_algo_without_touching_live_counters() {
+    let (_dir, registry) = new_registry();
+    let engine = gate(false);
+    let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(engine.clone()), "ops-algo");
+    let status = sink
+        .propose_trade(&intent(), &IntentOrigin::default())
+        .await
+        .unwrap();
+    assert_eq!(status.state, TradeIntentState::RiskRejected);
+    assert!(status.intent_id.is_none());
+    assert!(registry.lock().unwrap().list_jobs().is_empty());
+    assert_eq!(engine.lock().unwrap().total_refusals(), 0);
+}
+
+#[tokio::test]
+async fn trade_intent_sink_fails_closed_without_a_gate() {
+    let (_dir, registry) = new_registry();
+    let sink = FeedTradeIntentSink::new(Some(registry.clone()), None, "ops-algo");
+    let res = sink
+        .propose_trade(&intent(), &IntentOrigin::default())
+        .await;
+    assert!(res.is_err());
+    assert!(registry.lock().unwrap().list_jobs().is_empty());
+}
+
+#[tokio::test]
+async fn trade_intent_sink_caps_pending_intents_per_session() {
+    let (_dir, registry) = new_registry();
+    let sink = FeedTradeIntentSink::new(Some(registry.clone()), Some(gate(true)), "ops-algo");
+    let s1 = IntentOrigin {
+        session_id: Some("s1".into()),
+    };
+    for _ in 0..5 {
+        let st = sink.propose_trade(&intent(), &s1).await.unwrap();
+        assert_eq!(st.state, TradeIntentState::PendingApproval);
+    }
+    let st = sink.propose_trade(&intent(), &s1).await.unwrap();
+    assert_eq!(st.state, TradeIntentState::RiskRejected);
+    let s2 = IntentOrigin {
+        session_id: Some("s2".into()),
+    };
+    let st = sink.propose_trade(&intent(), &s2).await.unwrap();
+    assert_eq!(st.state, TradeIntentState::PendingApproval);
 }
 
 fn v2(uri: &str) -> String {

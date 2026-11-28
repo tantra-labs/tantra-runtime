@@ -402,7 +402,7 @@ impl ChatRuntime {
         // exists in this runtime yet (real feeds remain `tantra-market` gaps 0001/0002), so
         // `quote` honestly falls back to the bid/ask midpoint until one is attached.
         let mut snapshot =
-            FeedSnapshotSource::new(instruments.clone()).with_risk_engine(risk_engine);
+            FeedSnapshotSource::new(instruments.clone()).with_risk_engine(risk_engine.clone());
         if let Some(regime_instrument) = std::env::var("TANTRA_REGIME_INSTRUMENT")
             .ok()
             .and_then(|raw| crate::chat_market::parse_instrument(&raw))
@@ -478,7 +478,11 @@ impl ChatRuntime {
         // and the strategy store answers `strategy_manage` CRUD from an in-memory store (see
         // `crate::chat_trade` / `crate::chat_strategy_store`).
         let trade_sink: Arc<dyn tantra_agent_chat_tools::ports::trade_intent::TradeIntentSink> =
-            Arc::new(crate::chat_trade::FeedTradeIntentSink::new(jobs_registry()));
+            Arc::new(crate::chat_trade::FeedTradeIntentSink::new(
+                jobs_registry(),
+                Some(risk_engine.clone()),
+                crate::orders::REST_ALGO_ID,
+            ));
         let strategy_store: Arc<dyn tantra_agent_chat_tools::ports::strategy_store::StrategyStore> =
             Arc::new(crate::chat_strategy_store::FeedStrategyStore::new());
         tantra_agent_chat_tools::catalog::register_trade_tools(

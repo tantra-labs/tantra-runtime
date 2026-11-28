@@ -1,38 +1,63 @@
 //! Trade-intent sink adapter for the chat tool catalog's `propose_trade` tool
 //! (agent plan 0007 Track 5 Phase 12, NoFX approval-queue pattern; docs/gaps/0007 item 17).
+//!
+//! This sink is the composition root for chat trade intents: it injects the
+//! operator-registered algo id (the model never chooses it), runs a dry-run pre-trade risk
+//! check on a CLONE of the shared engine (never mutating live OTR/refusal counters), refuses
+//! before queueing, and holds every intent — paper or live — for human approval. Closes
+//! `tantra-agent/docs/gaps/0012`.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use tantra_agent_chat_tools::ports::error::PortError;
 use tantra_agent_chat_tools::ports::trade_intent::{
-    TradeIntent, TradeIntentSink, TradeIntentStatus,
+    IntentOrderType, IntentOrigin, MAX_RATIONALE_CHARS, TradeIntent, TradeIntentSink,
+    TradeIntentState, TradeIntentStatus, TradeMode,
 };
+use tantra_risk::RiskEngine;
 use tantra_runtime_jobs::{ApprovalPolicy, CronSchedule, FileJobRegistry, JobSpec, JobStatus};
 
 /// Cron that never fires (31 Feb) — intent jobs are not scheduled; an operator executes them.
 const NEVER_CRON: &str = "0 0 31 2 *";
 
-/// Trade-intent adapter (docs/gaps/0007 item 17): a validated intent enqueues into the
-/// `FileJobRegistry`-backed approval queue as a `PendingApproval` job — the NoFX human gate,
-/// visible to operators through the jobs registry/CLI. `paper_trading` intents additionally
-/// carry the `x-papertrading` metadata flag that marks them for the paper sandbox when an
-/// operator executes the job. Never an autonomous live dispatch (untrusted-AI principle); a
-/// missing registry answers the explicit gap citation rather than a fabricated confirmation.
+/// Global cap on pending trade-intent jobs.
+pub const MAX_PENDING_INTENTS: usize = 50;
+/// Per-chat-session cap on pending trade-intent jobs.
+pub const MAX_PENDING_INTENTS_PER_SESSION: usize = 5;
+
+/// Trade-intent adapter: a validated, risk-dry-run-checked intent enqueues into the
+/// `FileJobRegistry`-backed approval queue as a `PendingApproval` job — the NoFX human gate.
+/// Never an autonomous dispatch (untrusted-AI principle); a missing registry or risk gate
+/// fails closed with an explicit unavailable error.
 pub struct FeedTradeIntentSink {
     registry: Option<Arc<Mutex<FileJobRegistry>>>,
+    gate: Option<Arc<Mutex<RiskEngine>>>,
+    algo_id: String,
 }
 
 impl FeedTradeIntentSink {
-    /// Builds the trade-intent adapter over the runtime's jobs registry.
-    pub fn new(registry: Option<Arc<Mutex<FileJobRegistry>>>) -> Self {
-        Self { registry }
+    /// Builds the trade-intent adapter over the jobs registry, the shared risk engine and the
+    /// operator-registered algo id.
+    pub fn new(
+        registry: Option<Arc<Mutex<FileJobRegistry>>>,
+        gate: Option<Arc<Mutex<RiskEngine>>>,
+        algo_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            registry,
+            gate,
+            algo_id: algo_id.into(),
+        }
     }
 
-    /// Builds a trade-intent adapter with no registry — every call answers its explicit gap
-    /// citation (defensive; the runtime wires the real registry when one is configured).
+    /// Builds an adapter with nothing wired — every call answers its explicit gap citation.
     pub fn stub() -> Self {
-        Self { registry: None }
+        Self {
+            registry: None,
+            gate: None,
+            algo_id: String::new(),
+        }
     }
 }
 
@@ -42,82 +67,143 @@ impl Default for FeedTradeIntentSink {
     }
 }
 
+fn rejected(message: String) -> TradeIntentStatus {
+    TradeIntentStatus {
+        intent_id: None,
+        state: TradeIntentState::RiskRejected,
+        message,
+    }
+}
+
 #[async_trait]
 impl TradeIntentSink for FeedTradeIntentSink {
-    async fn propose_trade(&self, intent: &TradeIntent) -> Result<TradeIntentStatus, PortError> {
+    async fn propose_trade(
+        &self,
+        intent: &TradeIntent,
+        origin: &IntentOrigin,
+    ) -> Result<TradeIntentStatus, PortError> {
         let Some(registry) = &self.registry else {
             return Err(PortError::unavailable(
                 "trade-intent approval queue not wired; see tantra-runtime/docs/gaps/0007 item 17",
             ));
         };
+        let Some(gate) = &self.gate else {
+            return Err(PortError::unavailable(
+                "pre-trade risk gate not wired for chat trade intents; see tantra-agent gap 0012",
+            ));
+        };
+        let decision = match intent.to_decision(&self.algo_id) {
+            Ok(d) => d,
+            Err(e) => return Ok(rejected(format!("invalid trade intent: {e}"))),
+        };
+        // Dry run on a clone so live OTR/refusal counters are untouched.
+        let mut engine = gate.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // Adapter boundary: the wall-clock read is allowed here (domain crates stay clock-free).
+        if let Err(refusal) = engine.check_decision(&decision, chrono::Utc::now()) {
+            return Ok(rejected(format!(
+                "refused by the pre-trade risk gate: {refusal}"
+            )));
+        }
+
         let schedule = CronSchedule::new(NEVER_CRON)
             .map_err(|e| PortError::internal(format!("invalid never-cron: {e}")))?;
+        let side = format!("{:?}", intent.side()).to_uppercase();
+        let order_type = match intent.order_type() {
+            IntentOrderType::Market => "market",
+            IntentOrderType::Limit => "limit",
+        };
+        let (mode, paper) = match intent.mode() {
+            TradeMode::Paper => ("paper", true),
+            TradeMode::Live => ("live", false),
+        };
         let mut spec = JobSpec::new(
-            format!(
-                "trade-intent-{}-{}",
-                intent.instrument.symbol(),
-                intent.side
-            ),
+            format!("trade-intent-{}-{side}", intent.instrument().symbol()),
             schedule,
         );
         // Unique name (the registry refuses duplicate names): stamp the minted job id in.
         spec.name = format!(
-            "trade-intent-{}-{}-{}",
-            intent.instrument.symbol(),
-            intent.side,
+            "trade-intent-{}-{side}-{}",
+            intent.instrument().symbol(),
             spec.id
         );
+        // Typed fields only — the model-authored rationale never enters the goal text.
+        let price_text = intent
+            .limit_price()
+            .map(|p| format!(" @ {}", p.value()))
+            .unwrap_or_default();
         spec.goal = format!(
-            "{} {} {} {} of {} (algo {})",
-            if intent.paper_trading {
-                "paper"
-            } else {
-                "live"
-            },
-            intent.side,
-            intent.order_type,
-            intent.quantity.value(),
-            intent.instrument,
-            intent.algo_id,
+            "{mode} {side} {order_type} {} of {}{price_text} (algo {})",
+            intent.quantity().value(),
+            intent.instrument(),
+            self.algo_id,
         );
         spec.status = JobStatus::PendingApproval;
         spec.approval_policy = ApprovalPolicy::Manual;
         spec.enabled = false;
-        spec.metadata
-            .insert("kind".to_string(), "trade-intent".to_string());
-        spec.metadata
-            .insert("instrument".to_string(), intent.instrument.to_string());
-        spec.metadata
-            .insert("side".to_string(), intent.side.clone());
-        spec.metadata
-            .insert("order_type".to_string(), intent.order_type.clone());
-        spec.metadata
-            .insert("quantity".to_string(), intent.quantity.value().to_string());
-        if let Some(price) = intent.price {
-            spec.metadata
-                .insert("price".to_string(), price.value().to_string());
+        let meta = &mut spec.metadata;
+        meta.insert("kind".to_string(), "trade-intent".to_string());
+        meta.insert("instrument".to_string(), intent.instrument().to_string());
+        meta.insert("side".to_string(), side);
+        meta.insert("order_type".to_string(), order_type.to_string());
+        meta.insert(
+            "quantity".to_string(),
+            intent.quantity().value().to_string(),
+        );
+        if let Some(price) = intent.limit_price() {
+            meta.insert("price".to_string(), price.value().to_string());
         }
-        if intent.paper_trading {
-            spec.metadata
-                .insert("x-papertrading".to_string(), "true".to_string());
+        meta.insert("mode".to_string(), mode.to_string());
+        meta.insert("algo_id".to_string(), self.algo_id.clone());
+        if let Some(session) = &origin.session_id {
+            meta.insert("session_id".to_string(), session.clone());
         }
-        if let Some(rationale) = &intent.rationale {
-            spec.metadata
-                .insert("rationale".to_string(), rationale.clone());
+        if paper {
+            meta.insert("x-papertrading".to_string(), "true".to_string());
+        }
+        if let Some(rationale) = intent.rationale() {
+            meta.insert(
+                "model_rationale".to_string(),
+                rationale.chars().take(MAX_RATIONALE_CHARS).collect(),
+            );
         }
 
         let mut registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending: Vec<JobSpec> = registry
+            .list_jobs()
+            .into_iter()
+            .filter(|j| {
+                j.status == JobStatus::PendingApproval
+                    && j.metadata.get("kind").map(String::as_str) == Some("trade-intent")
+            })
+            .collect();
+        if pending.len() >= MAX_PENDING_INTENTS {
+            return Ok(rejected(format!(
+                "too many pending trade intents ({MAX_PENDING_INTENTS}); approve or reject some first"
+            )));
+        }
+        if let Some(session) = &origin.session_id {
+            let in_session = pending
+                .iter()
+                .filter(|j| j.metadata.get("session_id") == Some(session))
+                .count();
+            if in_session >= MAX_PENDING_INTENTS_PER_SESSION {
+                return Ok(rejected(format!(
+                    "too many pending trade intents for this session ({MAX_PENDING_INTENTS_PER_SESSION}); wait for operator review"
+                )));
+            }
+        }
         let id = registry
             .add_job(spec)
             .map_err(|e| PortError::internal(e.to_string()))?;
         Ok(TradeIntentStatus {
-            intent_id: id.to_string(),
-            status: "pending_approval".to_string(),
-            message: if intent.paper_trading {
-                "trade intent queued for paper execution (x-papertrading); operator execution required"
+            intent_id: Some(id.to_string()),
+            state: TradeIntentState::PendingApproval,
+            message: if paper {
+                "paper trade intent held for human approval (PendingApproval); risk dry run passed"
                     .to_string()
             } else {
-                "trade intent held for human approval (PendingApproval)".to_string()
+                "trade intent held for human approval (PendingApproval); risk dry run passed"
+                    .to_string()
             },
         })
     }
