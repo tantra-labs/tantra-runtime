@@ -10,8 +10,9 @@ use tantra_core::{
 };
 use tantra_ledger::portfolio::Product;
 use tantra_runtime_persistence::{
-    Database, PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
-    PortfolioRepository, SqlxPortfolioStore, migrate,
+    DEFAULT_PORTFOLIO_ID, Database, MAX_PORTFOLIOS_PER_USER, PortfolioAccountRecord,
+    PortfolioDocument, PortfolioError, PortfolioHeldPosition, PortfolioRepository,
+    SqlxPortfolioStore, migrate,
 };
 
 async fn store() -> (Database, SqlxPortfolioStore) {
@@ -143,7 +144,7 @@ fn sample() -> PortfolioDocument {
 #[tokio::test]
 async fn get_returns_default_at_revision_zero() {
     let (_db, store) = store().await;
-    let doc = store.get("alice").await.unwrap();
+    let doc = store.get("alice", DEFAULT_PORTFOLIO_ID).await.unwrap();
     assert_eq!(doc, PortfolioDocument::default());
     assert_eq!(doc.revision, 0);
 }
@@ -151,9 +152,12 @@ async fn get_returns_default_at_revision_zero() {
 #[tokio::test]
 async fn put_then_get_round_trips_with_scale() {
     let (_db, store) = store().await;
-    let put = store.put("alice", 0, sample(), at()).await.unwrap();
+    let put = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap();
     assert_eq!(put.revision, 1);
-    let got = store.get("alice").await.unwrap();
+    let got = store.get("alice", DEFAULT_PORTFOLIO_ID).await.unwrap();
     assert_eq!(got, put);
     let mut expected = sample();
     expected.revision = 1;
@@ -176,7 +180,10 @@ async fn put_then_get_round_trips_with_scale() {
 #[tokio::test]
 async fn nonzero_revision_on_missing_row_conflicts() {
     let (_db, store) = store().await;
-    let err = store.put("alice", 3, sample(), at()).await.unwrap_err();
+    let err = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 3, sample(), at())
+        .await
+        .unwrap_err();
     assert!(matches!(
         err,
         PortfolioError::RevisionConflict {
@@ -184,14 +191,27 @@ async fn nonzero_revision_on_missing_row_conflicts() {
             current: 0
         }
     ));
-    assert_eq!(store.get("alice").await.unwrap().revision, 0);
+    assert_eq!(
+        store
+            .get("alice", DEFAULT_PORTFOLIO_ID)
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
 }
 
 #[tokio::test]
 async fn stale_revision_conflicts() {
     let (_db, store) = store().await;
-    store.put("alice", 0, sample(), at()).await.unwrap();
-    let err = store.put("alice", 0, sample(), at()).await.unwrap_err();
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap();
+    let err = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap_err();
     assert!(matches!(
         err,
         PortfolioError::RevisionConflict {
@@ -204,24 +224,40 @@ async fn stale_revision_conflicts() {
 #[tokio::test]
 async fn identical_reput_keeps_revision() {
     let (_db, store) = store().await;
-    store.put("alice", 0, sample(), at()).await.unwrap();
-    let again = store.put("alice", 1, sample(), at()).await.unwrap();
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap();
+    let again = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 1, sample(), at())
+        .await
+        .unwrap();
     assert_eq!(again.revision, 1);
     let mut changed = sample();
     changed.accounts.pop();
-    let next = store.put("alice", 1, changed, at()).await.unwrap();
+    let next = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 1, changed, at())
+        .await
+        .unwrap();
     assert_eq!(next.revision, 2);
 }
 
 #[tokio::test]
 async fn callers_are_isolated() {
     let (_db, store) = store().await;
-    store.put("alice", 0, sample(), at()).await.unwrap();
-    let bob = store.get("bob").await.unwrap();
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap();
+    let bob = store.get("bob", DEFAULT_PORTFOLIO_ID).await.unwrap();
     assert_eq!(bob, PortfolioDocument::default());
     // bob can create his own at revision 0.
     assert_eq!(
-        store.put("bob", 0, sample(), at()).await.unwrap().revision,
+        store
+            .put("bob", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+            .await
+            .unwrap()
+            .revision,
         1
     );
 }
@@ -230,11 +266,13 @@ async fn callers_are_isolated() {
 async fn invalid_user_id_is_rejected() {
     let (_db, store) = store().await;
     assert!(matches!(
-        store.get("../x").await,
+        store.get("../x", DEFAULT_PORTFOLIO_ID).await,
         Err(PortfolioError::InvalidUserId)
     ));
     assert!(matches!(
-        store.put("../x", 0, sample(), at()).await,
+        store
+            .put("../x", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+            .await,
         Err(PortfolioError::InvalidUserId)
     ));
 }
@@ -248,21 +286,37 @@ async fn too_many_accounts_is_too_large() {
             .collect(),
         ..PortfolioDocument::default()
     };
-    let err = store.put("alice", 0, doc, at()).await.unwrap_err();
+    let err = store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, doc, at())
+        .await
+        .unwrap_err();
     assert!(matches!(err, PortfolioError::TooLarge { .. }));
-    assert_eq!(store.get("alice").await.unwrap().revision, 0);
+    assert_eq!(
+        store
+            .get("alice", DEFAULT_PORTFOLIO_ID)
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
 }
 
 #[tokio::test]
 async fn shrinking_put_removes_child_rows() {
     let (db, store) = store().await;
-    store.put("alice", 0, sample(), at()).await.unwrap();
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, sample(), at())
+        .await
+        .unwrap();
     let mut smaller = sample();
     smaller.accounts.truncate(1);
     smaller.accounts[0].positions.truncate(1);
     smaller.trades.truncate(1);
-    store.put("alice", 1, smaller.clone(), at()).await.unwrap();
-    let got = store.get("alice").await.unwrap();
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 1, smaller.clone(), at())
+        .await
+        .unwrap();
+    let got = store.get("alice", DEFAULT_PORTFOLIO_ID).await.unwrap();
     assert_eq!(got.accounts.len(), 1);
     assert_eq!(got.accounts[0].positions.len(), 1);
     assert_eq!(got.trades.len(), 1);
@@ -280,4 +334,107 @@ async fn shrinking_put_removes_child_rows() {
             .unwrap();
         assert_eq!(n, want, "{table}");
     }
+}
+
+#[tokio::test]
+async fn portfolios_of_one_user_are_independent_and_listed_sorted() {
+    let (_db, store) = store().await;
+    store.put("alice", "zeta", 0, sample(), at()).await.unwrap();
+    store.put("alice", "core", 0, sample(), at()).await.unwrap();
+    let mut changed = sample();
+    changed.trades.clear();
+    store.put("alice", "core", 1, changed, at()).await.unwrap();
+    assert_eq!(store.get("alice", "zeta").await.unwrap().revision, 1);
+    assert_eq!(store.get("alice", "core").await.unwrap().revision, 2);
+    assert_eq!(
+        store
+            .get("alice", DEFAULT_PORTFOLIO_ID)
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
+    let list = store.list("alice").await.unwrap();
+    let got: Vec<(&str, u64)> = list
+        .iter()
+        .map(|m| (m.portfolio_id.as_str(), m.revision))
+        .collect();
+    assert_eq!(got, vec![("core", 2), ("zeta", 1)]);
+    assert!(store.list("bob").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn delete_removes_portfolio_and_children() {
+    let (db, store) = store().await;
+    store.put("alice", "core", 0, sample(), at()).await.unwrap();
+    store
+        .put("alice", "other", 0, sample(), at())
+        .await
+        .unwrap();
+    store.delete("alice", "core", 1).await.unwrap();
+    assert_eq!(store.get("alice", "core").await.unwrap().revision, 0);
+    let ids: Vec<String> = store
+        .list("alice")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.portfolio_id)
+        .collect();
+    assert_eq!(ids, vec!["other".to_owned()]);
+    assert_eq!(store.get("alice", "other").await.unwrap().revision, 1);
+    let _ = db;
+}
+
+#[tokio::test]
+async fn delete_stale_revision_conflicts_and_missing_is_not_found() {
+    let (_db, store) = store().await;
+    store.put("alice", "core", 0, sample(), at()).await.unwrap();
+    assert!(matches!(
+        store.delete("alice", "core", 0).await,
+        Err(PortfolioError::RevisionConflict {
+            expected: 0,
+            current: 1
+        })
+    ));
+    assert!(matches!(
+        store.delete("alice", "nope", 0).await,
+        Err(PortfolioError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn invalid_portfolio_id_is_rejected() {
+    let (_db, store) = store().await;
+    assert!(matches!(
+        store.get("alice", "a.b").await,
+        Err(PortfolioError::InvalidPortfolioId)
+    ));
+    assert!(matches!(
+        store.put("alice", "a.b", 0, sample(), at()).await,
+        Err(PortfolioError::InvalidPortfolioId)
+    ));
+    assert!(matches!(
+        store.delete("alice", "", 0).await,
+        Err(PortfolioError::InvalidPortfolioId)
+    ));
+}
+
+#[tokio::test]
+async fn portfolio_count_is_limited_per_user() {
+    let (_db, store) = store().await;
+    for i in 0..MAX_PORTFOLIOS_PER_USER {
+        store
+            .put("alice", &format!("p{i}"), 0, sample(), at())
+            .await
+            .unwrap();
+    }
+    let err = store
+        .put("alice", "extra", 0, sample(), at())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PortfolioError::TooLarge { .. }), "{err:?}");
+    let mut changed = sample();
+    changed.trades.clear();
+    store.put("alice", "p0", 1, changed, at()).await.unwrap();
+    store.put("bob", "extra", 0, sample(), at()).await.unwrap();
 }

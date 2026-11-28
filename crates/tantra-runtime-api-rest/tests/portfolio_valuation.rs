@@ -267,7 +267,7 @@ async fn routes_serve_valued_portfolio() {
         trades: vec![],
     };
     store
-        .put("default", 0, doc, chrono::Utc::now())
+        .put("default", "default", 0, doc, chrono::Utc::now())
         .await
         .unwrap();
 
@@ -333,10 +333,16 @@ async fn file_store_round_trips_and_detects_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let store = FilePortfolioStore::new(dir.path());
     let now = chrono::Utc::now();
-    let put = store.put("alice", 0, simple_doc(), now).await.unwrap();
+    let put = store
+        .put("alice", "default", 0, simple_doc(), now)
+        .await
+        .unwrap();
     assert_eq!(put.revision, 1);
-    assert_eq!(store.get("alice").await.unwrap(), put);
-    let err = store.put("alice", 0, simple_doc(), now).await.unwrap_err();
+    assert_eq!(store.get("alice", "default").await.unwrap(), put);
+    let err = store
+        .put("alice", "default", 0, simple_doc(), now)
+        .await
+        .unwrap_err();
     assert!(matches!(
         err,
         PortfolioError::RevisionConflict {
@@ -345,7 +351,7 @@ async fn file_store_round_trips_and_detects_conflict() {
         }
     ));
     assert!(matches!(
-        store.get("../x").await,
+        store.get("../x", "default").await,
         Err(PortfolioError::InvalidUserId)
     ));
 }
@@ -357,7 +363,7 @@ async fn routes_serve_portfolio_from_sql_repository() {
         .unwrap();
     tantra_runtime_persistence::migrate(&db).await.unwrap();
     let repo = std::sync::Arc::new(SqlxPortfolioStore::new(&db));
-    repo.put("default", 0, simple_doc(), chrono::Utc::now())
+    repo.put("default", "default", 0, simple_doc(), chrono::Utc::now())
         .await
         .unwrap();
 
@@ -378,4 +384,108 @@ async fn routes_serve_portfolio_from_sql_repository() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let data = body.get("data").unwrap_or(&body);
     assert_eq!(dec_of(&data["equity"]), dec!(2101));
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(v) => {
+            req = req.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&v).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn named_portfolio_crud_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = api_router_with(AppState::default().with_portfolios_dir(dir.path()));
+    let body = serde_json::to_value(simple_doc()).unwrap();
+
+    let (status, _) = get(&app, "/api/v2/portfolios/missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get(&app, "/api/v2/portfolios/default").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, put) = send(&app, "PUT", "/api/v2/portfolios/core", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    assert_eq!(put.get("data").unwrap_or(&put)["revision"], 1);
+
+    let (status, stale) = send(&app, "PUT", "/api/v2/portfolios/core", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+
+    let (status, list) = get(&app, "/api/v2/portfolios").await;
+    assert_eq!(status, StatusCode::OK);
+    let data = list.get("data").unwrap_or(&list);
+    assert_eq!(data["portfolios"][0]["portfolio_id"], "core");
+    assert_eq!(data["portfolios"][0]["revision"], 1);
+
+    let (status, _) = get(&app, "/api/v2/portfolios/core").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, doc) = get(&app, "/api/v2/portfolios/core/document").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(doc.get("data").unwrap_or(&doc)["revision"], 1);
+
+    // The singular route is the default portfolio, untouched by `core`.
+    let (status, single) = get(&app, "/api/v2/portfolio").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dec_of(&single.get("data").unwrap_or(&single)["equity"]),
+        dec!(0)
+    );
+
+    let (status, _) = send(&app, "DELETE", "/api/v2/portfolios/core?revision=1", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(&app, "/api/v2/portfolios/core").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&app, "DELETE", "/api/v2/portfolios/core", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn file_store_list_maps_default_and_ignores_other_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FilePortfolioStore::new(dir.path());
+    let now = chrono::Utc::now();
+    store
+        .put("alice", "default", 0, simple_doc(), now)
+        .await
+        .unwrap();
+    store
+        .put("alice", "core", 0, simple_doc(), now)
+        .await
+        .unwrap();
+    store
+        .put("alicex", "default", 0, simple_doc(), now)
+        .await
+        .unwrap();
+    store
+        .put("bob", "core", 0, simple_doc(), now)
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("alice.bad.id.json"), b"{}").unwrap();
+    let ids: Vec<String> = store
+        .list("alice")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.portfolio_id)
+        .collect();
+    assert_eq!(ids, vec!["core".to_owned(), "default".to_owned()]);
+    assert!(store.list("nobody").await.unwrap().is_empty());
 }

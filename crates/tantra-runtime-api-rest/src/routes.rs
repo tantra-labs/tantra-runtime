@@ -219,6 +219,20 @@ fn table() -> RouteTable {
         .get("/portfolio/positions", portfolio::get_positions, READ)
         .get("/portfolio/holdings", portfolio::get_holdings, READ)
         .get("/portfolio/trades", portfolio::get_trades, READ)
+        .get("/portfolios", portfolio::list_portfolios, READ)
+        .get("/portfolios/:id", portfolio::get_portfolio_by_id, READ)
+        .get(
+            "/portfolios/:id/document",
+            portfolio::get_portfolio_document,
+            READ,
+        )
+        .put_capped(
+            "/portfolios/:id",
+            portfolio::put_portfolio,
+            AUTHED,
+            crate::portfolio_store::MAX_PORTFOLIO_BYTES,
+        )
+        .delete("/portfolios/:id", portfolio::delete_portfolio, AUTHED)
         .get("/reports/ledger", get_ledger, READ)
         .get("/reports/tax", get_tax_report, READ)
         .get("/reports/snapshots", get_portfolio_snapshots, READ)

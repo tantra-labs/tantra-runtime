@@ -230,6 +230,31 @@ pub struct TradesResponse {
     pub trades: Vec<Trade>,
 }
 
+/// One stored portfolio in a [`PortfoliosListResponse`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioMetaDto {
+    /// The portfolio id (`[A-Za-z0-9_-]`, 1..=64 bytes).
+    pub portfolio_id: String,
+    /// Stored revision, to send back as the expected revision on update or delete.
+    pub revision: u64,
+    /// Base currency of the portfolio.
+    pub base_currency: Currency,
+}
+
+/// `GET /portfolios` response: the caller's stored portfolios, sorted by id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfoliosListResponse {
+    /// The stored portfolios.
+    pub portfolios: Vec<PortfolioMetaDto>,
+}
+
+/// `DELETE /portfolios/{id}` response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioDeletedResponse {
+    /// The id of the deleted portfolio.
+    pub portfolio_id: String,
+}
+
 /// `GET /portfolio` response: the caller's valued portfolio (plan 0014 / gap 0040).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PortfolioSummaryResponse {

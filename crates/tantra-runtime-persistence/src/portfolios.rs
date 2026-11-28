@@ -32,12 +32,21 @@ pub const MAX_TRADES: usize = 100_000;
 /// The portfolio id every caller's single portfolio uses until multiple portfolios arrive.
 pub const DEFAULT_PORTFOLIO_ID: &str = "default";
 
+/// Most portfolios one user may own.
+pub const MAX_PORTFOLIOS_PER_USER: usize = 50;
+
 /// Why a portfolio operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PortfolioError {
     /// The user id is empty, too long, or has characters outside `[A-Za-z0-9_-]`.
     #[error("invalid user id")]
     InvalidUserId,
+    /// The portfolio id is empty, too long, or has characters outside `[A-Za-z0-9_-]`.
+    #[error("invalid portfolio id")]
+    InvalidPortfolioId,
+    /// No such portfolio is stored.
+    #[error("portfolio not found")]
+    NotFound,
     /// The caller's expected revision is not the stored one.
     #[error("revision conflict: expected {expected}, current {current}")]
     RevisionConflict {
@@ -164,6 +173,22 @@ pub fn is_valid_user_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Whether `id` is a safe portfolio id (same rule as [`is_valid_user_id`]).
+pub fn is_valid_portfolio_id(id: &str) -> bool {
+    is_valid_user_id(id)
+}
+
+/// Summary of one stored portfolio, as listed by [`PortfolioRepository::list`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortfolioMeta {
+    /// The portfolio id.
+    pub portfolio_id: String,
+    /// Stored revision.
+    pub revision: u64,
+    /// Base currency of the portfolio.
+    pub base_currency: Currency,
+}
+
 /// Check the count limits ([`MAX_ACCOUNTS`], [`MAX_POSITIONS_PER_ACCOUNT`], [`MAX_TRADES`]).
 pub fn check_counts(document: &PortfolioDocument) -> Result<()> {
     let too_large = |what: String| Err(PortfolioError::TooLarge { what });
@@ -185,23 +210,32 @@ pub fn check_counts(document: &PortfolioDocument) -> Result<()> {
     Ok(())
 }
 
-/// Async port for the per-caller portfolio document.
+/// Async port for the per-caller named portfolio documents.
 #[async_trait::async_trait]
 pub trait PortfolioRepository: Send + Sync {
     /// The caller's portfolio, or a default one (revision 0) when none is stored.
-    async fn get(&self, user_id: &str) -> Result<PortfolioDocument>;
+    async fn get(&self, user_id: &str, portfolio_id: &str) -> Result<PortfolioDocument>;
 
-    /// Replace the caller's portfolio if `expected_revision` is the stored revision. The stored
+    /// Replace the portfolio if `expected_revision` is the stored revision. The stored
     /// document gets `expected_revision + 1`, whatever revision `document` carries. If
     /// `document` equals the stored one apart from the revision, nothing is written and the
     /// stored document (same revision) is returned. `at` is the caller-injected write time.
+    /// Creating a portfolio beyond [`MAX_PORTFOLIOS_PER_USER`] is `TooLarge`.
     async fn put(
         &self,
         user_id: &str,
+        portfolio_id: &str,
         expected_revision: u64,
         document: PortfolioDocument,
         at: DateTime<Utc>,
     ) -> Result<PortfolioDocument>;
+
+    /// The user's stored portfolios, sorted by portfolio id.
+    async fn list(&self, user_id: &str) -> Result<Vec<PortfolioMeta>>;
+
+    /// Delete a stored portfolio if `expected_revision` is its revision; `NotFound` if none.
+    async fn delete(&self, user_id: &str, portfolio_id: &str, expected_revision: u64)
+    -> Result<()>;
 }
 
 // ---- row shapes -------------------------------------------------------------------------
@@ -477,6 +511,16 @@ fn assemble(raw: RawDoc) -> Result<PortfolioDocument> {
 
 // ---- the SQL backend --------------------------------------------------------------------
 
+fn check_ids(user_id: &str, portfolio_id: &str) -> Result<()> {
+    if !is_valid_user_id(user_id) {
+        return Err(PortfolioError::InvalidUserId);
+    }
+    if !is_valid_portfolio_id(portfolio_id) {
+        return Err(PortfolioError::InvalidPortfolioId);
+    }
+    Ok(())
+}
+
 /// SQL-backed [`PortfolioRepository`] (PostgreSQL or SQLite) over normalized tables.
 #[derive(Debug, Clone)]
 pub struct SqlxPortfolioStore {
@@ -492,11 +536,9 @@ impl SqlxPortfolioStore {
 
 #[async_trait::async_trait]
 impl PortfolioRepository for SqlxPortfolioStore {
-    async fn get(&self, user_id: &str) -> Result<PortfolioDocument> {
-        if !is_valid_user_id(user_id) {
-            return Err(PortfolioError::InvalidUserId);
-        }
-        let pid = DEFAULT_PORTFOLIO_ID;
+    async fn get(&self, user_id: &str, portfolio_id: &str) -> Result<PortfolioDocument> {
+        check_ids(user_id, portfolio_id)?;
+        let pid = portfolio_id;
         let raw = with_executor!(&self.db, |ex| {
             let mut tx = ex.begin().await?;
             let raw = load_raw!(tx, user_id, pid)?;
@@ -509,14 +551,13 @@ impl PortfolioRepository for SqlxPortfolioStore {
     async fn put(
         &self,
         user_id: &str,
+        portfolio_id: &str,
         expected_revision: u64,
         mut document: PortfolioDocument,
         at: DateTime<Utc>,
     ) -> Result<PortfolioDocument> {
-        if !is_valid_user_id(user_id) {
-            return Err(PortfolioError::InvalidUserId);
-        }
-        let pid = DEFAULT_PORTFOLIO_ID;
+        check_ids(user_id, portfolio_id)?;
+        let pid = portfolio_id;
         with_executor!(&self.db, |ex| {
             let mut tx = ex.begin().await?;
             // Take the write lock (SQLite RESERVED / Postgres row lock) before reading.
@@ -548,6 +589,18 @@ impl PortfolioRepository for SqlxPortfolioStore {
                 return Ok(stored);
             }
             check_counts(&document)?;
+            if !exists {
+                let (count,): (i64,) =
+                    sqlx::query_as("SELECT COUNT(*) FROM portfolios WHERE caller_id = $1")
+                        .bind(user_id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_PORTFOLIOS_PER_USER {
+                    return Err(PortfolioError::TooLarge {
+                        what: format!("more than {MAX_PORTFOLIOS_PER_USER} portfolios"),
+                    });
+                }
+            }
             let next = current
                 .checked_add(1)
                 .ok_or_else(|| corrupt("revision", "overflow"))?;
@@ -666,6 +719,86 @@ impl PortfolioRepository for SqlxPortfolioStore {
             }
             tx.commit().await?;
             Ok(document)
+        })
+    }
+
+    async fn list(&self, user_id: &str) -> Result<Vec<PortfolioMeta>> {
+        if !is_valid_user_id(user_id) {
+            return Err(PortfolioError::InvalidUserId);
+        }
+        let rows: Vec<(String, i64, String)> = with_executor!(&self.db, |ex| {
+            let rows = sqlx::query_as(
+                "SELECT portfolio_id, revision, base_currency FROM portfolios \
+                 WHERE caller_id = $1 ORDER BY portfolio_id",
+            )
+            .bind(user_id)
+            .fetch_all(ex)
+            .await?;
+            Ok::<_, PortfolioError>(rows)
+        })?;
+        rows.into_iter()
+            .map(|(portfolio_id, revision, base)| {
+                Ok(PortfolioMeta {
+                    portfolio_id,
+                    revision: u64::try_from(revision).map_err(|e| corrupt("revision", e))?,
+                    base_currency: enum_from_string("base_currency", &base)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn delete(
+        &self,
+        user_id: &str,
+        portfolio_id: &str,
+        expected_revision: u64,
+    ) -> Result<()> {
+        check_ids(user_id, portfolio_id)?;
+        let pid = portfolio_id;
+        with_executor!(&self.db, |ex| {
+            let mut tx = ex.begin().await?;
+            sqlx::query(
+                "UPDATE portfolios SET revision = revision \
+                 WHERE caller_id = $1 AND portfolio_id = $2",
+            )
+            .bind(user_id)
+            .bind(pid)
+            .execute(&mut *tx)
+            .await?;
+            let head: Option<(i64,)> = sqlx::query_as(
+                "SELECT revision FROM portfolios WHERE caller_id = $1 AND portfolio_id = $2",
+            )
+            .bind(user_id)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((revision,)) = head else {
+                return Err(PortfolioError::NotFound);
+            };
+            let current = u64::try_from(revision).map_err(|e| corrupt("revision", e))?;
+            if current != expected_revision {
+                return Err(PortfolioError::RevisionConflict {
+                    expected: expected_revision,
+                    current,
+                });
+            }
+            for table in [
+                "portfolio_tax_lots",
+                "portfolio_accounts",
+                "portfolio_trades",
+                "portfolios",
+            ] {
+                // Constant table names only; the key values are bound.
+                sqlx::query(&format!(
+                    "DELETE FROM {table} WHERE caller_id = $1 AND portfolio_id = $2"
+                ))
+                .bind(user_id)
+                .bind(pid)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(())
         })
     }
 }

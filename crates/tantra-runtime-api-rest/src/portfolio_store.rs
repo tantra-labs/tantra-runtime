@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use tantra_runtime_persistence::portfolios::{
-    PortfolioDocument, PortfolioError, PortfolioRepository, Result, check_counts,
+    DEFAULT_PORTFOLIO_ID, MAX_PORTFOLIOS_PER_USER, PortfolioDocument, PortfolioError,
+    PortfolioMeta, PortfolioRepository, Result, check_counts, is_valid_portfolio_id,
+    is_valid_user_id,
 };
 
 use crate::user_doc;
@@ -43,8 +45,19 @@ impl FilePortfolioStore {
         }
     }
 
-    fn path_for(&self, user_id: &str) -> Result<PathBuf> {
-        user_doc::path_for(&self.dir, user_id).ok_or(PortfolioError::InvalidUserId)
+    /// `<dir>/<user>.json` for the default portfolio, else `<dir>/<user>.<portfolio>.json`.
+    fn file_for(&self, user_id: &str, portfolio_id: &str) -> Result<PathBuf> {
+        if !is_valid_user_id(user_id) {
+            return Err(PortfolioError::InvalidUserId);
+        }
+        if !is_valid_portfolio_id(portfolio_id) {
+            return Err(PortfolioError::InvalidPortfolioId);
+        }
+        Ok(if portfolio_id == DEFAULT_PORTFOLIO_ID {
+            self.dir.join(format!("{user_id}.json"))
+        } else {
+            self.dir.join(format!("{user_id}.{portfolio_id}.json"))
+        })
     }
 }
 
@@ -54,8 +67,8 @@ fn join_failure(e: tokio::task::JoinError) -> PortfolioError {
 
 #[async_trait::async_trait]
 impl PortfolioRepository for FilePortfolioStore {
-    async fn get(&self, user_id: &str) -> Result<PortfolioDocument> {
-        let path = self.path_for(user_id)?;
+    async fn get(&self, user_id: &str, portfolio_id: &str) -> Result<PortfolioDocument> {
+        let path = self.file_for(user_id, portfolio_id)?;
         tokio::task::spawn_blocking(move || read_document(&path))
             .await
             .map_err(join_failure)?
@@ -64,19 +77,107 @@ impl PortfolioRepository for FilePortfolioStore {
     async fn put(
         &self,
         user_id: &str,
+        portfolio_id: &str,
         expected_revision: u64,
         new_document: PortfolioDocument,
         _at: DateTime<Utc>,
     ) -> Result<PortfolioDocument> {
-        let path = self.path_for(user_id)?;
+        let path = self.file_for(user_id, portfolio_id)?;
         let dir = self.dir.clone();
+        let user = user_id.to_owned();
         let _guard = self.write_lock.lock().await;
         tokio::task::spawn_blocking(move || {
+            if !path.exists() && list_metas(&dir, &user)?.len() >= MAX_PORTFOLIOS_PER_USER {
+                return Err(PortfolioError::TooLarge {
+                    what: format!("more than {MAX_PORTFOLIOS_PER_USER} portfolios"),
+                });
+            }
             write_checked(&dir, &path, expected_revision, new_document)
         })
         .await
         .map_err(join_failure)?
     }
+
+    async fn list(&self, user_id: &str) -> Result<Vec<PortfolioMeta>> {
+        if !is_valid_user_id(user_id) {
+            return Err(PortfolioError::InvalidUserId);
+        }
+        let dir = self.dir.clone();
+        let user = user_id.to_owned();
+        tokio::task::spawn_blocking(move || list_metas(&dir, &user))
+            .await
+            .map_err(join_failure)?
+    }
+
+    async fn delete(
+        &self,
+        user_id: &str,
+        portfolio_id: &str,
+        expected_revision: u64,
+    ) -> Result<()> {
+        let path = self.file_for(user_id, portfolio_id)?;
+        let _guard = self.write_lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            if !path.exists() {
+                return Err(PortfolioError::NotFound);
+            }
+            let current = read_document(&path)?.revision;
+            if current != expected_revision {
+                return Err(PortfolioError::RevisionConflict {
+                    expected: expected_revision,
+                    current,
+                });
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(PortfolioError::NotFound),
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await
+        .map_err(join_failure)?
+    }
+}
+
+/// The portfolio id a file name stands for under `user`, if it belongs to `user`.
+fn portfolio_id_of_file(user: &str, file_name: &str) -> Option<String> {
+    let stem = file_name.strip_suffix(".json")?;
+    if stem == user {
+        return Some(DEFAULT_PORTFOLIO_ID.to_owned());
+    }
+    let id = stem.strip_prefix(user)?.strip_prefix('.')?;
+    (is_valid_portfolio_id(id) && id != DEFAULT_PORTFOLIO_ID).then(|| id.to_owned())
+}
+
+/// The user's stored portfolios, sorted by id; a missing directory is empty and corrupt files
+/// are skipped.
+fn list_metas(dir: &Path, user: &str) -> Result<Vec<PortfolioMeta>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut metas = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(portfolio_id) = name.to_str().and_then(|n| portfolio_id_of_file(user, n)) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_slice::<PortfolioDocument>(&bytes) else {
+            continue;
+        };
+        metas.push(PortfolioMeta {
+            portfolio_id,
+            revision: doc.revision,
+            base_currency: doc.base_currency,
+        });
+    }
+    metas.sort_by(|a, b| a.portfolio_id.cmp(&b.portfolio_id));
+    Ok(metas)
 }
 
 /// The sync read-check-write of one `put`; callers hold the store's write lock.

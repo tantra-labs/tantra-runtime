@@ -16,22 +16,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use serde_json::json;
 use tantra_core::InstrumentId;
 use tantra_runtime_api::{
-    ErrorCode, ErrorDetail, PortfolioAccountsResponse, PortfolioHoldingsResponse,
-    PortfolioPositionsResponse, PortfolioSummaryResponse,
+    ErrorCode, ErrorDetail, PortfolioAccountsResponse, PortfolioDeletedResponse,
+    PortfolioHoldingsResponse, PortfolioMetaDto, PortfolioPositionsResponse,
+    PortfolioSummaryResponse, PortfoliosListResponse,
 };
 use tracing::{debug, error};
 
 use crate::caller::Caller;
 use crate::market::{error, failure, success};
 use crate::portfolio_valuation::value_document;
-use crate::{AppState, PortfolioDocument, PortfolioError};
+use tantra_runtime_persistence::portfolios::DEFAULT_PORTFOLIO_ID;
+
+use crate::{ApiJson, AppState, PortfolioDocument, PortfolioError};
 
 /// The 503 for a `tantra serve` with no portfolios directory configured.
 fn no_store() -> Response {
@@ -55,6 +59,16 @@ fn store_failure(error: PortfolioError) -> Response {
                 "this token id cannot own a portfolio",
             )
             .with_context(json!({"reason": "invalid_user_id"})),
+        ),
+        PortfolioError::InvalidPortfolioId => failure(
+            StatusCode::BAD_REQUEST,
+            ErrorDetail::new(ErrorCode::ValidationInvalidRequest, "invalid portfolio id")
+                .with_context(json!({"reason": "invalid_portfolio_id"})),
+        ),
+        PortfolioError::NotFound => failure(
+            StatusCode::NOT_FOUND,
+            ErrorDetail::new(ErrorCode::NotFound, "portfolio not found")
+                .with_context(json!({"reason": "portfolio_not_found"})),
         ),
         PortfolioError::RevisionConflict { expected, current } => failure(
             StatusCode::CONFLICT,
@@ -90,11 +104,29 @@ fn store_failure(error: PortfolioError) -> Response {
 }
 
 /// Loads the caller's portfolio document, or a response describing the failure.
-async fn document_for(state: &AppState, user: &str) -> Result<PortfolioDocument, Response> {
+async fn document_for(
+    state: &AppState,
+    user: &str,
+    portfolio_id: &str,
+) -> Result<PortfolioDocument, Response> {
     let Some(store) = state.portfolios.clone() else {
         return Err(no_store());
     };
-    store.get(user).await.map_err(store_failure)
+    store.get(user, portfolio_id).await.map_err(store_failure)
+}
+
+/// Like [`document_for`], but a named portfolio that is not stored (revision 0) is a 404; the
+/// default portfolio always answers.
+async fn stored_document_for(
+    state: &AppState,
+    user: &str,
+    portfolio_id: &str,
+) -> Result<PortfolioDocument, Response> {
+    let doc = document_for(state, user, portfolio_id).await?;
+    if portfolio_id != DEFAULT_PORTFOLIO_ID && doc.revision == 0 {
+        return Err(store_failure(PortfolioError::NotFound));
+    }
+    Ok(doc)
 }
 
 /// Live marks for the distinct instruments in `doc`; instruments without a quote are absent.
@@ -135,15 +167,19 @@ fn mark_of(bid: f64, ask: f64) -> Option<Decimal> {
 }
 
 /// Loads and values the caller's portfolio, or a response describing the failure.
-async fn summary_for(state: &AppState, user: &str) -> Result<PortfolioSummaryResponse, Response> {
-    let doc = document_for(state, user).await?;
+async fn summary_for(
+    state: &AppState,
+    user: &str,
+    portfolio_id: &str,
+) -> Result<PortfolioSummaryResponse, Response> {
+    let doc = stored_document_for(state, user, portfolio_id).await?;
     let marks = marks_for(state, &doc).await;
     Ok(value_document(&doc, &marks))
 }
 
 /// `GET /portfolio`: the caller's valued snapshot, with totals.
 pub(crate) async fn get_portfolio(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    match summary_for(&state, &caller.0).await {
+    match summary_for(&state, &caller.0, DEFAULT_PORTFOLIO_ID).await {
         Ok(summary) => success(summary),
         Err(response) => response,
     }
@@ -151,7 +187,7 @@ pub(crate) async fn get_portfolio(State(state): State<Arc<AppState>>, caller: Ca
 
 /// `GET /portfolio/accounts`: the valued accounts of the caller's portfolio.
 pub(crate) async fn get_accounts(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    match summary_for(&state, &caller.0).await {
+    match summary_for(&state, &caller.0, DEFAULT_PORTFOLIO_ID).await {
         Ok(s) => success(PortfolioAccountsResponse {
             accounts: s.accounts,
         }),
@@ -161,7 +197,7 @@ pub(crate) async fn get_accounts(State(state): State<Arc<AppState>>, caller: Cal
 
 /// `GET /portfolio/positions`: the valued open positions, flattened across accounts.
 pub(crate) async fn get_positions(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    match summary_for(&state, &caller.0).await {
+    match summary_for(&state, &caller.0, DEFAULT_PORTFOLIO_ID).await {
         Ok(s) => success(PortfolioPositionsResponse {
             positions: s.positions,
         }),
@@ -171,7 +207,7 @@ pub(crate) async fn get_positions(State(state): State<Arc<AppState>>, caller: Ca
 
 /// `GET /portfolio/holdings`: the valued delivery holdings, flattened across accounts.
 pub(crate) async fn get_holdings(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    match summary_for(&state, &caller.0).await {
+    match summary_for(&state, &caller.0, DEFAULT_PORTFOLIO_ID).await {
         Ok(s) => success(PortfolioHoldingsResponse {
             holdings: s.holdings,
         }),
@@ -181,10 +217,101 @@ pub(crate) async fn get_holdings(State(state): State<Arc<AppState>>, caller: Cal
 
 /// `GET /portfolio/trades`: the caller's trade history, in stored order.
 pub(crate) async fn get_trades(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    match document_for(&state, &caller.0).await {
+    match document_for(&state, &caller.0, DEFAULT_PORTFOLIO_ID).await {
         Ok(document) => success(tantra_runtime_api::TradesResponse {
             trades: document.trades.into_iter().map(Into::into).collect(),
         }),
         Err(response) => response,
+    }
+}
+
+/// `GET /portfolios`: the caller's stored portfolios.
+pub(crate) async fn list_portfolios(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+) -> Response {
+    let Some(store) = state.portfolios.clone() else {
+        return no_store();
+    };
+    match store.list(&caller.0).await {
+        Ok(metas) => success(PortfoliosListResponse {
+            portfolios: metas
+                .into_iter()
+                .map(|m| PortfolioMetaDto {
+                    portfolio_id: m.portfolio_id,
+                    revision: m.revision,
+                    base_currency: m.base_currency,
+                })
+                .collect(),
+        }),
+        Err(err) => store_failure(err),
+    }
+}
+
+/// `GET /portfolios/{id}`: one valued portfolio; 404 when a named portfolio is not stored.
+pub(crate) async fn get_portfolio_by_id(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    match summary_for(&state, &caller.0, &id).await {
+        Ok(summary) => success(summary),
+        Err(response) => response,
+    }
+}
+
+/// `GET /portfolios/{id}/document`: the raw stored document, the thing a client edits.
+pub(crate) async fn get_portfolio_document(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    match stored_document_for(&state, &caller.0, &id).await {
+        Ok(doc) => success(doc),
+        Err(response) => response,
+    }
+}
+
+/// `PUT /portfolios/{id}`: replace (or create) a portfolio; the body's `revision` is the one the
+/// client last read (0 to create).
+pub(crate) async fn put_portfolio(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    ApiJson(document): ApiJson<PortfolioDocument>,
+) -> Response {
+    let Some(store) = state.portfolios.clone() else {
+        return no_store();
+    };
+    let expected = document.revision;
+    match store
+        .put(&caller.0, &id, expected, document, chrono::Utc::now())
+        .await
+    {
+        Ok(stored) => success(stored),
+        Err(err) => store_failure(err),
+    }
+}
+
+/// Query of `DELETE /portfolios/{id}`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DeleteQuery {
+    /// The revision the client last read.
+    revision: u64,
+}
+
+/// `DELETE /portfolios/{id}?revision=N`: delete a portfolio if `N` is its stored revision.
+pub(crate) async fn delete_portfolio(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteQuery>,
+) -> Response {
+    let Some(store) = state.portfolios.clone() else {
+        return no_store();
+    };
+    match store.delete(&caller.0, &id, query.revision).await {
+        Ok(()) => success(PortfolioDeletedResponse { portfolio_id: id }),
+        Err(err) => store_failure(err),
     }
 }

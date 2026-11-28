@@ -90,7 +90,13 @@ async fn document_for(
     let Some(store) = state.portfolios.clone() else {
         return Err(no_store());
     };
-    store.get(user).await.map_err(store_failure)
+    store
+        .get(
+            user,
+            tantra_runtime_persistence::portfolios::DEFAULT_PORTFOLIO_ID,
+        )
+        .await
+        .map_err(store_failure)
 }
 
 fn no_store() -> axum::response::Response {
@@ -112,6 +118,16 @@ fn store_failure(error: PortfolioError) -> axum::response::Response {
                 "this token id cannot own a portfolio",
             )
             .with_context(json!({"reason": "invalid_user_id"})),
+        ),
+        PortfolioError::InvalidPortfolioId => failure(
+            StatusCode::BAD_REQUEST,
+            ErrorDetail::new(ErrorCode::ValidationInvalidRequest, "invalid portfolio id")
+                .with_context(json!({"reason": "invalid_portfolio_id"})),
+        ),
+        PortfolioError::NotFound => failure(
+            StatusCode::NOT_FOUND,
+            ErrorDetail::new(ErrorCode::NotFound, "portfolio not found")
+                .with_context(json!({"reason": "portfolio_not_found"})),
         ),
         PortfolioError::RevisionConflict { expected, current } => failure(
             StatusCode::CONFLICT,

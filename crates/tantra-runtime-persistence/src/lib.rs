@@ -33,8 +33,8 @@ pub use monitor::{
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
 pub use portfolios::{
-    DEFAULT_PORTFOLIO_ID, PortfolioAccountRecord, PortfolioDocument, PortfolioError,
-    PortfolioHeldPosition, PortfolioRepository, SqlxPortfolioStore,
+    DEFAULT_PORTFOLIO_ID, MAX_PORTFOLIOS_PER_USER, PortfolioAccountRecord, PortfolioDocument,
+    PortfolioError, PortfolioHeldPosition, PortfolioMeta, PortfolioRepository, SqlxPortfolioStore,
 };
 pub use positions::{PersistedPosition, PersistedPositionLot, PositionStore, PositionStoreError};
 pub use sessions::SqlxSessionStore;
