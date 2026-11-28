@@ -76,7 +76,10 @@ fn store_failure(error: PortfolioError) -> Response {
             )
             .with_context(json!({"reason": "portfolio_too_large"})),
         ),
-        PortfolioError::Io(_) | PortfolioError::Json(_) => {
+        PortfolioError::Io(_)
+        | PortfolioError::Json(_)
+        | PortfolioError::Database(_)
+        | PortfolioError::Corrupt(_) => {
             error!(error = %error, "portfolio store failure");
             failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -91,15 +94,7 @@ async fn document_for(state: &AppState, user: &str) -> Result<PortfolioDocument,
     let Some(store) = state.portfolios.clone() else {
         return Err(no_store());
     };
-    let user = user.to_owned();
-    match tokio::task::spawn_blocking(move || store.get(&user)).await {
-        Ok(Ok(document)) => Ok(document),
-        Ok(Err(error)) => Err(store_failure(error)),
-        Err(_) => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorDetail::new(ErrorCode::InternalError, "portfolio task failed"),
-        )),
-    }
+    store.get(user).await.map_err(store_failure)
 }
 
 /// Live marks for the distinct instruments in `doc`; instruments without a quote are absent.

@@ -1,0 +1,671 @@
+//! Per-caller portfolio document behind an async port, with a normalized SQL backend.
+//!
+//! A portfolio is the money a caller holds: accounts with cash, mode/source, margins and the raw
+//! positions they carry, plus their trade history (ADR 0032 §5; plan 0014 A2, gap 0040).
+//! [`PortfolioRepository`] is the port; [`SqlxPortfolioStore`] stores it in normalized tables
+//! (`portfolios`, `portfolio_accounts`, `portfolio_tax_lots`, `portfolio_trades`) keyed by
+//! `(caller_id, portfolio_id)`. Decimals are stored as exact TEXT so value and scale round-trip.
+//!
+//! The store never reads a clock: the write time `at` is injected by the caller.
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tantra_core::{
+    Currency, FillReport as Trade, Money, PortfolioGreeks, PortfolioMode,
+    PortfolioPosition as Position, PortfolioSource, Price, Quantity,
+};
+use tantra_ledger::portfolio::Product;
+
+use crate::{Database, with_executor};
+
+/// Most accounts one portfolio may hold.
+pub const MAX_ACCOUNTS: usize = 100;
+
+/// Most positions one account may hold.
+pub const MAX_POSITIONS_PER_ACCOUNT: usize = 5_000;
+
+/// Most trade-history records one portfolio may hold.
+pub const MAX_TRADES: usize = 100_000;
+
+/// The portfolio id every caller's single portfolio uses until multiple portfolios arrive.
+pub const DEFAULT_PORTFOLIO_ID: &str = "default";
+
+/// Why a portfolio operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PortfolioError {
+    /// The user id is empty, too long, or has characters outside `[A-Za-z0-9_-]`.
+    #[error("invalid user id")]
+    InvalidUserId,
+    /// The caller's expected revision is not the stored one.
+    #[error("revision conflict: expected {expected}, current {current}")]
+    RevisionConflict {
+        /// Revision the caller sent.
+        expected: u64,
+        /// Revision currently stored.
+        current: u64,
+    },
+    /// The portfolio exceeds a size or count limit; `what` names the limit.
+    #[error("portfolio too large: {what}")]
+    TooLarge {
+        /// Which limit was exceeded.
+        what: String,
+    },
+    /// Reading or writing the portfolio file failed.
+    #[error("portfolio io: {0}")]
+    Io(#[from] std::io::Error),
+    /// A portfolio could not be serialized.
+    #[error("portfolio json: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The database failed.
+    #[error("portfolio database: {0}")]
+    Database(#[from] sqlx::Error),
+    /// A stored value could not be parsed back (bad decimal, enum, instrument or JSON).
+    #[error("stored portfolio is corrupt: {0}")]
+    Corrupt(String),
+}
+
+/// Result alias for portfolio operations.
+pub type Result<T> = std::result::Result<T, PortfolioError>;
+
+/// A position as the ledger holds it: the [`Position`] plus the product it is under.
+///
+/// The product decides whether valuation reports it as an open position or a delivery
+/// [`tantra_core::PortfolioHolding`] (ADR 0032 §2); the pair is the valuation engine's
+/// held position in its serializable form.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioHeldPosition {
+    /// The position (quantity, average price, direction, realized PnL).
+    pub position: Position,
+    /// The product the position is held under.
+    pub product: Product,
+    /// Sub-basket / logical group (from QuantDinger design: e.g. "Core", "Hedge").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
+    /// Categorization tags (from QuantDinger design).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Associated strategy tag (from OpenAlgo design).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_id: Option<String>,
+}
+
+/// One account as the ledger holds it: cash, mode/source and the raw positions it carries.
+///
+/// The serializable input to valuation; [`tantra_core::PortfolioAccount`] is the valued
+/// report it projects into (ADR 0032 §2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioAccountRecord {
+    /// Stable account id within the portfolio.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Live or sandbox money (ADR 0032 §4).
+    pub mode: PortfolioMode,
+    /// Where the positions and funds come from (ADR 0032 §6).
+    pub source: PortfolioSource,
+    /// The broker this account is synced from, when `source` is
+    /// [`PortfolioSource::Broker`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker: Option<String>,
+    /// The settlement currency of the account's amounts.
+    pub currency: Currency,
+    /// Free cash.
+    pub cash: Money,
+    /// Account leverage, `1` when unlevered.
+    pub leverage: Decimal,
+    /// Margin currently committed.
+    pub margin_used: Money,
+    /// Margin still available to trade.
+    pub margin_available: Money,
+    /// The positions the account holds.
+    pub positions: Vec<PortfolioHeldPosition>,
+    /// Net aggregate option Greeks across positions, when options are present (OpenAlgo design).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greeks: Option<PortfolioGreeks>,
+}
+
+/// The durable per-user portfolio: the state valuation runs over (ADR 0032 §5).
+///
+/// It is not a valued snapshot: no marks and no `as_of` live here, so a mark refresh revalues
+/// without rewriting the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortfolioDocument {
+    /// Monotonic revision, bumped by every successful write.
+    pub revision: u64,
+    /// The currency portfolio totals are reported in.
+    pub base_currency: Currency,
+    /// The accounts, in the order they were stored (valuation sorts them by id).
+    pub accounts: Vec<PortfolioAccountRecord>,
+    /// The user's trade history.
+    pub trades: Vec<Trade>,
+}
+
+impl Default for PortfolioDocument {
+    /// An empty portfolio: revision 0, INR base currency, no accounts and no trades.
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            base_currency: Currency::Inr,
+            accounts: Vec::new(),
+            trades: Vec::new(),
+        }
+    }
+}
+
+/// Whether `id` is a safe user id: `[A-Za-z0-9_-]`, 1..=64 bytes.
+pub fn is_valid_user_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Check the count limits ([`MAX_ACCOUNTS`], [`MAX_POSITIONS_PER_ACCOUNT`], [`MAX_TRADES`]).
+pub fn check_counts(document: &PortfolioDocument) -> Result<()> {
+    let too_large = |what: String| Err(PortfolioError::TooLarge { what });
+    if document.accounts.len() > MAX_ACCOUNTS {
+        return too_large(format!("more than {MAX_ACCOUNTS} accounts"));
+    }
+    if document
+        .accounts
+        .iter()
+        .any(|a| a.positions.len() > MAX_POSITIONS_PER_ACCOUNT)
+    {
+        return too_large(format!(
+            "more than {MAX_POSITIONS_PER_ACCOUNT} positions in an account"
+        ));
+    }
+    if document.trades.len() > MAX_TRADES {
+        return too_large(format!("more than {MAX_TRADES} trades"));
+    }
+    Ok(())
+}
+
+/// Async port for the per-caller portfolio document.
+#[async_trait::async_trait]
+pub trait PortfolioRepository: Send + Sync {
+    /// The caller's portfolio, or a default one (revision 0) when none is stored.
+    async fn get(&self, user_id: &str) -> Result<PortfolioDocument>;
+
+    /// Replace the caller's portfolio if `expected_revision` is the stored revision. The stored
+    /// document gets `expected_revision + 1`, whatever revision `document` carries. If
+    /// `document` equals the stored one apart from the revision, nothing is written and the
+    /// stored document (same revision) is returned. `at` is the caller-injected write time.
+    async fn put(
+        &self,
+        user_id: &str,
+        expected_revision: u64,
+        document: PortfolioDocument,
+        at: DateTime<Utc>,
+    ) -> Result<PortfolioDocument>;
+}
+
+// ---- row shapes -------------------------------------------------------------------------
+
+/// `ordinal, account_id, name, mode, source, broker, currency, cash, cash_currency, leverage,
+/// margin_used, margin_used_currency, margin_available, margin_available_currency, greeks`.
+type AccountRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
+
+/// `account_ordinal, ordinal, instrument, side, quantity, avg_price, unrealized_pnl,
+/// unrealized_currency, realized_pnl, realized_currency, product, group_name, tags, strategy_id`.
+type LotRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+/// A stored document as plain column values, before parsing.
+struct RawDoc {
+    revision: i64,
+    base_currency: String,
+    accounts: Vec<AccountRow>,
+    lots: Vec<LotRow>,
+    trades: Vec<String>,
+}
+
+/// A document flattened into rows, before binding.
+struct Flat {
+    base_currency: String,
+    accounts: Vec<AccountRow>,
+    lots: Vec<LotRow>,
+    trades: Vec<String>,
+}
+
+/// Load the raw rows for `(caller, portfolio)` through `tx`; `None` when there is no parent row.
+macro_rules! load_raw {
+    ($tx:ident, $caller:expr, $pid:expr) => {{
+        async {
+            let head: Option<(i64, String)> = sqlx::query_as(
+                "SELECT revision, base_currency FROM portfolios \
+                 WHERE caller_id = $1 AND portfolio_id = $2",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_optional(&mut *$tx)
+            .await?;
+            let Some((revision, base_currency)) = head else {
+                return Ok::<Option<RawDoc>, sqlx::Error>(None);
+            };
+            let accounts: Vec<AccountRow> = sqlx::query_as(
+                "SELECT ordinal, account_id, name, mode, source, broker, currency, cash, \
+                 cash_currency, leverage, margin_used, margin_used_currency, margin_available, \
+                 margin_available_currency, greeks FROM portfolio_accounts \
+                 WHERE caller_id = $1 AND portfolio_id = $2 ORDER BY ordinal",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_all(&mut *$tx)
+            .await?;
+            let lots: Vec<LotRow> = sqlx::query_as(
+                "SELECT account_ordinal, ordinal, instrument, side, quantity, avg_price, \
+                 unrealized_pnl, unrealized_currency, realized_pnl, realized_currency, product, \
+                 group_name, tags, strategy_id FROM portfolio_tax_lots \
+                 WHERE caller_id = $1 AND portfolio_id = $2 ORDER BY account_ordinal, ordinal",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_all(&mut *$tx)
+            .await?;
+            let trades: Vec<(String,)> = sqlx::query_as(
+                "SELECT fill FROM portfolio_trades \
+                 WHERE caller_id = $1 AND portfolio_id = $2 ORDER BY ordinal",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_all(&mut *$tx)
+            .await?;
+            Ok(Some(RawDoc {
+                revision,
+                base_currency,
+                accounts,
+                lots,
+                trades: trades.into_iter().map(|(f,)| f).collect(),
+            }))
+        }
+        .await
+    }};
+}
+
+// ---- conversions ------------------------------------------------------------------------
+
+fn corrupt(what: &str, detail: impl std::fmt::Display) -> PortfolioError {
+    PortfolioError::Corrupt(format!("{what}: {detail}"))
+}
+
+fn enum_to_string<T: Serialize>(value: &T) -> Result<String> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(s) => Ok(s),
+        other => Err(corrupt("enum did not serialize to a string", other)),
+    }
+}
+
+fn enum_from_string<T: DeserializeOwned>(what: &str, s: &str) -> Result<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned())).map_err(|e| corrupt(what, e))
+}
+
+fn dec_from(what: &str, s: &str) -> Result<Decimal> {
+    s.parse::<Decimal>()
+        .map_err(|e| corrupt(&format!("{what} `{s}`"), e))
+}
+
+fn money_from(what: &str, amount: &str, currency: &str) -> Result<Money> {
+    Ok(Money::new(
+        dec_from(what, amount)?,
+        enum_from_string("currency", currency)?,
+    ))
+}
+
+fn ordinal(i: usize) -> Result<i64> {
+    i64::try_from(i).map_err(|e| corrupt("ordinal", e))
+}
+
+fn flatten(document: &PortfolioDocument) -> Result<Flat> {
+    let mut accounts = Vec::with_capacity(document.accounts.len());
+    let mut lots = Vec::new();
+    for (ai, a) in document.accounts.iter().enumerate() {
+        let a_ord = ordinal(ai)?;
+        let greeks = a.greeks.as_ref().map(serde_json::to_string).transpose()?;
+        accounts.push((
+            a_ord,
+            a.id.clone(),
+            a.name.clone(),
+            enum_to_string(&a.mode)?,
+            enum_to_string(&a.source)?,
+            a.broker.clone(),
+            enum_to_string(&a.currency)?,
+            a.cash.amount().to_string(),
+            enum_to_string(&a.cash.currency())?,
+            a.leverage.to_string(),
+            a.margin_used.amount().to_string(),
+            enum_to_string(&a.margin_used.currency())?,
+            a.margin_available.amount().to_string(),
+            enum_to_string(&a.margin_available.currency())?,
+            greeks,
+        ));
+        for (li, h) in a.positions.iter().enumerate() {
+            let p = &h.position;
+            lots.push((
+                a_ord,
+                ordinal(li)?,
+                p.instrument.to_string(),
+                enum_to_string(&p.side)?,
+                p.quantity.value().to_string(),
+                p.avg_price.value().to_string(),
+                p.unrealized_pnl.amount().to_string(),
+                enum_to_string(&p.unrealized_pnl.currency())?,
+                p.realized_pnl.amount().to_string(),
+                enum_to_string(&p.realized_pnl.currency())?,
+                enum_to_string(&h.product)?,
+                h.group_name.clone(),
+                serde_json::to_string(&h.tags)?,
+                h.strategy_id.clone(),
+            ));
+        }
+    }
+    let trades = document
+        .trades
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Flat {
+        base_currency: enum_to_string(&document.base_currency)?,
+        accounts,
+        lots,
+        trades,
+    })
+}
+
+fn assemble(raw: RawDoc) -> Result<PortfolioDocument> {
+    let revision = u64::try_from(raw.revision).map_err(|e| corrupt("revision", e))?;
+    let mut accounts: Vec<(i64, PortfolioAccountRecord)> = Vec::with_capacity(raw.accounts.len());
+    for r in raw.accounts {
+        let greeks_json = r.14;
+        let greeks = greeks_json
+            .as_deref()
+            .map(serde_json::from_str::<PortfolioGreeks>)
+            .transpose()
+            .map_err(|e| corrupt("greeks", e))?;
+        accounts.push((
+            r.0,
+            PortfolioAccountRecord {
+                id: r.1,
+                name: r.2,
+                mode: enum_from_string("mode", &r.3)?,
+                source: enum_from_string("source", &r.4)?,
+                broker: r.5,
+                currency: enum_from_string("currency", &r.6)?,
+                cash: money_from("cash", &r.7, &r.8)?,
+                leverage: dec_from("leverage", &r.9)?,
+                margin_used: money_from("margin_used", &r.10, &r.11)?,
+                margin_available: money_from("margin_available", &r.12, &r.13)?,
+                positions: Vec::new(),
+                greeks,
+            },
+        ));
+    }
+    // Rows arrive ordered by (account_ordinal, ordinal); route each to its account.
+    for l in raw.lots {
+        let instrument = crate::parse_instrument(&l.2)
+            .ok_or_else(|| corrupt("instrument", format!("`{}`", l.2)))?;
+        let position = Position {
+            instrument,
+            side: enum_from_string("side", &l.3)?,
+            quantity: Quantity::try_new(dec_from("quantity", &l.4)?)
+                .map_err(|e| corrupt("quantity", e))?,
+            avg_price: Price::try_new(dec_from("avg_price", &l.5)?)
+                .map_err(|e| corrupt("avg_price", e))?,
+            unrealized_pnl: money_from("unrealized_pnl", &l.6, &l.7)?,
+            realized_pnl: money_from("realized_pnl", &l.8, &l.9)?,
+        };
+        let tags: Vec<String> = serde_json::from_str(&l.12).map_err(|e| corrupt("tags", e))?;
+        let held = PortfolioHeldPosition {
+            position,
+            product: enum_from_string("product", &l.10)?,
+            group_name: l.11,
+            tags,
+            strategy_id: l.13,
+        };
+        let account = accounts
+            .iter_mut()
+            .find(|(ord, _)| *ord == l.0)
+            .ok_or_else(|| corrupt("tax lot", format!("no account at ordinal {}", l.0)))?;
+        account.1.positions.push(held);
+    }
+    let trades = raw
+        .trades
+        .iter()
+        .map(|t| serde_json::from_str::<Trade>(t).map_err(|e| corrupt("trade", e)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(PortfolioDocument {
+        revision,
+        base_currency: enum_from_string("base_currency", &raw.base_currency)?,
+        accounts: accounts.into_iter().map(|(_, a)| a).collect(),
+        trades,
+    })
+}
+
+// ---- the SQL backend --------------------------------------------------------------------
+
+/// SQL-backed [`PortfolioRepository`] (PostgreSQL or SQLite) over normalized tables.
+#[derive(Debug, Clone)]
+pub struct SqlxPortfolioStore {
+    db: Database,
+}
+
+impl SqlxPortfolioStore {
+    /// A store over `db`; the `portfolios` migration must have been applied.
+    pub fn new(db: &Database) -> Self {
+        Self { db: db.clone() }
+    }
+}
+
+#[async_trait::async_trait]
+impl PortfolioRepository for SqlxPortfolioStore {
+    async fn get(&self, user_id: &str) -> Result<PortfolioDocument> {
+        if !is_valid_user_id(user_id) {
+            return Err(PortfolioError::InvalidUserId);
+        }
+        let pid = DEFAULT_PORTFOLIO_ID;
+        let raw = with_executor!(&self.db, |ex| {
+            let mut tx = ex.begin().await?;
+            let raw = load_raw!(tx, user_id, pid)?;
+            tx.rollback().await?;
+            Ok::<Option<RawDoc>, PortfolioError>(raw)
+        })?;
+        raw.map(assemble).transpose().map(Option::unwrap_or_default)
+    }
+
+    async fn put(
+        &self,
+        user_id: &str,
+        expected_revision: u64,
+        mut document: PortfolioDocument,
+        at: DateTime<Utc>,
+    ) -> Result<PortfolioDocument> {
+        if !is_valid_user_id(user_id) {
+            return Err(PortfolioError::InvalidUserId);
+        }
+        let pid = DEFAULT_PORTFOLIO_ID;
+        with_executor!(&self.db, |ex| {
+            let mut tx = ex.begin().await?;
+            // Take the write lock (SQLite RESERVED / Postgres row lock) before reading.
+            sqlx::query(
+                "UPDATE portfolios SET revision = revision \
+                 WHERE caller_id = $1 AND portfolio_id = $2",
+            )
+            .bind(user_id)
+            .bind(pid)
+            .execute(&mut *tx)
+            .await?;
+            let raw = load_raw!(tx, user_id, pid)?;
+            let exists = raw.is_some();
+            let stored = match raw {
+                Some(raw) => assemble(raw)?,
+                None => PortfolioDocument::default(),
+            };
+            let current = stored.revision;
+            if current != expected_revision {
+                return Err(PortfolioError::RevisionConflict {
+                    expected: expected_revision,
+                    current,
+                });
+            }
+            // Saving what is already stored (a debounced client re-sending) writes nothing.
+            document.revision = current;
+            if document == stored {
+                tx.rollback().await?;
+                return Ok(stored);
+            }
+            check_counts(&document)?;
+            let next = current
+                .checked_add(1)
+                .ok_or_else(|| corrupt("revision", "overflow"))?;
+            let next_db = i64::try_from(next).map_err(|e| corrupt("revision", e))?;
+            document.revision = next;
+            let flat = flatten(&document)?;
+
+            let parent_sql = if exists {
+                "UPDATE portfolios SET revision = $3, base_currency = $4, updated_at = $5 \
+                 WHERE caller_id = $1 AND portfolio_id = $2"
+            } else {
+                "INSERT INTO portfolios \
+                 (caller_id, portfolio_id, revision, base_currency, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5)"
+            };
+            let parent = sqlx::query(parent_sql)
+                .bind(user_id)
+                .bind(pid)
+                .bind(next_db)
+                .bind(&flat.base_currency)
+                .bind(at)
+                .execute(&mut *tx)
+                .await;
+            match parent {
+                Ok(_) => {}
+                // A concurrent creator won the first insert: report it as a stale revision.
+                Err(sqlx::Error::Database(d)) if !exists && d.is_unique_violation() => {
+                    return Err(PortfolioError::RevisionConflict {
+                        expected: expected_revision,
+                        current: expected_revision.saturating_add(1),
+                    });
+                }
+                Err(e) => return Err(e.into()),
+            }
+
+            for table in [
+                "portfolio_tax_lots",
+                "portfolio_accounts",
+                "portfolio_trades",
+            ] {
+                // Constant table names only; the key values are bound.
+                sqlx::query(&format!(
+                    "DELETE FROM {table} WHERE caller_id = $1 AND portfolio_id = $2"
+                ))
+                .bind(user_id)
+                .bind(pid)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for r in &flat.accounts {
+                sqlx::query(
+                    "INSERT INTO portfolio_accounts (caller_id, portfolio_id, ordinal, \
+                     account_id, name, mode, source, broker, currency, cash, cash_currency, \
+                     leverage, margin_used, margin_used_currency, margin_available, \
+                     margin_available_currency, greeks) VALUES \
+                     ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+                )
+                .bind(user_id)
+                .bind(pid)
+                .bind(r.0)
+                .bind(&r.1)
+                .bind(&r.2)
+                .bind(&r.3)
+                .bind(&r.4)
+                .bind(&r.5)
+                .bind(&r.6)
+                .bind(&r.7)
+                .bind(&r.8)
+                .bind(&r.9)
+                .bind(&r.10)
+                .bind(&r.11)
+                .bind(&r.12)
+                .bind(&r.13)
+                .bind(&r.14)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for l in &flat.lots {
+                sqlx::query(
+                    "INSERT INTO portfolio_tax_lots (caller_id, portfolio_id, account_ordinal, \
+                     ordinal, instrument, side, quantity, avg_price, unrealized_pnl, \
+                     unrealized_currency, realized_pnl, realized_currency, product, group_name, \
+                     tags, strategy_id) VALUES \
+                     ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+                )
+                .bind(user_id)
+                .bind(pid)
+                .bind(l.0)
+                .bind(l.1)
+                .bind(&l.2)
+                .bind(&l.3)
+                .bind(&l.4)
+                .bind(&l.5)
+                .bind(&l.6)
+                .bind(&l.7)
+                .bind(&l.8)
+                .bind(&l.9)
+                .bind(&l.10)
+                .bind(&l.11)
+                .bind(&l.12)
+                .bind(&l.13)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for (i, fill) in flat.trades.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO portfolio_trades (caller_id, portfolio_id, ordinal, fill) \
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(user_id)
+                .bind(pid)
+                .bind(ordinal(i)?)
+                .bind(fill)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(document)
+        })
+    }
+}

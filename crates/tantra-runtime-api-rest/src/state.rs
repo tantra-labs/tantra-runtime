@@ -25,8 +25,8 @@ use tantra_runtime_api::{
 };
 
 use crate::{
-    ApprovalQueue, BacktestExecutor, OrderLedger, PortfolioStore, ProfileStore, RunService,
-    RunServiceConfig, RunStore, StrategyRegistry,
+    ApprovalQueue, BacktestExecutor, FilePortfolioStore, OrderLedger, PortfolioRepository,
+    ProfileStore, RunService, RunServiceConfig, RunStore, StrategyRegistry,
 };
 
 /// Maximum number of refinement loop sessions kept in memory per process.
@@ -155,7 +155,7 @@ pub struct AppState {
     pub profiles: Option<Arc<ProfileStore>>,
     /// The per-user portfolio store behind `/portfolio`; `None` until a portfolios directory is
     /// configured ([`AppState::with_portfolios_dir`]).
-    pub portfolios: Option<Arc<PortfolioStore>>,
+    pub portfolios: Option<Arc<dyn PortfolioRepository>>,
     /// Reader over the `tantra-data` block/bulk-deal projections (`{root}/catalog/block_deals`)
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
@@ -552,7 +552,14 @@ impl AppState {
     /// Run one `tantra serve` per portfolios directory: the store's lock is in-process only
     /// (ADR 0032 §5).
     pub fn with_portfolios_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.portfolios = Some(Arc::new(PortfolioStore::new(dir)));
+        self.portfolios = Some(Arc::new(FilePortfolioStore::new(dir)));
+        self
+    }
+
+    /// Serves `/portfolio` from `repo` (e.g. the SQL-backed `SqlxPortfolioStore`), replacing any
+    /// file-backed store.
+    pub fn with_portfolio_repository(mut self, repo: Arc<dyn PortfolioRepository>) -> Self {
+        self.portfolios = Some(repo);
         self
     }
 

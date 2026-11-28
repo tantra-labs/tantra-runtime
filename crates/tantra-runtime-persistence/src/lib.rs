@@ -15,6 +15,7 @@ pub mod messages;
 pub mod migrations;
 pub mod monitor;
 pub mod orders;
+pub mod portfolios;
 pub mod positions;
 pub mod sessions;
 pub mod traders;
@@ -31,6 +32,10 @@ pub use monitor::{
     MonitorBridgeError, MonitorRun, MonitorRunOutcome, MonitorRunner, MonitorSchedulerBridge,
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
+pub use portfolios::{
+    DEFAULT_PORTFOLIO_ID, PortfolioAccountRecord, PortfolioDocument, PortfolioError,
+    PortfolioHeldPosition, PortfolioRepository, SqlxPortfolioStore,
+};
 pub use positions::{PersistedPosition, PersistedPositionLot, PositionStore, PositionStoreError};
 pub use sessions::SqlxSessionStore;
 pub use traders::{PersistedTrader, TraderStore, TraderStoreError};

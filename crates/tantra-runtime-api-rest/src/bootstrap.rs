@@ -564,7 +564,13 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
             tantra_runtime_persistence::migrate(&db)
                 .await
                 .context("migrating TANTRA_DATABASE_URL")?;
-            state = state.with_database(db);
+            // Per-caller portfolios move to normalized SQL tables when a database is configured
+            // (docs/gaps/0040 item 2); otherwise the file store from `with_portfolios_dir` stays.
+            state = state
+                .with_portfolio_repository(Arc::new(
+                    tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
+                ))
+                .with_database(db);
         }
         Err(std::env::VarError::NotPresent) => {}
         Err(std::env::VarError::NotUnicode(_)) => {

@@ -83,6 +83,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/007_agent_chat.up.sql"),
         down: include_str!("../migrations/postgres/007_agent_chat.down.sql"),
     },
+    EmbeddedMigration {
+        version: 8,
+        name: "008_portfolios",
+        up: include_str!("../migrations/postgres/008_portfolios.up.sql"),
+        down: include_str!("../migrations/postgres/008_portfolios.down.sql"),
+    },
 ];
 
 /// SQLite migration set. The audit ledger is intentionally absent: on SQLite
@@ -124,6 +130,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "006_agent_chat",
         up: include_str!("../migrations/sqlite/006_agent_chat.up.sql"),
         down: include_str!("../migrations/sqlite/006_agent_chat.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 7,
+        name: "007_portfolios",
+        up: include_str!("../migrations/sqlite/007_portfolios.up.sql"),
+        down: include_str!("../migrations/sqlite/007_portfolios.down.sql"),
     },
 ];
 

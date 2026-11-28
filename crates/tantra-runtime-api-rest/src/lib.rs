@@ -111,10 +111,7 @@ pub use executor::BacktestExecutor;
 pub use journal::{FileJournalWriter, NdjsonJournal, recover_interrupted_runs};
 pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};
 pub use orders::OrderLedger;
-pub use portfolio_store::{
-    PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
-    PortfolioStore,
-};
+pub use portfolio_store::FilePortfolioStore;
 pub use portfolio_valuation::value_document;
 pub use profile_store::{DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source};
 pub use registry::StrategyRegistry;
@@ -133,6 +130,10 @@ pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use strategy_loop::RuntimeStrategyRunner;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
+pub use tantra_runtime_persistence::portfolios::{
+    PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
+    PortfolioRepository, SqlxPortfolioStore,
+};
 pub use ticks_file::{
     ParquetBarsSummary, equity_curve, import_ticks_ndjson, load_parquet_bars_summary,
     load_ticks_ndjson, pair_fills, parse_ticks_ndjson,

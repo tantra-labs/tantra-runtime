@@ -14,8 +14,9 @@ use tantra_core::{
 use tantra_ledger_portfolio::Product;
 use tantra_runtime_api_rest::market_feed::wire::{QuoteTick, UnixNanos};
 use tantra_runtime_api_rest::{
-    AppState, PortfolioAccountRecord, PortfolioDocument, PortfolioHeldPosition, PortfolioStore,
-    api_router_with, value_document,
+    AppState, FilePortfolioStore, PortfolioAccountRecord, PortfolioDocument, PortfolioError,
+    PortfolioHeldPosition, PortfolioRepository, SqlxPortfolioStore, api_router_with,
+    value_document,
 };
 use tower::util::ServiceExt;
 
@@ -246,7 +247,7 @@ fn dec_of(v: &Value) -> Decimal {
 #[tokio::test]
 async fn routes_serve_valued_portfolio() {
     let dir = tempfile::tempdir().unwrap();
-    let store = PortfolioStore::new(dir.path());
+    let store = FilePortfolioStore::new(dir.path());
     let doc = PortfolioDocument {
         revision: 0,
         base_currency: Currency::Inr,
@@ -265,7 +266,10 @@ async fn routes_serve_valued_portfolio() {
         )],
         trades: vec![],
     };
-    store.put("default", 0, doc).unwrap();
+    store
+        .put("default", 0, doc, chrono::Utc::now())
+        .await
+        .unwrap();
 
     let state = AppState::default().with_portfolios_dir(dir.path());
     let ts = UnixNanos::from_datetime(chrono::Utc::now());
@@ -301,4 +305,77 @@ async fn no_portfolios_dir_is_503() {
     let app = api_router_with(AppState::default());
     let (status, _) = get(&app, "/api/v2/portfolio").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+fn simple_doc() -> PortfolioDocument {
+    PortfolioDocument {
+        revision: 0,
+        base_currency: Currency::Inr,
+        accounts: vec![account(
+            "main",
+            Currency::Inr,
+            dec!(1000),
+            vec![held(
+                "LONG",
+                PositionSide::Long,
+                dec!(10),
+                dec!(100),
+                dec!(0),
+                Product::Intraday,
+            )],
+        )],
+        trades: vec![],
+    }
+}
+
+#[tokio::test]
+async fn file_store_round_trips_and_detects_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FilePortfolioStore::new(dir.path());
+    let now = chrono::Utc::now();
+    let put = store.put("alice", 0, simple_doc(), now).await.unwrap();
+    assert_eq!(put.revision, 1);
+    assert_eq!(store.get("alice").await.unwrap(), put);
+    let err = store.put("alice", 0, simple_doc(), now).await.unwrap_err();
+    assert!(matches!(
+        err,
+        PortfolioError::RevisionConflict {
+            expected: 0,
+            current: 1
+        }
+    ));
+    assert!(matches!(
+        store.get("../x").await,
+        Err(PortfolioError::InvalidUserId)
+    ));
+}
+
+#[tokio::test]
+async fn routes_serve_portfolio_from_sql_repository() {
+    let db = tantra_runtime_persistence::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    tantra_runtime_persistence::migrate(&db).await.unwrap();
+    let repo = std::sync::Arc::new(SqlxPortfolioStore::new(&db));
+    repo.put("default", 0, simple_doc(), chrono::Utc::now())
+        .await
+        .unwrap();
+
+    let state = AppState::default().with_portfolio_repository(repo);
+    let ts = UnixNanos::from_datetime(chrono::Utc::now());
+    state.live_quotes().unwrap().put_quote(QuoteTick::new(
+        id("LONG"),
+        109.1,
+        111.1,
+        1.0,
+        1.0,
+        ts,
+        ts,
+    ));
+    let app = api_router_with(state);
+
+    let (status, body) = get(&app, "/api/v2/portfolio").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = body.get("data").unwrap_or(&body);
+    assert_eq!(dec_of(&data["equity"]), dec!(2101));
 }
