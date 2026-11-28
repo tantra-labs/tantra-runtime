@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_core::{
     Currency, FillReport as Trade, Money, PortfolioGreeks, PortfolioMode,
@@ -114,8 +115,8 @@ pub struct PortfolioAccountRecord {
     pub currency: Currency,
     /// Free cash.
     pub cash: Money,
-    /// Account leverage, `1.0` when unlevered.
-    pub leverage: f64,
+    /// Account leverage, `1` when unlevered.
+    pub leverage: Decimal,
     /// Margin currently committed.
     pub margin_used: Money,
     /// Margin still available to trade.

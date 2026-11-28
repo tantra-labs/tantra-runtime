@@ -498,7 +498,11 @@ impl OpenApiDocument {
                             content: BTreeMap::from([(
                                 "application/json".to_string(),
                                 MediaType {
-                                    schema: schema_for!(serde_json::Value).schema.into(),
+                                    schema: schema_for!(
+                                        tantra_runtime_api::PortfolioSummaryResponse
+                                    )
+                                    .schema
+                                    .into(),
                                 },
                             )]),
                         },

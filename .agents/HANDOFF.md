@@ -1,9 +1,15 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-11-17 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-11-28 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
+## Latest Batch — Plan 0014 Phase A slice A1: `/portfolio` valuation (2026-11-28)
+- `GET /api/v2/portfolio{,/accounts,/positions,/holdings}` no longer `501`: `portfolio_valuation::value_document` (pure) values the stored `PortfolioDocument` against live quote mids (`state.quotes`; f64→Decimal via shortest round-trip text). `GET /portfolio` returns the new `tantra_runtime_api::PortfolioSummaryResponse` (`unmarked_instruments` valued at average price, `excluded_accounts` for non-base currency, no FX).
+- `PortfolioAccountRecord.leverage` is `Decimal` (JSON numbers still deserialize; serializes as string).
+- `schema/openapi.v2.json` regenerated (also picked up pending tantra-risk plan 0004 schema drift).
+- Tests: `tests/portfolio_valuation.rs` (5). Next: A2 SQLx portfolio store (gap 0040 item 2), A3 `/api/v2/portfolios/{id}/{risk,impact}`, A4 `PortfolioReader` wiring (item 3).
+
+## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
 - `acp_ws_handler` serves the ACP agent with the full chat tool set plus `present_view`.
 - It uses the Authenticated scope (`Caller` is extracted) and is capped at 64 connections with 1 MiB frames.
 - `/ws/chat` now also gets `present_view`.

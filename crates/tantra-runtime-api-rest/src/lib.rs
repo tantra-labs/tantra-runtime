@@ -60,6 +60,7 @@ pub mod orders;
 pub mod paper_serve;
 mod portfolio;
 mod portfolio_store;
+mod portfolio_valuation;
 mod profile;
 mod profile_store;
 mod registry;
@@ -114,6 +115,7 @@ pub use portfolio_store::{
     PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
     PortfolioStore,
 };
+pub use portfolio_valuation::value_document;
 pub use profile_store::{DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source};
 pub use registry::StrategyRegistry;
 pub use retention::{RetentionPolicy, evictions};

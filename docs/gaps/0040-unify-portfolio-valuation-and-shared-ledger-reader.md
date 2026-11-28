@@ -1,13 +1,13 @@
 # 0040 — `/portfolio` returns `501`, `portfolio_store.rs` uses `f64`/sync `std::fs`, and `LedgerPortfolioReader` ignores user holdings
 
-**Status**: open
+**Status**: open — partially closed: item 1 (`501`) and the `leverage: f64` half of item 2 fixed by plan 0014 slice A1 (`portfolio_valuation::value_document` + `PortfolioSummaryResponse`); SQLx persistence (item 2) and the `PortfolioReader` wiring (item 3) remain.
 **Target Scope**: `tantra-runtime-api`, `tantra-runtime-api-rest` (`portfolio.rs`, `portfolio_store.rs`, `chat.rs`), `tantra-runtime-persistence`
 **Plan**: [`0014`](../plans/0014-unified-portfolio-valuation-cashflow-backtest-and-mcp-dossier-hub.md) (root [`0024`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md), root gap [`0030`](../../../docs/gaps/0030-portfolio-state-fragmentation-across-ui-runtime-ledger.md))
 
 ## What's stubbed or fragmented
 
-1. `crates/tantra-runtime-api-rest/src/portfolio.rs` returns **`501 not_implemented`** on `GET /portfolio`, `/accounts`, `/positions`, and `/holdings`.
-2. `crates/tantra-runtime-api-rest/src/portfolio_store.rs` contains `pub leverage: f64` (Zero-Floats violation, cross-ref `gap 0024`) and synchronous `std::fs` + `std::sync::Mutex` persistence outside SQLx.
+1. ~~`crates/tantra-runtime-api-rest/src/portfolio.rs` returns **`501 not_implemented`** on `GET /portfolio`, `/accounts`, `/positions`, and `/holdings`.~~ Fixed (slice A1): routes value the stored document against live quote mids; unmarked instruments are valued at average price and listed, non-base-currency accounts are excluded from totals (no FX yet).
+2. `crates/tantra-runtime-api-rest/src/portfolio_store.rs` ~~contains `pub leverage: f64`~~ (now `Decimal`, slice A1) and synchronous `std::fs` + `std::sync::Mutex` persistence outside SQLx.
 3. `LedgerPortfolioReader` (`chat.rs`) reads only OMS `SharedLedger` fills (`"rest-api:<caller>"`), completely blind to user-created/imported investment portfolios currently trapped in `tantra-ui-web`'s `localStorage` (`portfolios-store.ts`).
 
 ## Why

@@ -1,6 +1,6 @@
 # Plan 0014: Unified Caller Portfolio SSOT, Authenticated MCP/Dossier Hub & Scheduled Cash-Flow Backtest
 
-**Status**: Proposed (Planning-Only — No Code Landed)
+**Status**: In progress — Phase A slice A1 landed: `GET /portfolio{,/accounts,/positions,/holdings}` valued via `portfolio_valuation::value_document` (no more `501`), `leverage` → `Decimal`. Next: A2 SQLx portfolio store, A3 `/api/v2/portfolios/{id}/{risk,impact}`, A4 `PortfolioReader` wiring.
 **Date**: 2026-11-28
 **Target Scope**: `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-persistence`, `tantra-runtime-backtest`
 **Master Plan**: [`docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md) · Design [`docs/design/0007`](../../../docs/design/0007-autonomous-verifiable-portfolio-aware-research-and-ui.md)

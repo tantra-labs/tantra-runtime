@@ -230,6 +230,35 @@ pub struct TradesResponse {
     pub trades: Vec<Trade>,
 }
 
+/// `GET /portfolio` response: the caller's valued portfolio (plan 0014 / gap 0040).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioSummaryResponse {
+    /// The stored document revision the valuation ran over.
+    pub revision: u64,
+    /// The currency the totals are reported in.
+    pub base_currency: Currency,
+    /// The valued accounts.
+    pub accounts: Vec<PortfolioAccount>,
+    /// The valued open (non-delivery) positions, flattened across accounts.
+    pub positions: Vec<PortfolioPosition>,
+    /// The valued delivery holdings, flattened across accounts.
+    pub holdings: Vec<PortfolioHolding>,
+    /// Free cash over accounts in `base_currency` only.
+    pub cash: Decimal,
+    /// Market value of positions and holdings over accounts in `base_currency` only.
+    pub positions_value: Decimal,
+    /// `cash + positions_value` over accounts in `base_currency` only.
+    pub equity: Decimal,
+    /// Unrealized PnL over accounts in `base_currency` only.
+    pub unrealized_pnl: Decimal,
+    /// Realized PnL over accounts in `base_currency` only.
+    pub realized_pnl: Decimal,
+    /// Instruments with no live mark: valued at their average price (zero unrealized PnL).
+    pub unmarked_instruments: Vec<InstrumentId>,
+    /// Account ids not in `base_currency`, left out of the totals (no FX conversion yet).
+    pub excluded_accounts: Vec<String>,
+}
+
 /// `GET /portfolio/accounts` response: the valued accounts of the caller's portfolio
 /// (ADR 0032 §6). The full snapshot is `GET /portfolio`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

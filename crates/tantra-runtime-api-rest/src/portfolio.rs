@@ -2,43 +2,35 @@
 //!
 //! The user is the validated token's `token_id` when auth is on, else
 //! [`DEFAULT_USER_ID`](crate::profile_store::DEFAULT_USER_ID); there is no user id in any path, so
-//! a token can only ever read its own portfolio (ADR 0032 §1). `GET /portfolio/trades` reads the
-//! stored trade history directly and needs no valuation.
+//! a token can only ever read its own portfolio (ADR 0032 §1).
 //!
-//! # Functionality gap: `GET /portfolio`, `/accounts`, `/positions`, `/holdings`
-//!
-//! These four used to call `tantra_ledger_portfolio::value(state, marks, user, revision, as_of)` and
-//! project its result into [`tantra_core::PortfolioSnapshot`] (an `accounts: Vec<PortfolioAccount>`
-//! shape, each account carrying its own valued `positions`/`holdings`/`totals`/`greeks`). That
-//! function no longer exists with that signature or that output shape. The real
-//! `tantra_ledger_portfolio::value` (in `tantra-kokoro/crates/tantra-kokoro-portfolio/src/lib.rs`, a sibling
-//! repo out of scope for this migration — see `AGENTS.md`/this task's scope limits) is
-//! `fn value(state: &PortfolioState, marks: &Marks, as_of: &chrono::Utc, cash_flow: i64) ->
-//! Result<PortfolioSnapshot, anyhow::Error>` where *that* `PortfolioSnapshot` is a flat
-//! `{totals: Money, breakdown: BTreeMap<String, Money>, unrealized_pnl: Money, realized_pnl:
-//! Money}` — no per-account breakdown, no positions/holdings list, no greeks. There is no
-//! `PortfolioError`, `AccountState`, or `HeldPosition` matching the old call site's shape either
-//! (`HeldPosition`/`AccountState` do exist in that crate, but with different field sets than this
-//! file's old `to_state()` assumed, and `value()`'s errors are plain `anyhow::Error`, not a typed
-//! enum with `MissingMark`/`Money` variants to branch on).
-//!
-//! Porting these four routes for real means re-deriving a per-account/per-position valued
-//! snapshot (with marks, greeks, holdings) from that flat engine output — a real feature
-//! redesign, not a rename — so they now answer `501 not_implemented` with a context explaining
-//! why, rather than silently returning wrong or empty data. `GET /portfolio/trades` is unaffected
-//! (it never called the valuation engine) and still works.
+//! `GET /portfolio`, `/accounts`, `/positions` and `/holdings` load the caller's stored
+//! [`PortfolioDocument`], mark each distinct instrument from the live quote store (mid of
+//! bid/ask, else whichever side is positive) and value it with
+//! [`value_document`](crate::portfolio_valuation::value_document). An instrument with no live
+//! mark is valued at its average price and reported in `unmarked_instruments`; a read error
+//! counts as no mark. Totals cover accounts in the base currency only (no FX yet). The
+//! persistence of the document in SQLx remains open in `docs/gaps/0040`. `GET /portfolio/trades`
+//! reads the stored trade history directly.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use rust_decimal::Decimal;
 use serde_json::json;
-use tantra_runtime_api::{ErrorCode, ErrorDetail};
-use tracing::error;
+use tantra_core::InstrumentId;
+use tantra_runtime_api::{
+    ErrorCode, ErrorDetail, PortfolioAccountsResponse, PortfolioHoldingsResponse,
+    PortfolioPositionsResponse, PortfolioSummaryResponse,
+};
+use tracing::{debug, error};
 
 use crate::caller::Caller;
 use crate::market::{error, failure, success};
+use crate::portfolio_valuation::value_document;
 use crate::{AppState, PortfolioDocument, PortfolioError};
 
 /// The 503 for a `tantra serve` with no portfolios directory configured.
@@ -110,59 +102,86 @@ async fn document_for(state: &AppState, user: &str) -> Result<PortfolioDocument,
     }
 }
 
-/// The 501 for the valuation gap documented in the module doc above.
-fn valuation_not_implemented() -> Response {
-    failure(
-        StatusCode::NOT_IMPLEMENTED,
-        ErrorDetail::new(
-            ErrorCode::NotImplemented,
-            "portfolio valuation is unavailable: tantra_ledger_portfolio::value()'s shape no longer \
-             matches what this route needs (see portfolio.rs's module doc)",
-        )
-        .with_context(json!({"reason": "valuation_engine_mismatch"})),
-    )
+/// Live marks for the distinct instruments in `doc`; instruments without a quote are absent.
+async fn marks_for(state: &AppState, doc: &PortfolioDocument) -> BTreeMap<InstrumentId, Decimal> {
+    let instruments: BTreeSet<&InstrumentId> = doc
+        .accounts
+        .iter()
+        .flat_map(|a| a.positions.iter().map(|h| &h.position.instrument))
+        .collect();
+    let mut marks = BTreeMap::new();
+    for id in instruments {
+        match state.quotes.read_quote(id, None).await {
+            Ok(Some(quote)) => {
+                if let Some(mark) = mark_of(quote.bid_price(), quote.ask_price()) {
+                    marks.insert(id.clone(), mark);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => debug!(instrument = %id, error = %err, "no mark: quote read failed"),
+        }
+    }
+    marks
+}
+
+/// Mid when both sides are finite and positive, else the positive side, else none.
+fn mark_of(bid: f64, ask: f64) -> Option<Decimal> {
+    let usable = |x: f64| x.is_finite() && x > 0.0;
+    // The single f64 -> Decimal boundary conversion (quote feed is f64-valued). Parse the
+    // shortest round-trip decimal text rather than `from_f64_retain`, which keeps the binary
+    // expansion (109.1 -> 109.0999999999999943...) and leaks float noise into market values.
+    let to_dec = |x: f64| x.to_string().parse::<Decimal>().ok();
+    match (usable(bid), usable(ask)) {
+        (true, true) => Some((to_dec(bid)? + to_dec(ask)?) / Decimal::TWO),
+        (true, false) => to_dec(bid),
+        (false, true) => to_dec(ask),
+        (false, false) => None,
+    }
+}
+
+/// Loads and values the caller's portfolio, or a response describing the failure.
+async fn summary_for(state: &AppState, user: &str) -> Result<PortfolioSummaryResponse, Response> {
+    let doc = document_for(state, user).await?;
+    let marks = marks_for(state, &doc).await;
+    Ok(value_document(&doc, &marks))
 }
 
 /// `GET /portfolio`: the caller's valued snapshot, with totals.
-///
-/// See the module doc: unavailable until the valuation engine mismatch is resolved.
 pub(crate) async fn get_portfolio(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    // Still validates that the caller has a readable document, so a storage/auth failure is
-    // reported as that failure rather than masked by the blanket 501 below.
-    if let Err(response) = document_for(&state, &caller.0).await {
-        return response;
+    match summary_for(&state, &caller.0).await {
+        Ok(summary) => success(summary),
+        Err(response) => response,
     }
-    valuation_not_implemented()
 }
 
 /// `GET /portfolio/accounts`: the valued accounts of the caller's portfolio.
-///
-/// See the module doc: unavailable until the valuation engine mismatch is resolved.
 pub(crate) async fn get_accounts(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    if let Err(response) = document_for(&state, &caller.0).await {
-        return response;
+    match summary_for(&state, &caller.0).await {
+        Ok(s) => success(PortfolioAccountsResponse {
+            accounts: s.accounts,
+        }),
+        Err(response) => response,
     }
-    valuation_not_implemented()
 }
 
 /// `GET /portfolio/positions`: the valued open positions, flattened across accounts.
-///
-/// See the module doc: unavailable until the valuation engine mismatch is resolved.
 pub(crate) async fn get_positions(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    if let Err(response) = document_for(&state, &caller.0).await {
-        return response;
+    match summary_for(&state, &caller.0).await {
+        Ok(s) => success(PortfolioPositionsResponse {
+            positions: s.positions,
+        }),
+        Err(response) => response,
     }
-    valuation_not_implemented()
 }
 
 /// `GET /portfolio/holdings`: the valued delivery holdings, flattened across accounts.
-///
-/// See the module doc: unavailable until the valuation engine mismatch is resolved.
 pub(crate) async fn get_holdings(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
-    if let Err(response) = document_for(&state, &caller.0).await {
-        return response;
+    match summary_for(&state, &caller.0).await {
+        Ok(s) => success(PortfolioHoldingsResponse {
+            holdings: s.holdings,
+        }),
+        Err(response) => response,
     }
-    valuation_not_implemented()
 }
 
 /// `GET /portfolio/trades`: the caller's trade history, in stored order.

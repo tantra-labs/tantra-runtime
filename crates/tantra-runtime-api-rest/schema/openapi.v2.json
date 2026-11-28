@@ -1790,7 +1790,99 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "AnyValue"
+                  "title": "PortfolioSummaryResponse",
+                  "description": "`GET /portfolio` response: the caller's valued portfolio (plan 0014 / gap 0040).",
+                  "type": "object",
+                  "required": [
+                    "accounts",
+                    "base_currency",
+                    "cash",
+                    "equity",
+                    "excluded_accounts",
+                    "holdings",
+                    "positions",
+                    "positions_value",
+                    "realized_pnl",
+                    "revision",
+                    "unmarked_instruments",
+                    "unrealized_pnl"
+                  ],
+                  "properties": {
+                    "accounts": {
+                      "description": "The valued accounts.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/PortfolioAccount"
+                      }
+                    },
+                    "base_currency": {
+                      "description": "The currency the totals are reported in.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/Currency"
+                        }
+                      ]
+                    },
+                    "cash": {
+                      "description": "Free cash over accounts in `base_currency` only.",
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    },
+                    "equity": {
+                      "description": "`cash + positions_value` over accounts in `base_currency` only.",
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    },
+                    "excluded_accounts": {
+                      "description": "Account ids not in `base_currency`, left out of the totals (no FX conversion yet).",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "holdings": {
+                      "description": "The valued delivery holdings, flattened across accounts.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/PortfolioHolding"
+                      }
+                    },
+                    "positions": {
+                      "description": "The valued open (non-delivery) positions, flattened across accounts.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/PortfolioPosition"
+                      }
+                    },
+                    "positions_value": {
+                      "description": "Market value of positions and holdings over accounts in `base_currency` only.",
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    },
+                    "realized_pnl": {
+                      "description": "Realized PnL over accounts in `base_currency` only.",
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    },
+                    "revision": {
+                      "description": "The stored document revision the valuation ran over.",
+                      "type": "integer",
+                      "format": "uint64",
+                      "minimum": 0.0
+                    },
+                    "unmarked_instruments": {
+                      "description": "Instruments with no live mark: valued at their average price (zero unrealized PnL).",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    },
+                    "unrealized_pnl": {
+                      "description": "Unrealized PnL over accounts in `base_currency` only.",
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    }
+                  }
                 }
               }
             }
@@ -12631,6 +12723,15 @@
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
+          "max_reference_age_ms": {
+            "description": "Maximum age in milliseconds of a price band's `as_of` relative to the evaluation time (fail-closed only). `None` = no staleness rule; `Some(0)` is invalid.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
           "order_rate_limit": {
             "description": "Global order rate limit across the platform.",
             "anyOf": [
@@ -12650,6 +12751,14 @@
             ],
             "format": "uint32",
             "minimum": 0.0
+          },
+          "strictness": {
+            "description": "Missing-reference-data policy. Defaults to fail-closed.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/RiskStrictness"
+              }
+            ]
           }
         }
       },
@@ -13239,6 +13348,193 @@
             }
           },
           {
+            "description": "Single-scrip weight would exceed the configured cap (concentration gate).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "instrument",
+                  "max_weight",
+                  "post_weight",
+                  "pre_weight"
+                ],
+                "properties": {
+                  "instrument": {
+                    "description": "Instrument whose weight breaches",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "max_weight": {
+                    "description": "Configured maximum weight",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "post_weight": {
+                    "description": "Weight (fraction of equity) after the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "pre_weight": {
+                    "description": "Weight (fraction of equity) before the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "single_scrip_concentration_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Aggregate exposure to one underlying would exceed the configured cap.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "max_weight",
+                  "post_weight",
+                  "pre_weight",
+                  "underlying"
+                ],
+                "properties": {
+                  "max_weight": {
+                    "description": "Configured maximum weight",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "post_weight": {
+                    "description": "Weight (fraction of equity) after the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "pre_weight": {
+                    "description": "Weight (fraction of equity) before the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "underlying": {
+                    "description": "Underlying whose aggregate weight breaches",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "underlying_exposure_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Aggregate sector exposure would exceed the configured cap.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "max_weight",
+                  "post_weight",
+                  "pre_weight",
+                  "sector"
+                ],
+                "properties": {
+                  "max_weight": {
+                    "description": "Configured maximum weight",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "post_weight": {
+                    "description": "Weight (fraction of equity) after the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "pre_weight": {
+                    "description": "Weight (fraction of equity) before the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "sector": {
+                    "description": "Sector whose aggregate weight breaches",
+                    "type": "string"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "sector_concentration_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Effective number of holdings (1/HHI) would fall below the diversified-plan minimum.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "min_effective_holdings",
+                  "post_effective_holdings",
+                  "pre_effective_holdings"
+                ],
+                "properties": {
+                  "min_effective_holdings": {
+                    "description": "Configured minimum effective holdings",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "post_effective_holdings": {
+                    "description": "Effective holdings after the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "pre_effective_holdings": {
+                    "description": "Effective holdings before the proposal",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "insufficient_diversification"
+                ]
+              }
+            }
+          },
+          {
             "description": "Gross leverage for MIS (intraday) products exceeds configured limit.",
             "type": "object",
             "required": [
@@ -13495,6 +13791,37 @@
             }
           },
           {
+            "description": "Options candidate refused by the small-capital suitability gate (gap 0016).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "reasons"
+                ],
+                "properties": {
+                  "reasons": {
+                    "description": "Non-empty refusal reasons from the gate.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/SuitabilityReason"
+                    }
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "options_suitability_refused"
+                ]
+              }
+            }
+          },
+          {
             "description": "Order failed structural or tick validation.",
             "type": "object",
             "required": [
@@ -13518,6 +13845,96 @@
                 "type": "string",
                 "enum": [
                   "invalid_order"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Reference data required by a configured rule is missing (fail-closed).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "field"
+                ],
+                "properties": {
+                  "field": {
+                    "description": "Which reference datum is missing",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/ReferenceField"
+                      }
+                    ]
+                  },
+                  "instrument": {
+                    "description": "Instrument concerned, when the rule is instrument-scoped",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "missing_reference_data"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The instrument's price band is older than the configured maximum age.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "instrument",
+                  "max_age_ms"
+                ],
+                "properties": {
+                  "as_of": {
+                    "description": "Timestamp of the band, `None` if it carries no timestamp",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "instrument": {
+                    "description": "Instrument whose reference data is stale",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "max_age_ms": {
+                    "description": "Configured maximum age in milliseconds",
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0.0
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "stale_reference_data"
                 ]
               }
             }
