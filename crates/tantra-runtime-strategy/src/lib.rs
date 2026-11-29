@@ -27,6 +27,7 @@ pub mod ir;
 pub mod manifest;
 pub mod rsi_reversal;
 pub mod runner;
+pub mod sip_rebalancer;
 pub mod sma_crossover;
 pub mod step;
 pub mod strategy;
@@ -57,6 +58,7 @@ pub use rsi_reversal::RsiReversal;
 pub use runner::{
     IntentRejection, OrderRejection, StrategyRunner, SubmittedIntent, SuppressedIntent,
 };
+pub use sip_rebalancer::SipRebalancer;
 pub use sma_crossover::{MAX_SMA_PERIOD, SmaCrossover};
 pub use step::{
     HistoryBars, StepChain, StepConsumes, StepEmits, StepKind, StepManifest, StepParam,
