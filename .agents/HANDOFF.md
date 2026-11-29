@@ -14,7 +14,8 @@
 - C1 landed `5db4e57`: `BacktestEngine::with_cashflow_schedule(schedule, &calendar)` (initial capital must equal `starting_cash`); instalments credited on the first event with IST date >= rolled date to settled cash, account, `LedgerContext::deposit_cash`, L2 `PaperExchange::deposit_cash`; `deposit-N` journal entries; `Strategy::on_cashflow` (no-op default, `DynStrategy` forwards). `BacktestResult` gained `contributions`, `total_contributed`, `unapplied_contributions`, `xirr`, `twrr`.
 - Behaviour change for every backtest: `current_equity` now includes unsettled fill cash (no buy-day spike / settlement-day drop), so drawdown and Sharpe values differ from before.
 - Not in Phase C: `FeeSchedulePort` in the engine (gap 0037); `on_cashflow` in the Python `Strategy` base.
-- Next: C2.
+- C2 landed `5b5634c`: `BacktestRequest.cashflow_schedule` (resolve: INR, initial capital from/equal to the schedule, start within the run in IST) and optional `BacktestMetrics.{xirr, twrr, total_contributed}` (scheduled runs only; `total_return` over contributed capital). Wire JSON for `Money` currency is `"Inr"`. The Python client passes it through `run_backtest(**fields)` unchanged.
+- Next: C3 — no registered strategy deploys contributions yet.
 
 ## Plan 0014 Phase B (gap 0041), 2026-11-29
 - Order decided: B1 dossiers, B2 stream events, B3 `/api/v2/mcp` only after `tantra-agent` plan 0022's unified catalog. Dossiers live in SQL (or files), not the lakehouse.
