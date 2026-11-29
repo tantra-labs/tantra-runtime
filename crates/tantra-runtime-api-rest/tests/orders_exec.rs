@@ -1,5 +1,6 @@
 //! Approved orders reach the shared `tantra-exec-paper` exchange (plan 0005 D1, T14.5): a
-//! market order needs feed depth to fill (with none, it is refused `no market price`), a
+//! market order fills at the latest price (a fed bar, or the store's quote primed into an
+//! exchange that has seen no bar); with no price anywhere it is refused `no market price`, a
 //! resting limit fills once a bar crosses it, and the ledger position follows. No network, no
 //! wall clock: event time is the bar's `ts_event`.
 
@@ -30,6 +31,23 @@ fn state() -> AppState {
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
     let instrument = Instrument::new(id, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05);
     AppState::from_reader(DatasetReader::new(dataset, vec![instrument]))
+}
+
+/// [`state`] plus a listed instrument `Y` with no bars (no store quote).
+fn state_with_unpriced_y() -> AppState {
+    let id = iid();
+    let spec = BarSpecification::new(1, BarAggregation::Minute, PriceType::Last);
+    let mut builder = ColumnarSliceBuilder::new(id.clone(), spec);
+    builder
+        .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
+        .unwrap();
+    let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
+    let y = InstrumentId::try_new(Exchange::Nse, "Y").unwrap();
+    let instruments = vec![
+        Instrument::new(id, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05),
+        Instrument::new(y, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05),
+    ];
+    AppState::from_reader(DatasetReader::new(dataset, instruments))
 }
 
 fn bar(ts: u64, open: f64) -> tantra_core::Bar {
@@ -239,13 +257,16 @@ async fn a_filled_market_order_reports_filled_qty_and_the_fill_price() {
 
 #[tokio::test]
 async fn simulator_rejections_carry_a_stable_code_and_the_reason() {
-    let st = state();
-    // A market order with no feed depth is refused by the paper exchange.
+    // `Y` is listed but has no bars, so neither the store nor the exchange holds a price for
+    // it: a market order on it is refused by the paper exchange.
+    let st = state_with_unpriced_y();
+    let mut unpriced = order("buy", 25.0, "m1", None);
+    unpriced["instrument_id"]["symbol"] = json!("Y");
     call(
         api_router_with(st.clone()),
         Method::POST,
         "/orders",
-        Some(order("buy", 25.0, "m1", None)),
+        Some(unpriced),
     )
     .await;
     let market = row(&st, "m1");

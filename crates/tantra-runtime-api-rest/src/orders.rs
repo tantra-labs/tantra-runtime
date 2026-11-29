@@ -820,6 +820,56 @@ fn collar_deviation_bps(reference: f64, price: f64) -> f64 {
     (price - reference).abs() / reference * 10_000.0
 }
 
+/// Primes `account`'s paper exchange for a pure market `order`: an exchange that has never seen a
+/// bar for the instrument (a fresh account, or no bar posted since start-up) gets one bar at the
+/// store's latest touch (sized by the quote, or by the order when the quote has no size), the
+/// same quote `check_risk` priced the order against. Without it the
+/// exchange refuses the order with `NoMarketPrice` after the route has already accepted it.
+async fn prime_market_order(state: &AppState, account: &crate::exec::PaperAccount, order: &Order) {
+    if !matches!(order.order_type(), OrderType::Market) {
+        return;
+    }
+    let instrument_id = order.instrument_id();
+    let Some(quote) = state
+        .quotes
+        .read_quote(instrument_id, None)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let (px, size) = match order.side() {
+        OrderSide::Buy => (quote.ask_price(), quote.ask_size()),
+        OrderSide::Sell => (quote.bid_price(), quote.bid_size()),
+    };
+    // The store's quote wire is f64; convert once at this boundary.
+    // `Price::try_new` admits zero; a quote with no touch on this side (0.0) is no price.
+    let Some(price) = Decimal::from_f64(px)
+        .filter(|d| d.is_sign_positive() && !d.is_zero())
+        .and_then(|d| Price::try_new(d).ok())
+    else {
+        return;
+    };
+    // A bar-derived store quote carries no size (`bid_qty`/`ask_qty` 0); the touch then absorbs
+    // this order, as the route's own price check assumed.
+    let depth = Decimal::from_f64(size)
+        .filter(|d| d.is_sign_positive() && !d.is_zero())
+        .unwrap_or_else(|| order.quantity());
+    let Ok(volume) = Quantity::try_new(depth) else {
+        return;
+    };
+    account.exec.prime_if_unpriced(&tantra_core::Bar {
+        instrument: instrument_id.clone(),
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume,
+        timestamp: quote.ts_event().to_datetime(),
+    });
+}
+
 /// The price-collar reference: the latest *pre-live* quote, i.e. the bar store's own close
 /// (the live store falls back to it until the first live write, and keeps answering from it
 /// for the reference even after a live quote has replaced it).
@@ -1097,6 +1147,7 @@ pub(crate) async fn post_orders(
             let account_id = account.shared_account_id();
             account.orders.record(order.clone());
             record_into_shared(&state, &account_id, &order);
+            prime_market_order(&state, &account, &order).await;
             account.exec.submit(
                 &account.orders,
                 &account_id,
@@ -1379,6 +1430,7 @@ async fn gate_and_record(
             let account_id = account.shared_account_id();
             account.orders.record(order.clone());
             record_into_shared(state, &account_id, &order);
+            prime_market_order(state, account, &order).await;
             account.exec.submit(
                 &account.orders,
                 &account_id,

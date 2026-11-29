@@ -112,10 +112,42 @@ async fn posted_bars_fill_a_market_order_and_refresh_quotes() {
     assert_eq!((report.bars, report.errors), (2, 0));
 
     assert_eq!(st.orders.position(&iid()), dec!(25.0));
+    let (s, v) = call(&st, Method::GET, "/orders/o1", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["status"], json!("filled"), "{v}");
     let (s, v) = call(&st, Method::GET, "/quotes?symbols=X", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let text = v.to_string();
     assert!(text.contains("123.5"), "{text}");
+}
+
+#[tokio::test]
+async fn posted_bars_fill_a_resting_limit_order() {
+    let st = state();
+    let pump = st.start_bar_ingest(16);
+    // A limit carries its own price, so it rests without any market price and fills once a
+    // posted bar crosses it.
+    let order = json!({
+        "instrument_id": {"symbol": "X", "exchange": "NSE"},
+        "side": "buy", "order_type": "limit", "price": 101.0, "qty": 25.0,
+        "client_order_id": "l1",
+    });
+    let (s, v) = call(&st, Method::POST, "/orders", Some(order)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["status"], json!("accepted"), "{v}");
+    assert_eq!(v["data"]["filled_qty"], json!(0.0), "{v}");
+
+    let (s, v) = post_bars(&st, vec![bar(1_000, 101.0)]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    st.stop_bar_ingest();
+    let report = pump.await.unwrap();
+    assert_eq!((report.bars, report.errors), (1, 0));
+
+    let (s, v) = call(&st, Method::GET, "/orders/l1", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["data"]["status"], json!("filled"), "{v}");
+    assert_eq!(v["data"]["filled_qty"], json!(25.0), "{v}");
+    assert_eq!(st.orders.position(&iid()), dec!(25.0));
 }
 
 #[tokio::test]

@@ -338,6 +338,20 @@ impl ExecGateway {
         }
     }
 
+    /// Feeds `seed` (one bar at the store's latest quote) only when the exchange has never priced
+    /// `seed.instrument`, so a market order on a fresh paper account trades against the price the
+    /// route's pre-trade check saw instead of failing with `NoMarketPrice`. A book that already
+    /// holds depth from fed bars is left alone.
+    pub(crate) fn prime_if_unpriced(&self, seed: &Bar) {
+        let mut exchange = self.exchange.lock().unwrap_or_else(PoisonError::into_inner);
+        let priced = exchange
+            .depth(&seed.instrument)
+            .is_some_and(|(bid, ask)| bid.is_some() || ask.is_some());
+        if !priced {
+            exchange.feed_bar(seed);
+        }
+    }
+
     /// A fresh `/api/v2/stream` event stream subscription, starting at the next published payload.
     pub(crate) fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<serde_json::Value> {
         self.events_tx.subscribe()
