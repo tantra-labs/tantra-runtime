@@ -1,7 +1,7 @@
 //! The `Strategy` trait and its adapter for context-driven execution.
 
 use chrono::{DateTime, Utc};
-use tantra_core::{Bar, FillReport, MarketEvent, Tick};
+use tantra_core::{Bar, CashFlowEvent, FillReport, MarketEvent, Tick};
 
 use crate::context::{LedgerContext, StrategyContext};
 use crate::error::Result;
@@ -48,6 +48,17 @@ pub trait Strategy: Send + 'static {
     /// fill is booked in the context. Intents submitted here are processed
     /// with the next event.
     fn on_fill(&mut self, _ctx: &mut dyn StrategyContext, _fill: &FillReport) -> Result<()> {
+        Ok(())
+    }
+
+    /// Called after an external cash contribution (see
+    /// [`tantra_core::CashFlowEvent`]) has been credited to the context.
+    /// Intents submitted here are processed with the same market event.
+    fn on_cashflow(
+        &mut self,
+        _ctx: &mut dyn StrategyContext,
+        _event: &CashFlowEvent,
+    ) -> Result<()> {
         Ok(())
     }
 

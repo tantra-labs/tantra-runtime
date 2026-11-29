@@ -415,7 +415,7 @@ fn test_decimal_qty_to_u64_saturates_non_positive_to_zero() {
 /// calendar-day+1: a Friday buy must NOT show as settled by Saturday's
 /// event, but must have settled by Monday's.
 #[test]
-fn test_t1_settlement_uses_clearing_calendar() {
+fn test_t1_settlement_moves_cash_not_equity() {
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
     // Thresholds set so the strategy buys unconditionally on the very
     // first trade it sees, and never sells.
@@ -497,22 +497,20 @@ fn test_t1_settlement_uses_clearing_calendar() {
     let equity_sat = result.equity_curve[1].1;
     let equity_mon = result.equity_curve[2].1;
 
-    // Between Friday's buy and Saturday's event, nothing has settled yet:
-    // a naive calendar-day+1 would have settled by Saturday, but
-    // ClearingCalendar correctly treats Saturday as a non-settlement day.
+    // The Friday buy settles on Monday (T+1 rolled past the weekend by the
+    // ClearingCalendar; the roll itself is covered by tantra-ledger's
+    // clearing-calendar tests and `catalog_and_settlement_tests`). Equity
+    // counts unsettled cash, so neither the pending weekend nor the
+    // settlement landing on Monday moves it at a constant price: only the
+    // Friday buy's fees are lost.
     assert_eq!(equity_fri, equity_sat);
-
-    // By Monday's event the T+1 settlement (correctly rolled past the
-    // weekend) has landed: settled cash drops by roughly the trade
-    // notional (₹100,000), since the position's mark-to-market value is
-    // unchanged (same price throughout).
+    assert_eq!(equity_sat, equity_mon, "settlement must not move equity");
     assert!(
-        equity_mon < equity_sat,
-        "settlement must land by Monday, not stay pending forever"
+        equity_fri < dec!(1_000_000.00) && equity_fri > dec!(999_000.00),
+        "equity after the buy is starting cash less fees, not inflated by the \
+         unsettled notional: {equity_fri}"
     );
-    assert!(
-        (equity_sat - equity_mon) > dec!(90_000.00),
-        "the settlement drop should be roughly the trade notional, confirming \
-         it actually landed on Monday rather than some smaller unrelated change"
-    );
+    // Settled (spendable) cash did drop by the notional once Monday's
+    // settlement landed.
+    assert!(engine.settled_cash() < dec!(910_000.00));
 }

@@ -34,11 +34,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{
-    CountryCode, Currency, Exchange, FeeBreakdown, FillReport, InstrumentId, Money, OrderRequest,
-    OrderSide, OrderType, Price, Quantity, Tick, TradingCalendar,
+    CashFlowEvent, CashFlowSchedule, CoreError, CountryCode, Currency, Exchange, FeeBreakdown,
+    FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, Price, Quantity, Tick,
+    TradingCalendar,
 };
 use tantra_ledger_journal::{
     ProductType, TaxBreakdown, TaxCalculator, Transaction, post_transaction,
@@ -49,7 +50,7 @@ use tantra_ledger_portfolio::{
     SettlementInstruction, apply_fill_to_account,
 };
 use tantra_risk::RiskEngine;
-use tantra_runtime_strategy::{LedgerContext, Strategy, StrategyRunner};
+use tantra_runtime_strategy::{LedgerContext, Strategy, StrategyContext, StrategyRunner};
 
 use crate::catalog::{CatalogError, CatalogLoader};
 use crate::events::MarketEvent;
@@ -249,6 +250,26 @@ pub struct BacktestResult {
     pub equity_curve: Vec<(DateTime<Utc>, Decimal)>,
     /// Double-entry journal transactions posted to `tantra-ledger-journal`.
     pub ledger_transactions: Vec<Transaction>,
+    /// External contributions as `(IST date credited, amount)`: the initial
+    /// capital on the first event, then every applied SIP instalment.
+    pub contributions: Vec<(NaiveDate, Decimal)>,
+    /// `initial_cash` plus every periodic contribution credited (equals
+    /// `initial_cash` when no schedule is set, even with no events).
+    pub total_contributed: Decimal,
+    /// Scheduled contributions never credited: still pending at the end of
+    /// the run, or dropped because the venue refused the deposit.
+    pub unapplied_contributions: usize,
+    /// Money-weighted annualized return over `contributions` and the final
+    /// equity; `None` when it cannot be computed.
+    pub xirr: Option<Decimal>,
+    /// Time-weighted cumulative return, neutralising contribution timing;
+    /// `None` when it cannot be computed.
+    pub twrr: Option<Decimal>,
+}
+
+/// The IST calendar date of a UTC timestamp (India has no DST).
+fn ist_date(ts: DateTime<Utc>) -> NaiveDate {
+    (ts + chrono::Duration::minutes(330)).date_naive()
 }
 
 /// An approved, risk-checked order waiting for the L2 book's configured
@@ -340,6 +361,16 @@ pub struct BacktestEngine<S: Strategy> {
     position_sizer: Option<Box<dyn tantra_core::ports::PositionSizer>>,
     sizing_method: Option<tantra_core::sizing::SizingMethod>,
     sizing_risk_pct: Decimal,
+
+    // SIP / scheduled cash contributions
+    /// Periodic contributions not yet credited, in date order.
+    pending_contributions: VecDeque<CashFlowEvent>,
+    /// Applied contributions: `(IST date credited, amount)`.
+    contributions: Vec<(NaiveDate, Decimal)>,
+    initial_contribution_recorded: bool,
+    /// Sum of the periodic contributions credited so far.
+    periodic_contributed: Decimal,
+    dropped_contributions: usize,
 }
 
 impl<S: Strategy> BacktestEngine<S> {
@@ -428,7 +459,168 @@ impl<S: Strategy> BacktestEngine<S> {
             position_sizer: None,
             sizing_method: None,
             sizing_risk_pct: dec!(0.01),
+            pending_contributions: VecDeque::new(),
+            contributions: Vec::new(),
+            initial_contribution_recorded: false,
+            periodic_contributed: Decimal::ZERO,
+            dropped_contributions: 0,
         }
+    }
+
+    /// Attaches a scheduled cash-contribution (SIP) plan. The schedule's
+    /// initial capital must equal `starting_cash` (it is already the initial
+    /// flow); each periodic instalment is credited to every cash book on the
+    /// first event on or after its date, and the strategy is notified through
+    /// `Strategy::on_cashflow`.
+    pub fn with_cashflow_schedule(
+        mut self,
+        schedule: CashFlowSchedule,
+        calendar: &dyn TradingCalendar,
+    ) -> Result<Self, CoreError> {
+        if schedule.initial_capital().currency() != Currency::Inr
+            || schedule.initial_capital().amount() != self.initial_cash
+        {
+            return Err(CoreError::Validation(format!(
+                "schedule initial capital {} does not match backtest starting cash {}",
+                schedule.initial_capital().amount(),
+                self.initial_cash
+            )));
+        }
+        self.pending_contributions = schedule
+            .expand(calendar)?
+            .into_iter()
+            .filter(|e| e.kind == tantra_core::CashFlowKind::Periodic)
+            .collect();
+        Ok(self)
+    }
+
+    /// Credits every pending contribution due on or before `ts` (IST date).
+    fn apply_due_contributions(&mut self, ts: DateTime<Utc>) {
+        let today = ist_date(ts);
+        if !self.initial_contribution_recorded {
+            self.initial_contribution_recorded = true;
+            if self.initial_cash > Decimal::ZERO {
+                self.contributions.push((today, self.initial_cash));
+            }
+        }
+        while self
+            .pending_contributions
+            .front()
+            .is_some_and(|e| e.date_ist <= today)
+        {
+            let Some(event) = self.pending_contributions.pop_front() else {
+                break;
+            };
+            let amt = event.amount.amount();
+            // The strategy context refuses a deposit only on overflow (the
+            // schedule is INR and positive): check first so no cash book is
+            // credited unless every one of them can be.
+            if self
+                .runner
+                .context()
+                .cash()
+                .amount()
+                .checked_add(amt)
+                .is_none()
+            {
+                tracing::error!("SIP #{} overflows the strategy cash", event.installment);
+                self.dropped_contributions += 1;
+                continue;
+            }
+            if let Some(ex) = self.exchange.as_mut()
+                && let Err(e) =
+                    ex.deposit_cash(event.amount, ts, format!("sip-{}", event.installment))
+            {
+                tracing::error!("paper exchange refused SIP #{}: {e}", event.installment);
+                self.dropped_contributions += 1;
+                continue;
+            }
+            self.settled_cash += amt;
+            self.account.cash = Money::new(
+                self.account.cash.amount() + amt,
+                self.account.cash.currency(),
+            );
+            if let Err(e) = self.runner.on_cash_deposit(&event, ts) {
+                tracing::error!(
+                    "strategy on_cashflow failed for SIP #{}: {e}",
+                    event.installment
+                );
+            }
+            self.peak_equity += amt;
+            self.post_deposit(&event, ts);
+            self.contributions.push((today, amt));
+            self.periodic_contributed += amt;
+        }
+    }
+
+    fn post_deposit(&mut self, event: &CashFlowEvent, ts: DateTime<Utc>) {
+        let amt = event.amount.amount();
+        let mut debits = BTreeMap::new();
+        debits.insert(
+            tantra_ledger_journal::AccountCode::new("Assets:Cash:BrokerAccount"),
+            amt,
+        );
+        let mut credits = BTreeMap::new();
+        credits.insert(
+            tantra_ledger_journal::AccountCode::new("Equity:Contributions"),
+            amt,
+        );
+        let tx = Transaction {
+            id: format!("deposit-{}", event.installment),
+            timestamp: ts,
+            debits,
+            credits,
+            description: format!("SIP contribution #{}", event.installment),
+        };
+        if post_transaction(&tx).is_ok() {
+            self.ledger_transactions.push(tx);
+        }
+    }
+
+    /// Money-weighted (XIRR) and time-weighted (TWRR) returns of the run.
+    fn compute_returns(&self, final_equity: Decimal) -> (Option<Decimal>, Option<Decimal>) {
+        let Some(&(last_ts, _)) = self.equity_curve.last() else {
+            return (None, None);
+        };
+        let flows: Vec<(NaiveDate, Money)> = self
+            .contributions
+            .iter()
+            .map(|(d, a)| (*d, Money::inr(*a)))
+            .collect();
+        let xirr = if flows.is_empty() {
+            None
+        } else {
+            tantra_ledger_performance::xirr(&flows, (ist_date(last_ts), Money::inr(final_equity)))
+                .ok()
+        };
+
+        let mut by_date: BTreeMap<NaiveDate, Decimal> = BTreeMap::new();
+        for (ts, eq) in &self.equity_curve {
+            by_date.insert(ist_date(*ts), *eq);
+        }
+        let mut flow_by_date: BTreeMap<NaiveDate, Decimal> = BTreeMap::new();
+        for (d, a) in &self.contributions {
+            *flow_by_date.entry(*d).or_insert(Decimal::ZERO) += *a;
+        }
+        let points: Vec<tantra_ledger_performance::ValuationPoint> = by_date
+            .into_iter()
+            .skip_while(|(_, v)| v.is_zero())
+            .map(|(date, v)| tantra_ledger_performance::ValuationPoint {
+                date,
+                market_value: Money::inr(v),
+                external_flow: Money::inr(
+                    flow_by_date.get(&date).copied().unwrap_or(Decimal::ZERO),
+                ),
+            })
+            .collect();
+        let twrr = if points.len() < 2 {
+            None
+        } else {
+            tantra_ledger_performance::twrr_series(&points)
+                .ok()
+                .and_then(|s| s.last().map(|(_, r)| *r))
+        };
+        (xirr, twrr)
     }
 
     /// Attach dynamic position sizer implementing institutional `PositionSizer` port.
@@ -513,7 +705,11 @@ impl<S: Strategy> BacktestEngine<S> {
         }
 
         let final_equity = self.current_equity();
-        let net_pnl = final_equity - self.initial_cash;
+        // Not summed from `contributions`: the initial flow is only dated
+        // (and listed) once an event arrives, but it is always contributed.
+        let total_contributed = self.initial_cash + self.periodic_contributed;
+        let net_pnl = final_equity - total_contributed;
+        let (xirr, twrr) = self.compute_returns(final_equity);
 
         let max_drawdown_pct = if self.peak_equity > Decimal::ZERO {
             (self.max_drawdown / self.peak_equity * dec!(100.00)).round_dp(2)
@@ -543,6 +739,11 @@ impl<S: Strategy> BacktestEngine<S> {
             fills,
             equity_curve: self.equity_curve.clone(),
             ledger_transactions: self.ledger_transactions.clone(),
+            contributions: self.contributions.clone(),
+            total_contributed,
+            unapplied_contributions: self.pending_contributions.len() + self.dropped_contributions,
+            xirr,
+            twrr,
         }
     }
 
@@ -556,6 +757,9 @@ impl<S: Strategy> BacktestEngine<S> {
             self.scrips_sold_today.clear();
             self.flush_settlements(event_date);
         }
+
+        // 1.5. Credit any scheduled contributions that fell due.
+        self.apply_due_contributions(ts);
 
         // 2. Update price cache
         match &event {
@@ -1330,11 +1534,22 @@ impl<S: Strategy> BacktestEngine<S> {
         }
     }
 
-    /// Current total equity: settled cash (T+1-aware) plus the live
-    /// mark-to-market value of every currently-held trading position,
+    /// Current total equity: cash including fills not yet settled, plus the
+    /// live mark-to-market value of every currently-held trading position,
     /// priced at the most recent tick/bar seen for that instrument.
+    ///
+    /// Unsettled cash counts because the position it pays for (or came
+    /// from) is already marked: leaving it out inflated equity by a buy's
+    /// notional until T+1 (and deflated it after a sale), which showed as
+    /// spurious drawdowns. Settlement timing still governs spendable cash
+    /// (`settled_cash`, `available_trading_cash`).
     fn current_equity(&self) -> Decimal {
-        let mut equity = self.settled_cash;
+        let mut equity = self.settled_cash
+            + self
+                .pending_settlements
+                .iter()
+                .map(|(_, amount)| *amount)
+                .sum::<Decimal>();
         for pos in &self.account.positions {
             if pos.quantity.value() == Decimal::ZERO {
                 continue;

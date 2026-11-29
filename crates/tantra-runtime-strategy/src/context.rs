@@ -179,6 +179,31 @@ impl LedgerContext {
         Ok(())
     }
 
+    /// Credits an external cash contribution (for example a SIP instalment).
+    /// Positions and pending quantities are untouched. Refused, leaving the
+    /// ledger unchanged, for a non-positive amount, a currency other than the
+    /// ledger's, or a balance overflow.
+    pub fn deposit_cash(&mut self, amount: Money) -> Result<()> {
+        if amount.currency() != self.currency {
+            return Err(StrategyError::other(format!(
+                "deposit currency {:?} does not match ledger currency {:?}",
+                amount.currency(),
+                self.currency
+            )));
+        }
+        if amount.amount() <= Decimal::ZERO {
+            return Err(StrategyError::other(format!(
+                "deposit amount must be positive, got {}",
+                amount.amount()
+            )));
+        }
+        let Some(total) = self.cash.amount().checked_add(amount.amount()) else {
+            return Err(StrategyError::other("deposit overflows the cash balance"));
+        };
+        self.cash = Money::new(total, self.currency);
+        Ok(())
+    }
+
     /// An intent was rejected or its order cancelled unfilled: it no longer
     /// counts towards [`StrategyContext::busy`].
     ///

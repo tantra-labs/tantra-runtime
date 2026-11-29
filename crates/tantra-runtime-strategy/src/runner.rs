@@ -21,8 +21,8 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::uuid::Uuid;
 use tantra_core::{
-    FillReport, InstrumentId, MarketEvent, OrderEvent, OrderRequest, OrderSide, Quantity,
-    TradingState,
+    CashFlowEvent, FillReport, InstrumentId, MarketEvent, OrderEvent, OrderRequest, OrderSide,
+    Quantity, TradingState,
 };
 use tantra_risk::RiskEngine;
 
@@ -336,6 +336,16 @@ impl<S: Strategy> StrategyRunner<S> {
         strategy.on_fill(ctx, fill)?;
         self.fills.push(fill.clone());
         Ok(())
+    }
+
+    /// Credits an external cash contribution to the context, then calls
+    /// [`Strategy::on_cashflow`]. Intents it submits are not drained here;
+    /// the following [`Self::on_event`] processes them.
+    pub fn on_cash_deposit(&mut self, event: &CashFlowEvent, ts: DateTime<Utc>) -> Result<()> {
+        let (strategy, ctx) = self.adapter.parts_mut();
+        ctx.set_now(ts);
+        ctx.deposit_cash(event.amount)?;
+        strategy.on_cashflow(ctx, event)
     }
 
     /// Handles a post-submission [`OrderEvent`] other than a fill: an

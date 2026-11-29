@@ -1,6 +1,6 @@
 //! A type-erased [`Strategy`], for callers that store strategies of mixed types.
 
-use tantra_core::{Bar, FillReport, Tick};
+use tantra_core::{Bar, CashFlowEvent, FillReport, Tick};
 
 use crate::context::StrategyContext;
 use crate::error::Result;
@@ -64,6 +64,10 @@ impl Strategy for DynStrategy {
 
     fn on_fill(&mut self, ctx: &mut dyn StrategyContext, fill: &FillReport) -> Result<()> {
         self.0.on_fill(ctx, fill)
+    }
+
+    fn on_cashflow(&mut self, ctx: &mut dyn StrategyContext, event: &CashFlowEvent) -> Result<()> {
+        self.0.on_cashflow(ctx, event)
     }
 
     fn on_intent_rejected(
