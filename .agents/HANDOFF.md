@@ -9,13 +9,9 @@
 - Open follow-ups: gap 0043 (cash ledger, file→SQL import, soft Postgres cap, no stored lots/orders, ACP caller binding, drop-guarded unregister, `/` in caller ids). `tantra_risk::ConcentrationReport` is not JSON-keyable (flattened into `GateReportDto`).
 - Tests: `portfolio_valuation` (9), `portfolio_risk` (6), `chat_portfolio_reader` (5), persistence `portfolios_tests` (14).
 
-## Plan 0014 Phase C (gap 0042), 2026-11-29
-- Slices: C1 engine, C2 wire (`BacktestRequest.cashflow_schedule`, optional `BacktestMetrics.{xirr, twrr, total_contributed}`, cache key, `total_return` over contributed capital), C3 multi-instrument universe + rotation strategy (the REST executor runs one instrument via `parse_universe`).
-- C1 landed `5db4e57`: `BacktestEngine::with_cashflow_schedule(schedule, &calendar)` (initial capital must equal `starting_cash`); instalments credited on the first event with IST date >= rolled date to settled cash, account, `LedgerContext::deposit_cash`, L2 `PaperExchange::deposit_cash`; `deposit-N` journal entries; `Strategy::on_cashflow` (no-op default, `DynStrategy` forwards). `BacktestResult` gained `contributions`, `total_contributed`, `unapplied_contributions`, `xirr`, `twrr`.
-- Behaviour change for every backtest: `current_equity` now includes unsettled fill cash (no buy-day spike / settlement-day drop), so drawdown and Sharpe values differ from before.
-- Not in Phase C: `FeeSchedulePort` in the engine (gap 0037); `on_cashflow` in the Python `Strategy` base.
-- C2 landed `5b5634c`: `BacktestRequest.cashflow_schedule` (resolve: INR, initial capital from/equal to the schedule, start within the run in IST) and optional `BacktestMetrics.{xirr, twrr, total_contributed}` (scheduled runs only; `total_return` over contributed capital). Wire JSON for `Money` currency is `"Inr"`. The Python client passes it through `run_backtest(**fields)` unchanged.
-- Next: C3 — no registered strategy deploys contributions yet.
+## Plan 0014 Phase C complete (gap 0042 closed), 2026-11-29
+- C1 `5db4e57` engine: `BacktestEngine::with_cashflow_schedule` credits each instalment to every cash book (+ `deposit-N` journal), `Strategy::on_cashflow`, `BacktestResult.{contributions, total_contributed, unapplied_contributions, xirr, twrr}`. `current_equity` now counts unsettled fill cash, so every backtest's drawdown/Sharpe differ from before. C2 `5b5634c` wire: `BacktestRequest.cashflow_schedule`, optional `BacktestMetrics.{xirr, twrr, total_contributed}` (Money currency on the wire is `"Inr"`). C3a `e0929cd` `SipRebalancer` (equal-weight, buy-only). C3b `8b80f48` comma-separated universes (1..=50), `sip_rebalancer` registered, other strategies refuse lists.
+- Follow-ups gap 0044: core + swing rotation, named baskets, `FeeSchedulePort` fees (with 0037), same-instant pricing for multi-instrument bars, Python `on_cashflow` parity.
 
 ## Plan 0014 Phase B (gap 0041), 2026-11-29
 - Order decided: B1 dossiers, B2 stream events, B3 `/api/v2/mcp` only after `tantra-agent` plan 0022's unified catalog. Dossiers live in SQL (or files), not the lakehouse.
