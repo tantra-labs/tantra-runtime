@@ -1,9 +1,9 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-11-28 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-11-30 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch — Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
+## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
 - A1 `bec0976` `/portfolio{,/accounts,/positions,/holdings}` valued (`portfolio_valuation::value_document`; live mids, unmarked at avg, non-base accounts excluded). A2 `f378abe` `PortfolioRepository`: `SqlxPortfolioStore` (with `TANTRA_DATABASE_URL`) or async `FilePortfolioStore`. A3a `ab97800` `/api/v2/portfolios` CRUD (50/caller). A3b `a41d234` `/portfolios/:id/{risk,impact}` + live-marked `/reports/concentration` (shorts gross: `tantra-ledger` gap 0025).
 - A4: the chat portfolio tools read through `CallerPortfolioReader` (`chat_portfolio.rs`). `handle_chat_socket` binds each session to its caller in `SessionCallers` (refcounted, 4096 cap) and closes a socket whose session is bound to another caller. A bound session sees only its caller's paper account (`rest-api` / `rest-api:<caller>`) plus stored accounts `portfolio:<id>/<account>`; unscoped/unbound calls (incl. ACP) are refused. `/ws/chat` refuses workspaces containing `/`. Needs `tantra-agent` `e477c83` (`PortfolioReader::scoped`).
 - Open follow-ups: gap 0043 (cash ledger, file→SQL import, soft Postgres cap, no stored lots/orders, ACP caller binding, drop-guarded unregister, `/` in caller ids). `tantra_risk::ConcentrationReport` is not JSON-keyable (flattened into `GateReportDto`).
@@ -13,11 +13,17 @@
 - C1 `5db4e57` engine: `BacktestEngine::with_cashflow_schedule` credits each instalment to every cash book (+ `deposit-N` journal), `Strategy::on_cashflow`, `BacktestResult.{contributions, total_contributed, unapplied_contributions, xirr, twrr}`. `current_equity` now counts unsettled fill cash, so every backtest's drawdown/Sharpe differ from before. C2 `5b5634c` wire: `BacktestRequest.cashflow_schedule`, optional `BacktestMetrics.{xirr, twrr, total_contributed}` (Money currency on the wire is `"Inr"`). C3a `e0929cd` `SipRebalancer` (equal-weight, buy-only). C3b `8b80f48` comma-separated universes (1..=50), `sip_rebalancer` registered, other strategies refuse lists.
 - Follow-ups gap 0044: core + swing rotation, named baskets, `FeeSchedulePort` fees (with 0037), same-instant pricing for multi-instrument bars, Python `on_cashflow` parity.
 
-## Plan 0014 Phase B (gap 0041), 2026-11-29
-- Order decided: B1 dossiers, B2 stream events, B3 `/api/v2/mcp` only after `tantra-agent` plan 0022's unified catalog. Dossiers live in SQL (or files), not the lakehouse.
-- B1 landed: persistence `dossiers.rs` (`ResearchDossierRepository`, `SqlxDossierStore`; migrations sqlite 008 / postgres 009, one row per dossier + JSON) and api-rest `dossier_store.rs` (`FileDossierStore`, `data/dossiers/<user>/<id>.json`), `dossiers.rs` routes `GET/POST /api/v2/research/dossiers[/:id]` (POST AUTHED, 2 MiB). Receipt checks: unknown run (`RunStore`) or lakehouse commit → 422; data refs, run ownership, missing run service/lakehouse → stored, `verified` downgraded to `partial_unavailable` (so `verified` never survives yet — gap 0041 follow-ups). Tests: persistence `dossiers_tests` (5), `research_dossiers` (9).
-- B2 landed: `AppState.dossier_events` (bounded broadcast, 256) fed by `post_dossier` after a successful insert; `/api/v2/stream` channel `research` forwards only the socket owner's events as `research_dossier_updated` (ids filter by use case). Tests: `research_dossiers` (10), `stream` (9).
-- Next: B3 `/api/v2/mcp` waits for `tantra-agent` plan 0022's unified catalog.
+## Latest Batch: plan 0014 implemented (Phase B complete, gap 0041 closed), 2026-11-30
+- B1 `26fceed`/`5e1b097` dossier store + `/api/v2/research/dossiers`; B2 `f37ed38` `/api/v2/stream` `research` channel.
+- B3:
+  - `0cb0d2f` `quant_adapters`: `LedgerAllocationEngine` and `BlackScholesPricing` behind the tantra-agent quant ports, plus `research_calc` with `IndiaFeeSchedule`. The 7 real-number MCP tests were ported unchanged.
+  - `02cad0b` `RuntimeDossierSink`: `check_receipt`/`store_dossier` are shared with `POST /research/dossiers`, and dossiers are stored for the session's caller.
+  - `e305270` `ChatRuntime` composes one `McpServer` (engines, sink, read-only chat tools) and mounts the MCP tools back into chat/ACP. `POST/DELETE /api/v2/mcp`:
+    - `initialize` returns a caller-bound `Mcp-Session-Id` (uuid v4);
+    - limits are 1024 sessions, 16 per caller, a 30 min idle prune, and 8 blocking calls at once;
+    - successful replies are bare JSON-RPC; errors keep the v2 envelope.
+- Plan 0014 is implemented (A + B + C). Follow-ups: gaps 0043, 0044, 0045 (MCP needs an LLM config; agent-checked data refs are downgraded; library/run-job/loop ports are not wired on `/mcp`; no `ResearchStepProgress`).
+- Known failure: `tests/bar_ingest.rs::posted_bars_fill_a_market_order_and_refresh_quotes`. The market order is placed before any price exists, gets rejected, and the position stays 0. It predates plan 0014; the rest of the suite passes.
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
 - `acp_ws_handler` serves the ACP agent with the full chat tool set plus `present_view`.

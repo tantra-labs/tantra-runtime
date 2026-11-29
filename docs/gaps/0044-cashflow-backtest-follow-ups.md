@@ -2,7 +2,7 @@
 
 **Status**: open
 **Target Scope**: `tantra-runtime-strategy`, `tantra-runtime-api-rest` (`executor.rs`, `registry.rs`), `tantra-runtime-backtest` (`engine.rs`); Python parity in `tantra-ffi` / `tantra-strategies`
-**Plan**: [`0014`](../plans/0014-unified-portfolio-valuation-cashflow-backtest-and-mcp-dossier-hub.md) Phase C (follows closed gap 0042; root gap [`0032`](../../../docs/gaps/0032-missing-cashflow-sip-simulation-and-options-capital-suitability.md))
+**Plan**: `0014` (implemented; see [plans index](../plans/README.md)) Phase C (follows closed gap 0042; root gap [`0032`](../../../docs/gaps/0032-missing-cashflow-sip-simulation-and-options-capital-suitability.md))
 
 ## What's missing
 
