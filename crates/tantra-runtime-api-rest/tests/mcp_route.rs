@@ -1,0 +1,208 @@
+//! `POST/DELETE /api/v2/mcp` (runtime plan 0014 B3) through the production router.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use serde_json::{Value, json};
+use tantra_agent_llm::ScriptedFakeLlm;
+use tantra_runtime_api_rest::chat_portfolio::SessionCallers;
+use tantra_runtime_api_rest::{
+    AppState, ChatRuntime, LlmProviderRegistry, McpSessions, api_router_with,
+};
+use tower::util::ServiceExt;
+
+fn router() -> (axum::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tmp");
+    let registry = LlmProviderRegistry::new(Arc::new(ScriptedFakeLlm::new("m")), HashMap::new());
+    let chat = ChatRuntime::with_provider_registry(registry).expect("chat");
+    let state = AppState::default()
+        .with_dossiers_dir(dir.path())
+        .with_chat_agent(chat);
+    (api_router_with(state), dir)
+}
+
+async fn send(
+    router: &axum::Router,
+    method: Method,
+    session: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Option<String>, Value) {
+    let mut req = Request::builder().method(method).uri("/api/v2/mcp");
+    if let Some(s) = session {
+        req = req.header("mcp-session-id", s);
+    }
+    if body.is_some() {
+        req = req.header("content-type", "application/json");
+    }
+    let body = body
+        .map(|b| Body::from(b.to_string()))
+        .unwrap_or_else(Body::empty);
+    let resp = router
+        .clone()
+        .oneshot(req.body(body).expect("req"))
+        .await
+        .expect("resp");
+    let status = resp.status();
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, sid, v)
+}
+
+fn rpc(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+async fn init(router: &axum::Router) -> String {
+    let (status, sid, body) = send(
+        router,
+        Method::POST,
+        None,
+        Some(rpc(1, "initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["result"]["capabilities"].get("prompts").is_some(),
+        "{body}"
+    );
+    sid.expect("session header")
+}
+
+#[tokio::test]
+async fn initialize_opens_session() {
+    let (router, _d) = router();
+    let sid = init(&router).await;
+    assert!(!sid.is_empty());
+}
+
+#[tokio::test]
+async fn tools_list_requires_header_and_lists_quant_tools() {
+    let (router, _d) = router();
+    let (status, _, _) = send(
+        &router,
+        Method::POST,
+        None,
+        Some(rpc(2, "tools/list", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let sid = init(&router).await;
+    let (status, _, body) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(rpc(2, "tools/list", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"tantra_portfolio_optimize"), "{names:?}");
+    assert!(names.contains(&"publish_research_dossier"), "{names:?}");
+}
+
+#[tokio::test]
+async fn price_derivatives_uses_real_engine() {
+    let (router, _d) = router();
+    let sid = init(&router).await;
+    let (status, _, body) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(rpc(
+            3,
+            "tools/call",
+            json!({"name":"tantra_price_derivatives","arguments":{"spot":"100","strike":"100","t_years":"1","risk_free_rate":"0.05","volatility":"0.2","option_type":"call"}}),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let price = body["result"]["structuredContent"]["data"]["price"].as_str();
+    assert!(price.is_some_and(|p| !p.is_empty()), "{body}");
+}
+
+#[tokio::test]
+async fn sessions_are_caller_scoped() {
+    let callers = SessionCallers::new();
+    let sessions = McpSessions::new();
+    let key = sessions.open("alice", &callers).await.expect("open");
+    assert!(sessions.touch(&key, "bob").await.is_none());
+    assert!(sessions.touch(&key, "alice").await.is_some());
+    assert!(!sessions.close(&key, "bob", &callers).await);
+    assert!(sessions.close(&key, "alice", &callers).await);
+}
+
+#[tokio::test]
+async fn delete_closes_session() {
+    let (router, _d) = router();
+    let sid = init(&router).await;
+    let (status, _, _) = send(&router, Method::DELETE, Some(&sid), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(rpc(2, "tools/list", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn notification_is_accepted() {
+    let (router, _d) = router();
+    let sid = init(&router).await;
+    let (status, _, _) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn no_chat_is_503() {
+    let router = api_router_with(AppState::default());
+    let (status, _, _) = send(
+        &router,
+        Method::POST,
+        None,
+        Some(rpc(1, "initialize", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn per_caller_session_quota_is_enforced() {
+    let callers = SessionCallers::new();
+    let sessions = McpSessions::new();
+    let limit = tantra_runtime_api_rest::MAX_MCP_SESSIONS_PER_CALLER;
+    for _ in 0..limit {
+        sessions
+            .open("alice", &callers)
+            .await
+            .expect("within quota");
+    }
+    assert_eq!(
+        sessions.open("alice", &callers).await,
+        Err("mcp_caller_session_limit")
+    );
+    // Another caller is unaffected.
+    assert!(sessions.open("bob", &callers).await.is_ok());
+}

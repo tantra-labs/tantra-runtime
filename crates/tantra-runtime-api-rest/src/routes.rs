@@ -326,4 +326,12 @@ fn table() -> RouteTable {
         .get("/ws/chat", chat_ws_handler, AUTHED)
         // ACP agent WebSocket (agent plan 0019 Phase 2): real LLM + tools, any valid token.
         .get("/acp", acp_ws_handler, AUTHED)
+        // MCP Streamable-HTTP (JSON replies): caller-scoped sessions, plan 0014 B3.
+        .post_capped(
+            "/mcp",
+            crate::mcp_route::post_mcp,
+            AUTHED,
+            crate::mcp_route::MCP_BODY_BYTES,
+        )
+        .delete("/mcp", crate::mcp_route::delete_mcp, AUTHED)
 }

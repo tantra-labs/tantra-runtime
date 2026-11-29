@@ -1426,6 +1426,73 @@
       "patch": null,
       "delete": null
     },
+    "/mcp": {
+      "get": null,
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "MCP Streamable-HTTP JSON-RPC (initialize returns Mcp-Session-Id; later calls send it)",
+        "operationId": "postMcp",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC reply (202 for notifications)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Close an MCP session (Mcp-Session-Id header)",
+        "operationId": "deleteMcp",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Session closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": [

@@ -213,6 +213,10 @@ pub struct ChatRuntime {
     /// Live `session -> caller` registry the chat WebSocket fills; the portfolio tools resolve
     /// the caller through it (docs/gaps/0040 item 3).
     session_callers: Arc<SessionCallers>,
+    /// MCP server over the shared tool catalog (`POST/DELETE /api/v2/mcp`, plan 0014 B3).
+    pub(crate) mcp: Arc<tantra_agent_mcp::McpServer>,
+    /// Caller-bound MCP sessions for the Streamable-HTTP endpoint.
+    pub(crate) mcp_sessions: Arc<crate::mcp_route::McpSessions>,
 }
 
 /// Maximum concurrent ACP WebSocket connections.
@@ -292,6 +296,23 @@ impl ChatRuntime {
     ) -> anyhow::Result<Self> {
         let mut registry = ToolRegistry::new();
         tantra_agent_chat_tools::catalog::register_presentation_tools(&mut registry);
+        let loop_cell: Arc<OnceLock<Weak<AppState>>> = Arc::new(OnceLock::new());
+        let session_callers = Arc::new(SessionCallers::new());
+
+        // One MCP server over the same catalog the chat/ACP host uses (tantra-agent plan 0022;
+        // runtime plan 0014 B3): read-only chat tools are exposed to MCP, the MCP quant tools are
+        // mounted back into chat, and the real engines / dossier store come from this root.
+        let mcp = Arc::new(
+            tantra_agent_mcp::McpServer::new()
+                .with_allocation_engine(Arc::new(crate::quant_adapters::LedgerAllocationEngine))
+                .with_option_pricing(Arc::new(crate::quant_adapters::BlackScholesPricing))
+                .with_dossier_sink(Arc::new(crate::dossier_sink::RuntimeDossierSink::new(
+                    Arc::clone(&loop_cell),
+                    Arc::clone(&session_callers),
+                )))
+                .with_chat_tools(registry.snapshot()),
+        );
+        tantra_agent_mcp::register_quant_chat_tools(&mut registry, Arc::clone(&mcp));
         let acp_tools = Arc::new(registry.snapshot());
         let acp_catalog: Arc<dyn tantra_agent_acp::ModelCatalog> =
             Arc::new(tantra_agent_acp::StaticCatalog::new().with_model(
@@ -310,9 +331,11 @@ impl ChatRuntime {
             agent: Arc::new(agent),
             providers,
             session_store,
-            loop_state: Arc::new(OnceLock::new()),
+            loop_state: loop_cell,
             acp,
-            session_callers: Arc::new(SessionCallers::new()),
+            session_callers,
+            mcp,
+            mcp_sessions: Arc::new(crate::mcp_route::McpSessions::new()),
         })
     }
 
@@ -550,6 +573,21 @@ impl ChatRuntime {
 
         // Inline `present_view` tool (agent plan 0019 Phase 2); also served on `/ws/chat`.
         tantra_agent_chat_tools::catalog::register_presentation_tools(&mut registry);
+
+        // One MCP server over the same catalog the chat/ACP host uses (tantra-agent plan 0022;
+        // runtime plan 0014 B3): read-only chat tools are exposed to MCP, the MCP quant tools are
+        // mounted back into chat, and the real engines / dossier store come from this root.
+        let mcp = Arc::new(
+            tantra_agent_mcp::McpServer::new()
+                .with_allocation_engine(Arc::new(crate::quant_adapters::LedgerAllocationEngine))
+                .with_option_pricing(Arc::new(crate::quant_adapters::BlackScholesPricing))
+                .with_dossier_sink(Arc::new(crate::dossier_sink::RuntimeDossierSink::new(
+                    Arc::clone(&loop_cell),
+                    Arc::clone(&session_callers),
+                )))
+                .with_chat_tools(registry.snapshot()),
+        );
+        tantra_agent_mcp::register_quant_chat_tools(&mut registry, Arc::clone(&mcp));
         let acp_tools = Arc::new(registry.snapshot());
 
         // Sessions persist to the configured database via `SqlxSessionStore` (the embedded
@@ -575,6 +613,8 @@ impl ChatRuntime {
             loop_state: loop_cell,
             acp,
             session_callers,
+            mcp,
+            mcp_sessions: Arc::new(crate::mcp_route::McpSessions::new()),
         }))
     }
 }

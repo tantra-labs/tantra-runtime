@@ -1,0 +1,308 @@
+//! `POST/DELETE /api/v2/mcp` (runtime plan 0014 B3, gap 0041).
+//!
+//! An `initialize` call opens a session bound to the authenticated caller and returns it in
+//! `Mcp-Session-Id`. Every later call must send that header, and it is served only to the same
+//! caller, so read-only chat tools and `publish_research_dossier` are caller-scoped.
+//!
+//! No GET stream (405): every response is the JSON-RPC reply.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use tantra_agent_core::SessionId;
+use tantra_agent_mcp::RpcMessage;
+use tantra_runtime_api::{ErrorCode, ErrorDetail};
+
+use crate::AppState;
+use crate::caller::Caller;
+use crate::chat_portfolio::SessionCallers;
+use crate::market::{error, failure};
+
+/// Header carrying the MCP session key.
+pub const MCP_SESSION_HEADER: &str = "mcp-session-id";
+/// Maximum live MCP sessions.
+pub const MAX_MCP_SESSIONS: usize = 1024;
+/// Most open MCP sessions one caller may hold, so one token cannot exhaust the table (and with
+/// `MAX_MCP_SESSIONS` well under `SessionCallers`' 4096, chat sockets keep room to bind).
+pub const MAX_MCP_SESSIONS_PER_CALLER: usize = 16;
+/// Body cap of `POST /mcp`.
+pub const MCP_BODY_BYTES: usize = 1024 * 1024;
+/// Maximum concurrent MCP calls running on blocking threads.
+pub const MAX_CONCURRENT_MCP_CALLS: usize = 8;
+
+fn idle() -> chrono::Duration {
+    chrono::Duration::minutes(30)
+}
+
+struct McpSessionEntry {
+    caller: String,
+    session: SessionId,
+    last_seen: DateTime<Utc>,
+}
+
+/// Caller-bound MCP session table plus the call-concurrency limiter.
+pub struct McpSessions {
+    inner: tokio::sync::Mutex<HashMap<String, McpSessionEntry>>,
+    calls: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for McpSessions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McpSessions {
+    /// Empty session table.
+    pub fn new() -> Self {
+        Self {
+            inner: tokio::sync::Mutex::new(HashMap::new()),
+            calls: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MCP_CALLS)),
+        }
+    }
+
+    /// Opens a session for `caller`, pruning idle ones first.
+    pub async fn open(
+        &self,
+        caller: &str,
+        callers: &SessionCallers,
+    ) -> Result<String, &'static str> {
+        let now = Utc::now();
+        let sid = SessionId::new();
+        let key = uuid::Uuid::new_v4().to_string();
+        // Prune, check both caps and reserve the slot under one lock, so concurrent
+        // `initialize` calls cannot overshoot `MAX_MCP_SESSIONS` or the per-caller quota.
+        let pruned = {
+            let mut map = self.inner.lock().await;
+            let stale: Vec<String> = map
+                .iter()
+                .filter(|(_, e)| now - e.last_seen > idle())
+                .map(|(k, _)| k.clone())
+                .collect();
+            let pruned: Vec<SessionId> = stale
+                .iter()
+                .filter_map(|k| map.remove(k).map(|e| e.session))
+                .collect();
+            let mine = map.values().filter(|e| e.caller == caller).count();
+            let verdict = if map.len() >= MAX_MCP_SESSIONS {
+                Err("mcp_sessions_full")
+            } else if mine >= MAX_MCP_SESSIONS_PER_CALLER {
+                Err("mcp_caller_session_limit")
+            } else {
+                map.insert(
+                    key.clone(),
+                    McpSessionEntry {
+                        caller: caller.to_owned(),
+                        session: sid,
+                        last_seen: now,
+                    },
+                );
+                Ok(())
+            };
+            (pruned, verdict)
+        };
+        let (pruned, verdict) = pruned;
+        for stale in pruned {
+            callers.unregister(stale).await;
+        }
+        verdict?;
+        if !callers.register(sid, caller).await {
+            // Roll the reservation back: the session never became usable.
+            self.inner.lock().await.remove(&key);
+            return Err("session_registry_full");
+        }
+        Ok(key)
+    }
+
+    /// Resolves `key` for `caller` only (no cross-caller lookup) and refreshes its idle clock.
+    pub async fn touch(&self, key: &str, caller: &str) -> Option<SessionId> {
+        let mut map = self.inner.lock().await;
+        let entry = map.get_mut(key).filter(|e| e.caller == caller)?;
+        entry.last_seen = Utc::now();
+        Some(entry.session)
+    }
+
+    /// Closes `key` if it belongs to `caller`.
+    pub async fn close(&self, key: &str, caller: &str, callers: &SessionCallers) -> bool {
+        let removed = {
+            let mut map = self.inner.lock().await;
+            if map.get(key).is_some_and(|e| e.caller == caller) {
+                map.remove(key)
+            } else {
+                None
+            }
+        };
+        match removed {
+            Some(e) => {
+                callers.unregister(e.session).await;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn no_chat() -> Response {
+    error(
+        ErrorDetail::new(
+            ErrorCode::ServiceUnavailable,
+            "chat not configured — add an LLM provider to tantra.jsonc",
+        )
+        .with_context(json!({"reason": "chat_not_configured"})),
+    )
+}
+
+fn missing_header() -> Response {
+    failure(
+        StatusCode::BAD_REQUEST,
+        ErrorDetail::new(
+            ErrorCode::ValidationInvalidRequest,
+            "missing Mcp-Session-Id header",
+        )
+        .with_context(json!({"reason": "mcp_session_required"})),
+    )
+}
+
+fn session_not_found() -> Response {
+    failure(
+        StatusCode::NOT_FOUND,
+        ErrorDetail::new(ErrorCode::NotFound, "unknown MCP session")
+            .with_context(json!({"reason": "mcp_session_not_found"})),
+    )
+}
+
+fn rpc_error(code: i32, message: &str) -> Response {
+    axum::Json(json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": code, "message": message}
+    }))
+    .into_response()
+}
+
+fn session_key(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(HeaderName::from_static(MCP_SESSION_HEADER))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// `POST /api/v2/mcp`.
+pub async fn post_mcp(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(chat) = state.chat.as_ref() else {
+        return no_chat();
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return rpc_error(-32700, "parse error"),
+    };
+    if value.is_array() {
+        return rpc_error(-32600, "batch requests are not supported");
+    }
+    let msg: RpcMessage = match serde_json::from_value(value) {
+        Ok(m) => m,
+        Err(_) => return rpc_error(-32600, "invalid request"),
+    };
+
+    let is_init = matches!(&msg, RpcMessage::Request { method, .. } if method == "initialize");
+    let (key, sid) = if is_init {
+        let key = match chat
+            .mcp_sessions
+            .open(&caller.0, &chat.session_callers())
+            .await
+        {
+            Ok(k) => k,
+            Err(reason) => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ErrorDetail::new(ErrorCode::ServiceUnavailable, "too many MCP sessions")
+                        .with_context(json!({"reason": reason})),
+                );
+            }
+        };
+        let Some(sid) = chat.mcp_sessions.touch(&key, &caller.0).await else {
+            return session_not_found();
+        };
+        (key, sid)
+    } else {
+        let Some(key) = session_key(&headers) else {
+            return missing_header();
+        };
+        let Some(sid) = chat.mcp_sessions.touch(&key, &caller.0).await else {
+            return session_not_found();
+        };
+        (key, sid)
+    };
+
+    let Ok(permit) = Arc::clone(&chat.mcp_sessions.calls).acquire_owned().await else {
+        return error(ErrorDetail::new(
+            ErrorCode::ServiceUnavailable,
+            "MCP call limiter closed",
+        ));
+    };
+    // Quant tools are synchronous CPU work, so the call runs off the async workers on a
+    // blocking thread, capped at `MAX_CONCURRENT_MCP_CALLS`.
+    let mcp = Arc::clone(&chat.mcp);
+    let handle = tokio::runtime::Handle::current();
+    // The permit moves into the blocking task, so a client disconnect (which drops this handler
+    // future) does not free a slot while the call is still running.
+    let out = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        handle.block_on(async move { mcp.handle_message_in_session(&msg, Some(sid)).await })
+    })
+    .await;
+    let resp = match out {
+        Ok(r) => r,
+        Err(_) => {
+            return error(ErrorDetail::new(
+                ErrorCode::InternalError,
+                "mcp call failed",
+            ));
+        }
+    };
+    match resp {
+        Some(r) => {
+            let mut response = axum::Json(r).into_response();
+            if is_init && let Ok(v) = HeaderValue::from_str(&key) {
+                response
+                    .headers_mut()
+                    .insert(HeaderName::from_static(MCP_SESSION_HEADER), v);
+            }
+            response
+        }
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// `DELETE /api/v2/mcp`.
+pub async fn delete_mcp(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    headers: HeaderMap,
+) -> Response {
+    let Some(chat) = state.chat.as_ref() else {
+        return no_chat();
+    };
+    let Some(key) = session_key(&headers) else {
+        return missing_header();
+    };
+    if chat
+        .mcp_sessions
+        .close(&key, &caller.0, &chat.session_callers())
+        .await
+    {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        session_not_found()
+    }
+}

@@ -43,6 +43,9 @@ pub async fn v2_response_envelope(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    // MCP clients expect the bare JSON-RPC reply on success (plan 0014 B3); failures stay enveloped.
+    // Exact match only (inside the /api/v2 nest the path is stripped to `/mcp`).
+    let is_mcp = matches!(req.uri().path(), "/mcp" | "/api/v2/mcp");
     let res = next.run(req).await;
     let (mut parts, body) = res.into_parts();
     parts.headers.insert(
@@ -59,6 +62,9 @@ pub async fn v2_response_envelope(
         return Response::from_parts(parts, body);
     }
     let ok = status.is_success();
+    if ok && is_mcp {
+        return Response::from_parts(parts, body);
+    }
     let json = is_json(&parts.headers);
     if ok && !json {
         return Response::from_parts(parts, body);

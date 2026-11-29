@@ -1938,6 +1938,30 @@ impl OpenApiDocument {
                 delete: None,
             },
         );
+        paths.insert(
+            "/mcp".to_string(),
+            PathItem {
+                get: None,
+                post: Some(operation(
+                    "mcp",
+                    "MCP Streamable-HTTP JSON-RPC (initialize returns Mcp-Session-Id; later calls send it)",
+                    "postMcp",
+                    vec![],
+                    Some(true),
+                    "JSON-RPC reply (202 for notifications)",
+                )),
+                put: None,
+                patch: None,
+                delete: Some(operation(
+                    "mcp",
+                    "Close an MCP session (Mcp-Session-Id header)",
+                    "deleteMcp",
+                    vec![],
+                    None,
+                    "Session closed",
+                )),
+            },
+        );
 
         schemas.insert(
             "InstrumentId".to_string(),
