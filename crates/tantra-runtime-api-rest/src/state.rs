@@ -16,8 +16,8 @@ use tantra_core::Currency;
 use tantra_core::rust_decimal::Decimal;
 use tantra_ledger_performance::store::JournalStore;
 use tantra_market_store::{
-    BlockDealsProjectionReader, ManifestCommit, ManifestResolver, OpenInterestStore,
-    ParquetOpenInterestStore,
+    BlockDealsProjectionReader, ClassificationsProjectionReader, ManifestCommit, ManifestResolver,
+    OpenInterestStore, ParquetOpenInterestStore,
 };
 use tantra_risk::{RiskEngine, RiskStrictness};
 use tantra_runtime_api::{
@@ -160,6 +160,9 @@ pub struct AppState {
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
     pub block_deals: Option<BlockDealsProjectionReader>,
+    /// Instrument sector classifications loaded once at boot behind the concentration reads;
+    /// empty when absent ([`AppState::with_classifications`]).
+    pub classifications: Arc<ClassificationsProjectionReader>,
     /// Optional open-interest snapshot store (`ParquetOpenInterestStore` or
     /// `InMemoryOpenInterestStore`) for option-chain and OI buildup reads.
     oi_store: Option<Arc<dyn OpenInterestStore>>,
@@ -270,6 +273,7 @@ impl AppState {
             profiles: None,
             portfolios: None,
             block_deals: None,
+            classifications: Arc::default(),
             oi_store: None,
             operator_journal: None,
             account_currency: Currency::Inr,
@@ -567,6 +571,12 @@ impl AppState {
     /// under `{root}/catalog/block_deals` (closes `tantra-data/docs/gaps/0005`).
     pub fn with_block_deals(mut self, root: &std::path::Path) -> Self {
         self.block_deals = Some(BlockDealsProjectionReader::new(root));
+        self
+    }
+
+    /// Attaches the classifications reader behind the concentration reads.
+    pub fn with_classifications(mut self, reader: ClassificationsProjectionReader) -> Self {
+        self.classifications = Arc::new(reader);
         self
     }
 

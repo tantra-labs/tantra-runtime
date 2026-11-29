@@ -582,7 +582,15 @@ pub async fn get_position_audit(
     })
 }
 
-/// `GET /reports/concentration`: Exposure-by-instrument risk report.
+/// `GET /reports/concentration`: exposure-by-instrument risk report over the live-marked default
+/// portfolio. Shorts weigh by gross exposure (workaround for
+/// `tantra-ledger/docs/gaps/0025-concentration-signed-books.md`).
+///
+/// Units are unchanged from the avg-price version: `pct_of_portfolio` and the top-N sums are
+/// percent (weight x 100); `hhi` is the sum of squared fractional weights (0..=1). Weights are
+/// of gross invested exposure (cash is not weighted), so `pct_of_portfolio` sums to 100.
+/// `quantity` is the net signed quantity across base-currency accounts and `avg_price` its
+/// quantity-weighted average.
 pub async fn get_concentration_risk(
     State(state): State<Arc<AppState>>,
     caller: Caller,
@@ -592,66 +600,124 @@ pub async fn get_concentration_risk(
         Ok(doc) => doc,
         Err(resp) => return resp,
     };
-
-    // Build concentration from current positions
-    let mut entries = Vec::new();
-    let mut total_value = Decimal::ZERO;
-
-    for account in &document.accounts {
-        for held in &account.positions {
-            let position = &held.position;
-            if position.quantity.value() != Decimal::ZERO {
-                let quantity = position.quantity.value();
-                let avg_price = position.avg_price.value();
-                // Use avg_price as mark since we don't have live marks in the stored document
-                let mark = avg_price;
-                let market_value = quantity * mark;
-                let unrealized = Decimal::ZERO; // Would need live mark
-                let realized = position.realized_pnl.amount(); // Decimal
-
-                entries.push(ConcentrationEntry {
-                    instrument: position.instrument.to_string(),
-                    symbol: position.instrument.symbol().to_string(),
-                    exchange: position.instrument.exchange().to_string(),
-                    market_value,
-                    pct_of_portfolio: Decimal::ZERO, // Will calculate after total
-                    quantity,
-                    avg_price,
-                    mark,
-                    unrealized_pnl: unrealized,
-                    realized_pnl: realized,
-                    sector: None, // Would need sector mapping
-                });
-                total_value += market_value;
+    let marks = crate::portfolio::marks_for(&state, &document).await;
+    let summary = crate::portfolio_valuation::value_document(&document, &marks);
+    let today = chrono::Utc::now().date_naive();
+    let (held, classes, snapshot) =
+        match crate::portfolio::live_snapshot(&state, &summary, today).await {
+            Ok(v) => v,
+            Err(err) => {
+                return failure(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorDetail::new(ErrorCode::ValidationInvalidRequest, err.to_string())
+                        .with_context(json!({"reason": "concentration_unavailable"})),
+                );
             }
+        };
+
+    // Realized PnL per instrument from the stored document (base-currency accounts only).
+    let mut realized: HashMap<&tantra_core::InstrumentId, Decimal> = HashMap::new();
+    for account in &document.accounts {
+        if summary.excluded_accounts.contains(&account.id) {
+            continue;
+        }
+        for held_position in &account.positions {
+            *realized
+                .entry(&held_position.position.instrument)
+                .or_insert(Decimal::ZERO) += held_position.position.realized_pnl.amount();
         }
     }
 
-    // Calculate percentages (exact Decimal)
-    for entry in &mut entries {
-        if total_value > Decimal::ZERO {
-            entry.pct_of_portfolio = (entry.market_value / total_value) * Decimal::from(100);
-        }
-    }
+    concentration_response(&held, &classes, &snapshot, &summary, &marks, &realized)
+}
 
-    // Sort by market value descending
-    entries.sort_by_key(|b| std::cmp::Reverse(b.market_value));
-
-    // Calculate HHI and top concentrations (exact Decimal)
-    let hhi: Decimal = entries
+/// Builds the concentration response entries (percent units, see [`get_concentration_risk`]).
+fn concentration_response(
+    held: &crate::HeldBook,
+    classes: &crate::portfolio::Classes,
+    snapshot: &tantra_ledger_allocation::concentration::ConcentrationSnapshot,
+    summary: &tantra_runtime_api::PortfolioSummaryResponse,
+    marks: &std::collections::BTreeMap<tantra_core::InstrumentId, Decimal>,
+    realized: &HashMap<&tantra_core::InstrumentId, Decimal>,
+) -> axum::response::Response {
+    let hundred = Decimal::from(100);
+    let rows = summary
+        .positions
         .iter()
-        .map(|e| {
-            let pct = e.pct_of_portfolio / Decimal::from(100);
-            pct * pct
+        .map(|p| {
+            (
+                &p.account_id,
+                &p.instrument,
+                p.quantity,
+                p.avg_price,
+                p.unrealized_pnl,
+            )
         })
-        .sum();
+        .chain(summary.holdings.iter().map(|h| {
+            (
+                &h.account_id,
+                &h.instrument,
+                h.quantity,
+                h.avg_price,
+                Decimal::ZERO,
+            )
+        }))
+        .filter(|(account, ..)| !summary.excluded_accounts.contains(*account));
+    // Per instrument across accounts: (net signed quantity, Σ |quantity|, Σ |quantity| x avg).
+    let mut lots: HashMap<&tantra_core::InstrumentId, (Decimal, Decimal, Decimal)> = HashMap::new();
+    let mut unrealized: HashMap<&tantra_core::InstrumentId, Decimal> = HashMap::new();
+    for (_, instrument, quantity, avg_price, pnl) in rows {
+        let lot = lots.entry(instrument).or_default();
+        lot.0 += quantity;
+        lot.1 += quantity.abs();
+        lot.2 += quantity.abs() * avg_price;
+        *unrealized.entry(instrument).or_insert(Decimal::ZERO) += pnl;
+    }
+
+    let mut entries = Vec::new();
+    for (instrument, signed) in &held.signed {
+        let (quantity, avg_price) = match lots.get(instrument) {
+            Some((net, gross, cost)) if !gross.is_zero() => (*net, *cost / *gross),
+            _ => (Decimal::ZERO, Decimal::ZERO),
+        };
+        // The live mark, or the average price when the instrument is unmarked.
+        let mark = marks.get(instrument).copied().unwrap_or(avg_price);
+        let sector = classes
+            .ledger
+            .get(instrument)
+            .and_then(|c| c.sector.as_ref())
+            .and_then(|s| serde_json::to_value(s).ok())
+            .and_then(|v| v.as_str().map(str::to_owned));
+        entries.push(ConcentrationEntry {
+            instrument: instrument.to_string(),
+            symbol: instrument.symbol().to_string(),
+            exchange: instrument.exchange().to_string(),
+            market_value: signed.abs(),
+            pct_of_portfolio: snapshot
+                .weights
+                .get(instrument)
+                .copied()
+                .unwrap_or_default()
+                * hundred,
+            quantity,
+            avg_price,
+            mark,
+            unrealized_pnl: unrealized.get(instrument).copied().unwrap_or_default(),
+            realized_pnl: realized.get(instrument).copied().unwrap_or_default(),
+            sector,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.market_value
+            .cmp(&a.market_value)
+            .then_with(|| a.instrument.cmp(&b.instrument))
+    });
     let top5: Decimal = entries.iter().take(5).map(|e| e.pct_of_portfolio).sum();
     let top10: Decimal = entries.iter().take(10).map(|e| e.pct_of_portfolio).sum();
-
     success(ConcentrationRiskResponse {
         entries,
-        total_portfolio_value: total_value,
-        hhi,
+        total_portfolio_value: snapshot.invested.amount(),
+        hhi: snapshot.hhi,
         top5_concentration: top5,
         top10_concentration: top10,
     })

@@ -29,6 +29,7 @@ tantra-risk = { path = "../tantra-risk" }
 tantra-runtime = { path = "crates/tantra-runtime" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
 tantra-ledger-portfolio = { path = "../tantra-ledger/crates/tantra-ledger-portfolio" }
+tantra-ledger-allocation = { path = "../tantra-ledger/crates/tantra-ledger-allocation" }
 tantra-ledger-oms = { path = "../tantra-ledger/crates/tantra-ledger-oms" }
 tantra-ledger-journal = { path = "../tantra-ledger/crates/tantra-ledger-journal" }
 tantra-ledger-performance = { path = "../tantra-ledger/crates/tantra-ledger-performance" }

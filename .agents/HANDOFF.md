@@ -3,13 +3,15 @@
 **Date**: 2026-11-28 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch — Plan 0014 Phase A slices A1–A3a: `/portfolio` valuation, portfolio store, multi-portfolio CRUD (2026-11-29)
+## Latest Batch — Plan 0014 Phase A slices A1–A3b: `/portfolio` valuation, portfolio store, multi-portfolio CRUD, risk/impact (2026-11-29)
 - `GET /api/v2/portfolio{,/accounts,/positions,/holdings}` no longer `501`: `portfolio_valuation::value_document` (pure) values the stored `PortfolioDocument` against live quote mids (`state.quotes`; f64→Decimal via shortest round-trip text). `GET /portfolio` returns the new `tantra_runtime_api::PortfolioSummaryResponse` (`unmarked_instruments` valued at average price, `excluded_accounts` for non-base currency, no FX).
 - `PortfolioAccountRecord.leverage` is `Decimal` (JSON numbers still deserialize; serializes as string).
 - `schema/openapi.v2.json` regenerated (also picked up pending tantra-risk plan 0004 schema drift).
 - Slice A2: `PortfolioRepository` (`tantra-runtime-persistence::portfolios`): `SqlxPortfolioStore` (migrations sqlite `007` / postgres `008`; TEXT decimals; installed by bootstrap when `TANTRA_DATABASE_URL` is set) + async `FilePortfolioStore` (tokio mutex + `spawn_blocking`). `AppState.portfolios: Option<Arc<dyn PortfolioRepository>>`. Postgres compiled, not exercised.
 - Slice A3a: port takes `portfolio_id` + `list`/`delete` (50/caller; file backend `<user>.json` = `default`, `<user>.<id>.json` others); routes `GET /portfolios`, `GET /portfolios/:id` (valued; 404 unless stored or `default`), `GET /portfolios/:id/document`, `PUT /portfolios/:id` (AUTHED, 2 MiB, body revision = expected), `DELETE /portfolios/:id?revision=N`.
-- Tests: `tests/portfolio_valuation.rs` (9), persistence `tests/portfolios_tests.rs` (14). Next: A3b `/api/v2/portfolios/{id}/{risk,impact}`, A4 `PortfolioReader` wiring (item 3).
+- Slice A3b: `GET /portfolios/:id/risk` (weights over gross invested exposure, HHI, effective N, sector/underlying weights; `equity` net, `gross_equity` = gross invested + non-negative cash) and `POST /portfolios/:id/impact` (READ; 1..=50 trades; ledger `compute_impact_delta` + pure `tantra_risk::evaluate_concentration`, refusal in the 200 body, nothing recorded). 422 reasons: `short_impact_unsupported`, `no_mark`, `concentration_unavailable` (incl. a sell past the long position). Pure helpers in `portfolio_risk.rs` (`held_book`/`gross_book`). `AppState.classifications` loaded at boot (`spawn_blocking`, warn on failure; empty until tantra-data classifications are ingested). `/reports/concentration` now live-marked via the same snapshot (same shape; `total_portfolio_value` = gross invested; 422 on ledger error). Shorts are gross: `tantra-ledger/docs/gaps/0025-concentration-signed-books.md`.
+- Follow-ups: `tantra_risk::ConcentrationReport` is not JSON-keyable (runtime flattens it into `GateReportDto`); no test for a non-empty classifications set (reader has no from-rows constructor).
+- Tests: `tests/portfolio_valuation.rs` (9), `tests/portfolio_risk.rs` (6), persistence `tests/portfolios_tests.rs` (14). Next: A4 `PortfolioReader` wiring (item 3).
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
 - `acp_ws_handler` serves the ACP agent with the full chat tool set plus `present_view`.

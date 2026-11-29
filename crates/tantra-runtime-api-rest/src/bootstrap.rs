@@ -536,6 +536,26 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
     // Block/bulk-deal projections back `GET /block-deals` and the chat
     // adapter's `block_deals` tool from `{data_dir}/catalog/block_deals` (T7.2/T7.3).
     let mut state = state.with_block_deals(&config.data_dir);
+    // Sector classifications for the concentration reads: sync parquet I/O, so off the runtime.
+    // Absent or unreadable data keeps the empty set (everything reports as unclassified).
+    let classifications_dir = config.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        tantra_market_store::ClassificationsProjectionReader::open(&classifications_dir)
+    })
+    .await
+    {
+        Ok(Ok(reader)) => {
+            tracing::info!(
+                rows = reader.rows().len(),
+                "loaded instrument classifications"
+            );
+            state = state.with_classifications(reader);
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "instrument classifications unavailable; using none");
+        }
+        Err(err) => tracing::warn!(error = %err, "classifications load task failed; using none"),
+    }
     if let Some(journal) = &config.runs.operator_journal {
         state = state.with_operator_journal(journal);
     }

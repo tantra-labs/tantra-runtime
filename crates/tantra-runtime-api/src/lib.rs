@@ -85,15 +85,18 @@ pub use responses::{
     AuditEntry, BacktestMetrics, BacktestResponse, BacktestStatus, BarsIngestResponse,
     BarsResponse, CapabilitiesResponse, CompiledStrategy, ConcentrationEntry,
     ConcentrationRiskResponse, DepthLevel, DepthResponse, EquityCurveSummary, EquityPoint,
-    FeeEntry, FeeTypeSummary, FeesReportResponse, FillEntry, InstrumentsResponse, LedgerEntry,
-    LedgerHistoryResponse, OrderFillsResponse, OrdersResponse, PortfolioAccountsResponse,
-    PortfolioDeletedResponse, PortfolioHoldingsResponse, PortfolioMetaDto,
-    PortfolioPositionsResponse, PortfolioSnapshotsResponse, PortfolioSummaryResponse,
+    FeeEntry, FeeTypeSummary, FeesReportResponse, FillEntry, GateInstrumentWeightDto,
+    GateReportDto, GateSectorWeightDto, ImpactTradeDto, InstrumentWeightDto, InstrumentsResponse,
+    LedgerEntry, LedgerHistoryResponse, OrderFillsResponse, OrdersResponse,
+    PortfolioAccountsResponse, PortfolioDeletedResponse, PortfolioHoldingsResponse,
+    PortfolioImpactRequest, PortfolioImpactResponse, PortfolioMetaDto, PortfolioPositionsResponse,
+    PortfolioRiskResponse, PortfolioSnapshotsResponse, PortfolioSummaryResponse,
     PortfolioValueChartResponse, PortfoliosListResponse, PositionAuditTrailResponse,
     PositionsResponse, QuotesResponse, RunStatus, ScreenerResponse, ScreenerResultRow,
     SnapshotEntry, StrategiesResponse, StreamFrame, SweepReportResponse, SweepResponse,
     SweepStatus, TaxReportResponse, TaxReportSummary, TaxTransaction, TradesResponse,
-    TradingStateChange, TradingStateResponse, WACEntry, WeightedAverageCostResponse,
+    TradingStateChange, TradingStateResponse, UnderlyingWeightDto, WACEntry,
+    WeightedAverageCostResponse,
 };
 pub use run_id::{RunId, RunIdError, RunIdGenerator};
 pub use run_ports::{JournalWriter, RunExecutor, RunJob, RunOutcome};

@@ -33,6 +33,7 @@ tantra-runtime-config.workspace = true
 tantra-runtime-backtest.workspace = true
 tantra-ledger-journal.workspace = true
 tantra-ledger-portfolio.workspace = true
+tantra-ledger-allocation.workspace = true
 tantra-ledger-performance.workspace = true
 tantra-runtime-persistence.workspace = true
 tantra-runtime-jobs.workspace = true

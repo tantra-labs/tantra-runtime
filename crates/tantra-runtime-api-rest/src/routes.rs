@@ -221,6 +221,12 @@ fn table() -> RouteTable {
         .get("/portfolio/trades", portfolio::get_trades, READ)
         .get("/portfolios", portfolio::list_portfolios, READ)
         .get("/portfolios/:id", portfolio::get_portfolio_by_id, READ)
+        .get("/portfolios/:id/risk", portfolio::get_portfolio_risk, READ)
+        .post(
+            "/portfolios/:id/impact",
+            portfolio::post_portfolio_impact,
+            READ,
+        )
         .get(
             "/portfolios/:id/document",
             portfolio::get_portfolio_document,

@@ -1,0 +1,298 @@
+//! Plan 0014 slice A3b: held/gross book builders and `/portfolios/:id/{risk,impact}`,
+//! plus `/reports/concentration` over live marks.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde_json::{Value, json};
+use tantra_core::{
+    Currency, Exchange, InstrumentId, Money, PortfolioMode, PortfolioPosition, PortfolioSource,
+    PositionSide, Price, Quantity,
+};
+use tantra_ledger_portfolio::Product;
+use tantra_runtime_api_rest::market_feed::wire::{QuoteTick, UnixNanos};
+use tantra_runtime_api_rest::{
+    AppState, FilePortfolioStore, PortfolioAccountRecord, PortfolioDocument, PortfolioHeldPosition,
+    PortfolioRepository, api_router_with, gross_book, held_book, value_document,
+};
+use tower::util::ServiceExt;
+
+fn id(sym: &str) -> InstrumentId {
+    InstrumentId::try_new(Exchange::Nse, sym).unwrap()
+}
+
+fn held(sym: &str, side: PositionSide, qty: Decimal, avg: Decimal) -> PortfolioHeldPosition {
+    PortfolioHeldPosition {
+        position: PortfolioPosition {
+            instrument: id(sym),
+            side,
+            quantity: Quantity::try_new(qty).unwrap(),
+            avg_price: Price::try_new(avg).unwrap(),
+            unrealized_pnl: Money::zero_inr(),
+            realized_pnl: Money::zero_inr(),
+        },
+        product: Product::Intraday,
+        group_name: None,
+        tags: vec![],
+        strategy_id: None,
+    }
+}
+
+fn account(
+    acct: &str,
+    currency: Currency,
+    cash: Decimal,
+    positions: Vec<PortfolioHeldPosition>,
+) -> PortfolioAccountRecord {
+    PortfolioAccountRecord {
+        id: acct.to_owned(),
+        name: acct.to_owned(),
+        mode: PortfolioMode::Paper,
+        source: PortfolioSource::Simulated,
+        broker: None,
+        currency,
+        cash: Money::inr(cash),
+        leverage: Decimal::ONE,
+        margin_used: Money::zero_inr(),
+        margin_available: Money::zero_inr(),
+        positions,
+        greeks: None,
+    }
+}
+
+fn doc(cash: Decimal) -> PortfolioDocument {
+    PortfolioDocument {
+        revision: 0,
+        base_currency: Currency::Inr,
+        accounts: vec![
+            account(
+                "usd",
+                Currency::Usd,
+                dec!(500),
+                vec![held("USDX", PositionSide::Long, dec!(1), dec!(10))],
+            ),
+            account(
+                "main",
+                Currency::Inr,
+                cash,
+                vec![
+                    held("AAA", PositionSide::Long, dec!(10), dec!(100)),
+                    held("BBB", PositionSide::Short, dec!(5), dec!(50)),
+                ],
+            ),
+        ],
+        trades: vec![],
+    }
+}
+
+fn marks(aaa: Decimal, bbb: Decimal) -> std::collections::BTreeMap<InstrumentId, Decimal> {
+    [(id("AAA"), aaa), (id("BBB"), bbb), (id("USDX"), dec!(11))]
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn held_book_is_signed_and_gross_book_is_absolute() {
+    let summary = value_document(&doc(dec!(1000)), &marks(dec!(110), dec!(40)));
+    let book = held_book(&summary);
+    assert_eq!(book.signed[&id("AAA")], dec!(1100));
+    assert_eq!(book.signed[&id("BBB")], dec!(-200));
+    assert!(!book.signed.contains_key(&id("USDX")), "excluded account");
+    assert!(book.shorts.contains(&id("BBB")));
+    assert!(!book.shorts.contains(&id("AAA")));
+    assert_eq!(book.equity, dec!(1900));
+
+    let gross = gross_book(&book);
+    assert_eq!(gross.positions[&id("BBB")].amount(), dec!(200));
+    assert_eq!(gross.positions[&id("AAA")].amount(), dec!(1100));
+    assert_eq!(gross.cash.amount(), dec!(1000));
+}
+
+#[test]
+fn negative_cash_is_clamped_in_gross_book() {
+    let summary = value_document(&doc(dec!(-300)), &marks(dec!(110), dec!(40)));
+    let book = held_book(&summary);
+    assert_eq!(book.cash, dec!(-300));
+    assert_eq!(gross_book(&book).cash.amount(), Decimal::ZERO);
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(v) => {
+            req = req.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&v).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("{status} {e}: {}", String::from_utf8_lossy(&bytes)));
+    (status, value)
+}
+
+fn data(v: &Value) -> &Value {
+    v.get("data").unwrap_or(v)
+}
+
+fn dec_of(v: &Value) -> Decimal {
+    v.as_str().unwrap().parse().unwrap()
+}
+
+fn quote(state: &AppState, sym: &str, bid: f64, ask: f64) {
+    let ts = UnixNanos::from_datetime(chrono::Utc::now());
+    state
+        .live_quotes()
+        .unwrap()
+        .put_quote(QuoteTick::new(id(sym), bid, ask, 1.0, 1.0, ts, ts));
+}
+
+/// An app over a file store holding portfolio `core`; AAA marks 110, BBB marks 40.
+async fn app_with_core(aaa: (f64, f64)) -> (axum::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    FilePortfolioStore::new(dir.path())
+        .put("default", "core", 0, doc(dec!(1000)), chrono::Utc::now())
+        .await
+        .unwrap();
+    let state = AppState::default().with_portfolios_dir(dir.path());
+    quote(&state, "AAA", aaa.0, aaa.1);
+    quote(&state, "BBB", 39.0, 41.0);
+    (api_router_with(state), dir)
+}
+
+#[tokio::test]
+async fn risk_weights_shorts_by_gross_exposure() {
+    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let (status, body) = call(&app, "GET", "/api/v2/portfolios/core/risk", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = data(&body);
+    assert_eq!(dec_of(&d["gross_exposure"]), dec!(1300));
+    // Gross equity is |AAA| 1100 + |BBB| 200 + cash 1000; net equity nets the short.
+    assert_eq!(dec_of(&d["gross_equity"]), dec!(2300));
+    assert_eq!(dec_of(&d["equity"]), dec!(1900));
+    // Weights are shares of the gross invested book, so they sum to 1 (cash is not a weight).
+    let sum: Decimal = d["weights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| dec_of(&w["weight"]))
+        .sum();
+    assert!((sum - Decimal::ONE).abs() < dec!(0.000000001), "{sum}");
+    assert_eq!(d["weights"][0]["instrument"], json!(id("AAA")));
+    assert_eq!(d["weights"][1]["instrument"], json!(id("BBB")));
+    assert_eq!(dec_of(&d["weights"][1]["weight"]), dec!(200) / dec!(1300));
+    assert_eq!(d["short_instruments"], json!([id("BBB")]));
+    assert_eq!(d["unclassified_instruments"].as_array().unwrap().len(), 2);
+    assert_eq!(d["cash_clamped"], false);
+}
+
+#[tokio::test]
+async fn impact_reports_delta_and_gate() {
+    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let buy = json!({"trades": [{"instrument": id("AAA"), "side": "BUY", "quantity": "5"}]});
+    let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(buy)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = data(&body);
+    assert_eq!(d["gate_passed"], true, "{body}");
+    let delta = &d["delta"];
+    assert_eq!(
+        serde_json::to_string(&delta["total_equity_before"]).unwrap(),
+        serde_json::to_string(&delta["total_equity_after"]).unwrap(),
+        "a priced trade swaps cash for stock"
+    );
+
+    let tight = json!({
+        "trades": [{"instrument": id("AAA"), "side": "BUY", "quantity": "5"}],
+        "limits": {"max_single_instrument_weight": "0.1"},
+    });
+    let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(tight)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = data(&body);
+    assert_eq!(d["gate_passed"], false, "{d}");
+    assert!(!d["gate_refusal"].is_null());
+}
+
+#[tokio::test]
+async fn impact_refusals() {
+    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let reason = |b: &Value| {
+        b.pointer("/error/context/reason")
+            .or_else(|| b.pointer("/context/reason"))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let short = json!({"trades": [{"instrument": id("BBB"), "side": "BUY", "quantity": "1"}]});
+    let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(short)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(reason(&body), "short_impact_unsupported", "{body}");
+
+    let nomark = json!({"trades": [{"instrument": id("ZZZ"), "side": "BUY", "quantity": "1"}]});
+    let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(nomark)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(reason(&body), "no_mark", "{body}");
+
+    // Selling past the long position would open a short: the long-only ledger refuses it
+    // (tantra-ledger/docs/gaps/0025-concentration-signed-books.md).
+    let oversell =
+        json!({"trades": [{"instrument": id("AAA"), "side": "SELL", "quantity": "100"}]});
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v2/portfolios/core/impact",
+        Some(oversell),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(reason(&body), "concentration_unavailable", "{body}");
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/v2/portfolios/core/impact",
+        Some(json!({"trades": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let any = json!({"trades": [{"instrument": id("AAA"), "side": "BUY", "quantity": "1"}]});
+    let (status, _) = call(&app, "POST", "/api/v2/portfolios/nope/impact", Some(any)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&app, "GET", "/api/v2/portfolios/nope/risk", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// (c) classifications: `ClassificationsProjectionReader` has no public constructor from rows
+// (only `open` over parquet), so a non-empty reader cannot be built in a test without a fixture
+// writer; the empty-set path is covered by `unclassified_instruments` above.
+
+#[tokio::test]
+async fn concentration_report_uses_live_marks() {
+    let hhi_at = |aaa: (f64, f64)| async move {
+        let dir = tempfile::tempdir().unwrap();
+        FilePortfolioStore::new(dir.path())
+            .put("default", "default", 0, doc(dec!(1000)), chrono::Utc::now())
+            .await
+            .unwrap();
+        let state = AppState::default().with_portfolios_dir(dir.path());
+        quote(&state, "AAA", aaa.0, aaa.1);
+        quote(&state, "BBB", 39.0, 41.0);
+        let app = api_router_with(state);
+        let (status, body) = call(&app, "GET", "/api/v2/reports/concentration", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        dec_of(&data(&body)["hhi"])
+    };
+    let at_110 = hhi_at((109.0, 111.0)).await;
+    let at_200 = hhi_at((199.0, 201.0)).await;
+    assert!(at_110 > Decimal::ZERO);
+    assert_ne!(at_110, at_200);
+}

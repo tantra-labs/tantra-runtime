@@ -775,3 +775,143 @@ pub struct OrderFillsResponse {
     /// Total count.
     pub total_count: u64,
 }
+
+/// One instrument's gross weight in a concentration read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InstrumentWeightDto {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Weight in `[0, 1]` of gross invested exposure (cash is not weighted).
+    pub weight: Decimal,
+}
+
+/// One underlying's gross weight in a concentration read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UnderlyingWeightDto {
+    /// The underlying (instrument id text).
+    pub underlying: String,
+    /// Weight in `[0, 1]` of gross invested exposure (cash is not weighted).
+    pub weight: Decimal,
+}
+
+/// `GET /portfolios/{id}/risk` response: concentration of the live-marked book, weighting shorts
+/// by gross exposure (`tantra-ledger/docs/gaps/0025`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioRiskResponse {
+    /// The portfolio id.
+    pub portfolio_id: String,
+    /// The currency the figures are in.
+    pub base_currency: Currency,
+    /// Net equity as `/portfolios/{id}` reports it (`cash + Σ signed market value`).
+    pub equity: Decimal,
+    /// Gross equity: gross invested exposure plus non-negative cash.
+    pub gross_equity: Decimal,
+    /// Gross invested exposure (sum of absolute market values).
+    pub gross_exposure: Decimal,
+    /// Herfindahl-Hirschman index of the weights (`0..=1`).
+    pub hhi: Decimal,
+    /// `1 / hhi` (0 when empty).
+    pub effective_n: Decimal,
+    /// Largest single weight.
+    pub max_single_weight: Decimal,
+    /// Per-instrument weights, largest first.
+    pub weights: Vec<InstrumentWeightDto>,
+    /// Sector weights; unclassified instruments omitted.
+    pub sector_weights: Vec<tantra_core::SectorWeight>,
+    /// Underlying weights; instruments without an underlying omitted.
+    pub underlying_weights: Vec<UnderlyingWeightDto>,
+    /// Instruments held net short (weighted by gross exposure).
+    pub short_instruments: Vec<InstrumentId>,
+    /// Held instruments with no sector classification.
+    pub unclassified_instruments: Vec<InstrumentId>,
+    /// Instruments with no live mark (valued at average price).
+    pub unmarked_instruments: Vec<InstrumentId>,
+    /// Account ids not in the base currency, left out.
+    pub excluded_accounts: Vec<String>,
+    /// True when negative cash was clamped to zero for the weights.
+    pub cash_clamped: bool,
+}
+
+/// One proposed trade of `POST /portfolios/{id}/impact`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImpactTradeDto {
+    /// The traded instrument.
+    pub instrument: InstrumentId,
+    /// Buy or sell.
+    pub side: OrderSide,
+    /// Traded quantity.
+    pub quantity: tantra_core::Quantity,
+    /// Execution price assumption; the live mark when omitted.
+    #[serde(default)]
+    pub price: Option<tantra_core::Price>,
+}
+
+/// `POST /portfolios/{id}/impact` request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioImpactRequest {
+    /// The proposed trades (1 to 50).
+    pub trades: Vec<ImpactTradeDto>,
+    /// Concentration limits; unset limits are not enforced.
+    #[serde(default)]
+    pub limits: tantra_risk::ConcentrationLimits,
+}
+
+/// Pre/post weight of one instrument or underlying touched by the gate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GateInstrumentWeightDto {
+    /// The instrument (or underlying).
+    pub instrument: InstrumentId,
+    /// Weight (fraction of equity) before the proposal.
+    pub pre_weight: Decimal,
+    /// Weight (fraction of equity) after the proposal.
+    pub post_weight: Decimal,
+}
+
+/// Pre/post weight of one sector touched by the gate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GateSectorWeightDto {
+    /// The sector.
+    pub sector: tantra_core::Sector,
+    /// Weight (fraction of equity) before the proposal.
+    pub pre_weight: Decimal,
+    /// Weight (fraction of equity) after the proposal.
+    pub post_weight: Decimal,
+}
+
+/// Wire form of `tantra_risk::ConcentrationReport`, whose map keys are not JSON object keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GateReportDto {
+    /// Touched instruments.
+    pub instruments: Vec<GateInstrumentWeightDto>,
+    /// Touched underlyings.
+    pub underlyings: Vec<GateInstrumentWeightDto>,
+    /// Touched sectors (only when classified).
+    pub sectors: Vec<GateSectorWeightDto>,
+    /// Effective holdings before the proposal.
+    pub pre_effective_holdings: Decimal,
+    /// Effective holdings after the proposal.
+    pub post_effective_holdings: Decimal,
+}
+
+/// `POST /portfolios/{id}/impact` response: a what-if, never an order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioImpactResponse {
+    /// The portfolio id.
+    pub portfolio_id: String,
+    /// Before/after concentration delta of the gross book.
+    pub delta: tantra_core::PortfolioImpactDelta,
+    /// Whether the pure concentration gate passes; `None` when it was skipped.
+    pub gate_passed: Option<bool>,
+    /// The gate's report when it ran and passed.
+    pub gate_report: Option<GateReportDto>,
+    /// The gate's refusal when it ran and refused (reported in the 200 body).
+    pub gate_refusal: Option<tantra_risk::RiskRefusal>,
+    /// Why the gate was skipped, when it was.
+    pub gate_skipped: Option<String>,
+    /// Touched instruments with no sector classification.
+    pub unclassified_instruments: Vec<InstrumentId>,
+    /// True when negative cash was clamped to zero for the weights.
+    pub cash_clamped: bool,
+}

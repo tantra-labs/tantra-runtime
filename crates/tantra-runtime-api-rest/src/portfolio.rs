@@ -22,16 +22,24 @@ use axum::response::Response;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
-use tantra_core::InstrumentId;
+use tantra_core::{InstrumentId, Money, Price};
+use tantra_ledger_allocation::AllocationError;
+use tantra_ledger_allocation::concentration::{
+    self as conc, BookValuation, ConcentrationSnapshot, InstrumentClassification, ProposedTrade,
+};
+use tantra_risk::{ConcentrationInput, ProposedExposure, evaluate_concentration};
 use tantra_runtime_api::{
-    ErrorCode, ErrorDetail, PortfolioAccountsResponse, PortfolioDeletedResponse,
-    PortfolioHoldingsResponse, PortfolioMetaDto, PortfolioPositionsResponse,
-    PortfolioSummaryResponse, PortfoliosListResponse,
+    ErrorCode, ErrorDetail, GateInstrumentWeightDto, GateReportDto, GateSectorWeightDto,
+    ImpactTradeDto, InstrumentWeightDto, PortfolioAccountsResponse, PortfolioDeletedResponse,
+    PortfolioHoldingsResponse, PortfolioImpactRequest, PortfolioImpactResponse, PortfolioMetaDto,
+    PortfolioPositionsResponse, PortfolioRiskResponse, PortfolioSummaryResponse,
+    PortfoliosListResponse, UnderlyingWeightDto,
 };
 use tracing::{debug, error};
 
 use crate::caller::Caller;
 use crate::market::{error, failure, success};
+use crate::portfolio_risk::{HeldBook, gross_book, held_book};
 use crate::portfolio_valuation::value_document;
 use tantra_runtime_persistence::portfolios::DEFAULT_PORTFOLIO_ID;
 
@@ -130,14 +138,22 @@ async fn stored_document_for(
 }
 
 /// Live marks for the distinct instruments in `doc`; instruments without a quote are absent.
-async fn marks_for(state: &AppState, doc: &PortfolioDocument) -> BTreeMap<InstrumentId, Decimal> {
-    let instruments: BTreeSet<&InstrumentId> = doc
+pub(crate) async fn marks_for(
+    state: &AppState,
+    doc: &PortfolioDocument,
+) -> BTreeMap<InstrumentId, Decimal> {
+    let instruments: BTreeSet<InstrumentId> = doc
         .accounts
         .iter()
-        .flat_map(|a| a.positions.iter().map(|h| &h.position.instrument))
+        .flat_map(|a| a.positions.iter().map(|h| h.position.instrument.clone()))
         .collect();
+    marks_of_ids(state, instruments.into_iter().collect()).await
+}
+
+/// Live marks for the given instruments; instruments without a quote are absent.
+async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<InstrumentId, Decimal> {
     let mut marks = BTreeMap::new();
-    for id in instruments {
+    for id in &ids {
         match state.quotes.read_quote(id, None).await {
             Ok(Some(quote)) => {
                 if let Some(mark) = mark_of(quote.bid_price(), quote.ask_price()) {
@@ -167,7 +183,7 @@ fn mark_of(bid: f64, ask: f64) -> Option<Decimal> {
 }
 
 /// Loads and values the caller's portfolio, or a response describing the failure.
-async fn summary_for(
+pub(crate) async fn summary_for(
     state: &AppState,
     user: &str,
     portfolio_id: &str,
@@ -314,4 +330,333 @@ pub(crate) async fn delete_portfolio(
         Ok(()) => success(PortfolioDeletedResponse { portfolio_id: id }),
         Err(err) => store_failure(err),
     }
+}
+
+/// Sector and underlying lookups for a set of instruments, in both crates' shapes.
+pub(crate) struct Classes {
+    /// For the ledger concentration math (underlying as instrument-id text).
+    pub(crate) ledger: BTreeMap<InstrumentId, InstrumentClassification>,
+    /// For the risk gate (underlying as instrument id).
+    pub(crate) risk: BTreeMap<InstrumentId, tantra_risk::InstrumentClassification>,
+    /// Instruments with no sector.
+    pub(crate) unclassified: Vec<InstrumentId>,
+}
+
+/// Classifies `ids`: the sector from the boot-loaded projections as of `today`, the underlying
+/// from the instrument master (an error counts as no underlying).
+pub(crate) async fn classify(
+    state: &AppState,
+    ids: Vec<InstrumentId>,
+    today: chrono::NaiveDate,
+) -> Classes {
+    let mut out = Classes {
+        ledger: BTreeMap::new(),
+        risk: BTreeMap::new(),
+        unclassified: Vec::new(),
+    };
+    for id in &ids {
+        let sector = state
+            .classifications
+            .lookup(id, today)
+            .and_then(|c| c.sector.clone());
+        let underlying = match state.instruments.get_instrument(id).await {
+            // The master carries a bare underlying symbol; it trades on the same exchange.
+            Ok(found) => found
+                .and_then(|i| i.underlying().map(str::to_owned))
+                .and_then(|sym| InstrumentId::try_new(id.exchange(), &sym).ok()),
+            Err(err) => {
+                debug!(instrument = %id, error = %err, "no underlying: instrument lookup failed");
+                None
+            }
+        };
+        if sector.is_none() {
+            out.unclassified.push(id.clone());
+        }
+        out.ledger.insert(
+            id.clone(),
+            InstrumentClassification {
+                sector: sector.clone(),
+                underlying: underlying.as_ref().map(ToString::to_string),
+            },
+        );
+        out.risk.insert(
+            id.clone(),
+            tantra_risk::InstrumentClassification { sector, underlying },
+        );
+    }
+    out
+}
+
+/// The 422 for a ledger concentration failure.
+fn concentration_unavailable(err: &AllocationError) -> Response {
+    failure(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorDetail::new(ErrorCode::ValidationInvalidRequest, err.to_string())
+            .with_context(json!({"reason": "concentration_unavailable"})),
+    )
+}
+
+/// The live-marked concentration of a valued summary: the held book and its ledger snapshot.
+pub(crate) async fn live_snapshot(
+    state: &AppState,
+    summary: &PortfolioSummaryResponse,
+    today: chrono::NaiveDate,
+) -> Result<(HeldBook, Classes, ConcentrationSnapshot), AllocationError> {
+    let held = held_book(summary);
+    let classes = classify(state, held.signed.keys().cloned().collect(), today).await;
+    let snapshot = conc::compute_concentration_snapshot(&gross_book(&held), &classes.ledger, None)?;
+    Ok((held, classes, snapshot))
+}
+
+/// `GET /portfolios/{id}/risk`: concentration of the live-marked book. Shorts weigh by gross
+/// exposure (workaround for `tantra-ledger/docs/gaps/0025-concentration-signed-books.md`).
+pub(crate) async fn get_portfolio_risk(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    let summary = match summary_for(&state, &caller.0, &id).await {
+        Ok(s) => s,
+        Err(response) => return response,
+    };
+    let today = chrono::Utc::now().date_naive();
+    let (held, classes, snapshot) = match live_snapshot(&state, &summary, today).await {
+        Ok(v) => v,
+        Err(err) => return concentration_unavailable(&err),
+    };
+    let mut weights: Vec<InstrumentWeightDto> = snapshot
+        .weights
+        .iter()
+        .map(|(instrument, weight)| InstrumentWeightDto {
+            instrument: instrument.clone(),
+            weight: *weight,
+        })
+        .collect();
+    weights.sort_by(|a, b| {
+        b.weight
+            .cmp(&a.weight)
+            .then_with(|| a.instrument.cmp(&b.instrument))
+    });
+    success(PortfolioRiskResponse {
+        portfolio_id: id,
+        base_currency: held.currency,
+        equity: summary.equity,
+        gross_equity: snapshot.total_equity.amount(),
+        gross_exposure: snapshot.invested.amount(),
+        hhi: snapshot.hhi,
+        effective_n: snapshot.effective_n,
+        max_single_weight: snapshot.max_single_weight,
+        weights,
+        sector_weights: snapshot.sector_weights.clone(),
+        underlying_weights: snapshot
+            .underlying_weights
+            .iter()
+            .map(|(underlying, weight)| UnderlyingWeightDto {
+                underlying: underlying.clone(),
+                weight: *weight,
+            })
+            .collect(),
+        short_instruments: held.shorts.iter().cloned().collect(),
+        unclassified_instruments: classes.unclassified,
+        unmarked_instruments: summary.unmarked_instruments.clone(),
+        excluded_accounts: summary.excluded_accounts.clone(),
+        cash_clamped: held.cash < Decimal::ZERO,
+    })
+}
+
+/// Flattens the risk report's maps (not JSON-keyable) into wire lists.
+fn gate_report_dto(report: &tantra_risk::ConcentrationReport) -> GateReportDto {
+    let weights = |m: &BTreeMap<InstrumentId, tantra_risk::WeightChange>| {
+        m.iter()
+            .map(|(instrument, w)| GateInstrumentWeightDto {
+                instrument: instrument.clone(),
+                pre_weight: w.pre_weight,
+                post_weight: w.post_weight,
+            })
+            .collect()
+    };
+    GateReportDto {
+        instruments: weights(&report.instruments),
+        underlyings: weights(&report.underlyings),
+        sectors: report
+            .sectors
+            .iter()
+            .map(|(sector, w)| GateSectorWeightDto {
+                sector: sector.clone(),
+                pre_weight: w.pre_weight,
+                post_weight: w.post_weight,
+            })
+            .collect(),
+        pre_effective_holdings: report.pre_effective_holdings,
+        post_effective_holdings: report.post_effective_holdings,
+    }
+}
+
+/// Most trades one impact request may carry.
+const MAX_IMPACT_TRADES: usize = 50;
+
+fn unprocessable(message: String, context: serde_json::Value) -> Response {
+    failure(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message).with_context(context),
+    )
+}
+
+/// `POST /portfolios/{id}/impact`: the what-if concentration delta of proposed trades, plus the
+/// pure risk-gate verdict (a refusal is reported in the 200 body, nothing is recorded or sent).
+pub(crate) async fn post_portfolio_impact(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<PortfolioImpactRequest>,
+) -> Response {
+    if body.trades.is_empty() || body.trades.len() > MAX_IMPACT_TRADES {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("trades must hold 1 to {MAX_IMPACT_TRADES} entries"),
+            )
+            .with_context(json!({"reason": "invalid_trades"})),
+        );
+    }
+    let doc = match stored_document_for(&state, &caller.0, &id).await {
+        Ok(d) => d,
+        Err(response) => return response,
+    };
+    let trade_ids: BTreeSet<&InstrumentId> = body.trades.iter().map(|t| &t.instrument).collect();
+    let mut wanted: BTreeSet<InstrumentId> = trade_ids.iter().map(|i| (*i).clone()).collect();
+    wanted.extend(
+        doc.accounts
+            .iter()
+            .flat_map(|a| a.positions.iter().map(|h| h.position.instrument.clone())),
+    );
+    let marks = marks_of_ids(&state, wanted.into_iter().collect()).await;
+    let summary = value_document(&doc, &marks);
+    let held = held_book(&summary);
+
+    // Price every trade: its own price, else the live mark.
+    let mut trades = Vec::with_capacity(body.trades.len());
+    let mut unmarked = BTreeSet::new();
+    for ImpactTradeDto {
+        instrument,
+        side,
+        quantity,
+        price,
+    } in &body.trades
+    {
+        let price = match price {
+            Some(p) => Some(*p),
+            None => marks.get(instrument).and_then(|m| Price::try_new(*m).ok()),
+        };
+        match price {
+            Some(price) => trades.push(ProposedTrade {
+                instrument: instrument.clone(),
+                side: *side,
+                quantity: *quantity,
+                price,
+            }),
+            None => {
+                unmarked.insert(instrument.clone());
+            }
+        }
+    }
+    if !unmarked.is_empty() {
+        return unprocessable(
+            "trades without a price need a live mark".to_owned(),
+            json!({"reason": "no_mark", "instruments": unmarked}),
+        );
+    }
+    // Workaround for tantra-ledger/docs/gaps/0025-concentration-signed-books.md: the ledger's
+    // impact math is long-only, so a trade touching a short-held instrument is refused.
+    let shorted: BTreeSet<&InstrumentId> = trade_ids
+        .iter()
+        .copied()
+        .filter(|i| held.shorts.contains(*i))
+        .collect();
+    if !shorted.is_empty() {
+        return unprocessable(
+            "impact on a short-held instrument is unsupported \
+             (tantra-ledger/docs/gaps/0025-concentration-signed-books.md)"
+                .to_owned(),
+            json!({"reason": "short_impact_unsupported", "instruments": shorted}),
+        );
+    }
+
+    let today = chrono::Utc::now().date_naive();
+    let touched: BTreeSet<InstrumentId> = held
+        .signed
+        .keys()
+        .cloned()
+        .chain(trade_ids.iter().map(|i| (*i).clone()))
+        .collect();
+    let classes = classify(&state, touched.into_iter().collect(), today).await;
+    let limits = &body.limits;
+    let ledger_limits = conc::ConcentrationLimits {
+        max_single_name: limits.max_single_instrument_weight.unwrap_or(Decimal::ONE),
+        max_sector: limits.max_sector_weight.unwrap_or(Decimal::ONE),
+        max_underlying: limits.max_underlying_derivative_exposure,
+    };
+    let book: BookValuation = gross_book(&held);
+    let impact =
+        match conc::compute_impact_delta(&book, &trades, &classes.ledger, &ledger_limits, None) {
+            Ok(i) => i,
+            Err(err) => return concentration_unavailable(&err),
+        };
+
+    let (mut gate_passed, mut gate_report, mut gate_refusal, mut gate_skipped) =
+        (None, None, None, None);
+    if held.equity <= Decimal::ZERO {
+        gate_skipped = Some("portfolio equity is not positive".to_owned());
+    } else {
+        let currency = held.currency;
+        let input = ConcentrationInput {
+            holdings: held
+                .signed
+                .iter()
+                .map(|(k, v)| (k.clone(), Money::new(*v, currency)))
+                .collect(),
+            proposed: trades
+                .iter()
+                .map(|t| {
+                    let value = t.quantity.value() * t.price.value();
+                    let signed = match t.side {
+                        tantra_core::OrderSide::Buy => value,
+                        tantra_core::OrderSide::Sell => -value,
+                    };
+                    ProposedExposure {
+                        instrument: t.instrument.clone(),
+                        delta_value: Money::new(signed, currency),
+                    }
+                })
+                .collect(),
+            classifications: classes.risk.clone(),
+            total_equity: Money::new(held.equity, currency),
+        };
+        match evaluate_concentration(&input, limits) {
+            Ok(report) => {
+                gate_passed = Some(true);
+                gate_report = Some(gate_report_dto(&report));
+            }
+            Err(refusal) => {
+                gate_passed = Some(false);
+                gate_refusal = Some(refusal);
+            }
+        }
+    }
+    let unclassified = classes
+        .unclassified
+        .into_iter()
+        .filter(|i| trade_ids.contains(i) || held.signed.contains_key(i))
+        .collect();
+    success(PortfolioImpactResponse {
+        portfolio_id: id,
+        delta: impact.delta,
+        gate_passed,
+        gate_report,
+        gate_refusal,
+        gate_skipped,
+        unclassified_instruments: unclassified,
+        cash_clamped: held.cash < Decimal::ZERO,
+    })
 }

@@ -13,6 +13,7 @@ name = "tantra_runtime_api"
 [dependencies]
 tantra-core.workspace = true
 tantra-ledger.workspace = true
+tantra-risk.workspace = true
 tantra-agent-chat-tools.workspace = true
 async-trait.workspace = true
 serde.workspace = true
