@@ -169,6 +169,9 @@ pub struct ServeRunsConfig {
     pub profiles_dir: PathBuf,
     /// Directory holding one JSON portfolio per user (`/portfolio` routes); created on first write.
     pub portfolios_dir: PathBuf,
+    /// Directory holding one JSON file per research dossier per user (`/research/dossiers`, gap
+    /// 0041); created on first write.
+    pub dossiers_dir: PathBuf,
     /// Optional NDJSON file each `PUT /trading-state` change is appended to (ADR 0018 decision 7).
     pub operator_journal: Option<PathBuf>,
     /// Worker threads, one backtest each (`None` = available parallelism; must be `>= 1` if `Some`).
@@ -189,6 +192,7 @@ impl Default for ServeRunsConfig {
             journals_dir: PathBuf::from("data/journals"),
             profiles_dir: PathBuf::from("data/profiles"),
             portfolios_dir: PathBuf::from("data/portfolios"),
+            dossiers_dir: PathBuf::from("data/dossiers"),
             operator_journal: None,
             max_concurrent_runs: None,
             max_queued_runs: 64,
@@ -532,7 +536,8 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
 
     let state = state
         .with_profiles_dir(&config.runs.profiles_dir)
-        .with_portfolios_dir(&config.runs.portfolios_dir);
+        .with_portfolios_dir(&config.runs.portfolios_dir)
+        .with_dossiers_dir(&config.runs.dossiers_dir);
     // Block/bulk-deal projections back `GET /block-deals` and the chat
     // adapter's `block_deals` tool from `{data_dir}/catalog/block_deals` (T7.2/T7.3).
     let mut state = state.with_block_deals(&config.data_dir);
@@ -589,6 +594,9 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
             state = state
                 .with_portfolio_repository(Arc::new(
                     tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
+                ))
+                .with_dossier_repository(Arc::new(
+                    tantra_runtime_persistence::SqlxDossierStore::new(&db),
                 ))
                 .with_database(db);
         }

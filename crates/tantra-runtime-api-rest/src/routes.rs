@@ -25,8 +25,8 @@ use crate::trade_journal::{
     patch_trade_journal_trade, post_trade_journal_account, post_trade_journal_note,
 };
 use crate::{
-    ApiJson, AppState, RouteScope, capability_manifest, ingest, openapi, orders, portfolio,
-    profile, runs, strategy_loop, streams::get_backtest_events, trading_state,
+    ApiJson, AppState, RouteScope, capability_manifest, dossiers, ingest, openapi, orders,
+    portfolio, profile, runs, strategy_loop, streams::get_backtest_events, trading_state,
 };
 
 /// Get API capabilities.
@@ -191,6 +191,9 @@ const BARS_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Body cap of strategy, backtest, sweep and study POST routes.
 const STUDY_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// Body cap of `POST /research/dossiers`.
+const DOSSIER_BODY_BYTES: usize = 2 * 1024 * 1024;
+
 fn table() -> RouteTable {
     RouteTable::new()
         .get("/capabilities", get_capabilities, PUBLIC)
@@ -239,6 +242,14 @@ fn table() -> RouteTable {
             crate::portfolio_store::MAX_PORTFOLIO_BYTES,
         )
         .delete("/portfolios/:id", portfolio::delete_portfolio, AUTHED)
+        .get("/research/dossiers", dossiers::list_dossiers, READ)
+        .get("/research/dossiers/:id", dossiers::get_dossier, READ)
+        .post_capped(
+            "/research/dossiers",
+            dossiers::post_dossier,
+            AUTHED,
+            DOSSIER_BODY_BYTES,
+        )
         .get("/reports/ledger", get_ledger, READ)
         .get("/reports/tax", get_tax_report, READ)
         .get("/reports/snapshots", get_portfolio_snapshots, READ)

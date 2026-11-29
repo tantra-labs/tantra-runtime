@@ -45,6 +45,8 @@ pub mod chat_tax;
 pub mod chat_threads;
 pub mod chat_trade;
 mod dispatch;
+mod dossier_store;
+pub mod dossiers;
 mod exec;
 mod executor;
 mod experimental_analysis;
@@ -110,6 +112,7 @@ pub use chat_threads::{
     CreateChatThreadRequest, DeleteChatThreadResponse, PatchChatThreadRequest,
 };
 pub use dispatch::{DispatchError, build_target, dispatch, dispatch_stream};
+pub use dossier_store::FileDossierStore;
 pub use executor::BacktestExecutor;
 pub use journal::{FileJournalWriter, NdjsonJournal, recover_interrupted_runs};
 pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};

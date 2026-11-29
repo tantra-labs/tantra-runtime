@@ -12,7 +12,10 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use tantra_core::{Bar, Currency, InstrumentId, OrderSide};
+use tantra_core::{
+    Bar, Currency, DossierId, InstrumentId, OrderSide, ResearchDossier, UseCaseKind,
+    VerificationStatus,
+};
 
 use crate::capabilities::Capabilities;
 use crate::strategy_ir::StrategyIr;
@@ -914,4 +917,52 @@ pub struct PortfolioImpactResponse {
     pub unclassified_instruments: Vec<InstrumentId>,
     /// True when negative cash was clamped to zero for the weights.
     pub cash_clamped: bool,
+}
+
+/// The server's own check of a dossier's verification receipt (plan 0014 Phase B, gap 0041).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DossierServerCheckDto {
+    /// Effective status: the claimed status, downgraded `verified` -> `partial_unavailable` when
+    /// some claims could not be checked server-side.
+    pub status: VerificationStatus,
+    /// Claims the server verified, e.g. `backtest_run:<id>`.
+    pub checked: Vec<String>,
+    /// Claims the server could not verify, each with the reason.
+    pub unverifiable: Vec<String>,
+}
+
+/// `GET /research/dossiers/{id}` and `POST /research/dossiers` response (gap 0041). The dossier
+/// keeps the agent's claimed receipt unchanged; `server_check` carries the server's verdict.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResearchDossierResponse {
+    /// The stored dossier, exactly as submitted.
+    pub dossier: ResearchDossier,
+    /// The server-side receipt check.
+    pub server_check: DossierServerCheckDto,
+    /// When the dossier was stored.
+    pub created_at: DateTime<Utc>,
+}
+
+/// One row of `GET /research/dossiers` (gap 0041).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResearchDossierMetaDto {
+    /// The dossier id.
+    pub dossier_id: DossierId,
+    /// The use case the dossier answers.
+    pub use_case: UseCaseKind,
+    /// The status the agent claimed on the receipt.
+    pub claimed_status: VerificationStatus,
+    /// The status after the server-side check.
+    pub server_status: VerificationStatus,
+    /// The research question.
+    pub question: String,
+    /// When the dossier was stored.
+    pub created_at: DateTime<Utc>,
+}
+
+/// `GET /research/dossiers` response, newest first (gap 0041).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResearchDossiersListResponse {
+    /// The caller's dossiers.
+    pub dossiers: Vec<ResearchDossierMetaDto>,
 }

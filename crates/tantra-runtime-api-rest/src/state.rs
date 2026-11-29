@@ -156,6 +156,9 @@ pub struct AppState {
     /// The per-user portfolio store behind `/portfolio`; `None` until a portfolios directory is
     /// configured ([`AppState::with_portfolios_dir`]).
     pub portfolios: Option<Arc<dyn PortfolioRepository>>,
+    /// The per-user research-dossier store behind `/research/dossiers` (gap 0041); `None` until
+    /// configured ([`AppState::with_dossiers_dir`]).
+    pub dossiers: Option<Arc<dyn tantra_runtime_persistence::ResearchDossierRepository>>,
     /// Reader over the `tantra-data` block/bulk-deal projections (`{root}/catalog/block_deals`)
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
@@ -272,6 +275,7 @@ impl AppState {
             runs: None,
             profiles: None,
             portfolios: None,
+            dossiers: None,
             block_deals: None,
             classifications: Arc::default(),
             oi_store: None,
@@ -557,6 +561,23 @@ impl AppState {
     /// (ADR 0032 §5).
     pub fn with_portfolios_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.portfolios = Some(Arc::new(FilePortfolioStore::new(dir)));
+        self
+    }
+
+    /// Serves `/research/dossiers` from one JSON file per dossier under `dir` (gap 0041).
+    #[must_use]
+    pub fn with_dossiers_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dossiers = Some(Arc::new(crate::FileDossierStore::new(dir)));
+        self
+    }
+
+    /// Serves `/research/dossiers` from `repo`, replacing any earlier store.
+    #[must_use]
+    pub fn with_dossier_repository(
+        mut self,
+        repo: Arc<dyn tantra_runtime_persistence::ResearchDossierRepository>,
+    ) -> Self {
+        self.dossiers = Some(repo);
         self
     }
 
