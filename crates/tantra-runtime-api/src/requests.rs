@@ -153,6 +153,10 @@ pub struct BacktestRequest {
     /// snapshot instead of the server's default active catalog view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_ref: Option<String>,
+    /// Recurring contributions (SIP), credited on each rolled IST trading day. The schedule's
+    /// initial capital is the run's initial capital.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cashflow_schedule: Option<tantra_core::CashFlowSchedule>,
 }
 
 /// Sweep request.

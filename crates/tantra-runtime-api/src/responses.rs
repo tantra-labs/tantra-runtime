@@ -147,6 +147,16 @@ pub struct BacktestMetrics {
     pub max_drawdown: Decimal,
     /// Total return as a fraction of initial capital.
     pub total_return: Decimal,
+    /// Annualized money-weighted return (XIRR) as a fraction; only for runs with a cash-flow
+    /// schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xirr: Option<Decimal>,
+    /// Cumulative time-weighted return as a fraction; only for runs with a cash-flow schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twrr: Option<Decimal>,
+    /// Initial capital plus credited contributions; only for runs with a cash-flow schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_contributed: Option<Decimal>,
 }
 
 /// Backtest response.

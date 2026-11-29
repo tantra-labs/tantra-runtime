@@ -211,6 +211,7 @@ impl BacktestExecutor {
         initial_capital: Decimal,
         seed: u64,
         fill_model: FillModel,
+        cashflow_schedule: Option<&tantra_core::CashFlowSchedule>,
     ) -> Result<BacktestResult, ErrorDetail> {
         let timeframe = timeframe_from_bar_spec(bar_spec)?;
         let bars = bar_reader
@@ -282,8 +283,14 @@ impl BacktestExecutor {
         let mut risk_engine = RiskEngine::default();
         risk_engine.limits.strictness = RiskStrictness::Permissive;
         risk_engine.register_algo(algo_id);
+        let calendar_for_schedule = calendar.clone();
         let mut engine =
             BacktestEngine::new(DynStrategy::new(strategy), risk_engine, config, calendar);
+        if let Some(schedule) = cashflow_schedule {
+            engine = engine
+                .with_cashflow_schedule(*schedule, &*calendar_for_schedule)
+                .map_err(|e| invalid("cashflow_schedule", "invalid_schedule", e.to_string()))?;
+        }
         Ok(engine.run_events(events))
     }
 
@@ -319,6 +326,7 @@ impl BacktestExecutor {
                 spec.initial_capital,
                 spec.seed,
                 FillModel::BarFill,
+                None,
             )?;
             let fitness = result.net_pnl.to_f64().unwrap_or(0.0);
             let mut entry: serde_json::Map<String, Value> = trial.clone().into_iter().collect();
@@ -421,11 +429,12 @@ impl RunExecutor for BacktestExecutor {
                     spec.initial_capital,
                     spec.seed,
                     fill_model,
+                    spec.cashflow_schedule.as_ref(),
                 )?;
                 write_fills(journal, &result)?;
                 let outcome = RunOutcome::Backtest {
-                    metrics: metrics_from_result(&result),
-                    assumptions: assumptions(spec, fill_model, commit.as_ref()),
+                    metrics: metrics_from_result(&result, spec.cashflow_schedule.is_some()),
+                    assumptions: assumptions(spec, fill_model, commit.as_ref(), &result),
                 };
                 if let (
                     RunOutcome::Backtest {
@@ -475,21 +484,27 @@ fn backtest_cache_key(
     commit: Option<&ManifestCommit>,
 ) -> CacheKey {
     let params = match &job.request {
-        ResolvedRequest::Backtest(spec) => json!({
-            "strategy": job.strategy_id,
-            "manifest_name": job.strategy.manifest.name,
-            "source_hash": job.strategy.manifest.source_hash,
-            "seed": spec.seed,
-            "initial_capital": spec.initial_capital,
-            "bar_spec": spec.bar_spec,
-            "start": spec.start.to_rfc3339(),
-            "end": spec.end.to_rfc3339(),
-            "fill_model": spec.fill_model,
-            "commission_per_fill": spec.commission_per_fill,
-            "slippage_bps": spec.slippage_bps,
-            "data_ref": spec.data_ref,
-            "data_commit_sha": commit.map(|c| c.commit_sha.as_str()),
-        }),
+        ResolvedRequest::Backtest(spec) => {
+            let mut params = json!({
+                "strategy": job.strategy_id,
+                "manifest_name": job.strategy.manifest.name,
+                "source_hash": job.strategy.manifest.source_hash,
+                "seed": spec.seed,
+                "initial_capital": spec.initial_capital,
+                "bar_spec": spec.bar_spec,
+                "start": spec.start.to_rfc3339(),
+                "end": spec.end.to_rfc3339(),
+                "fill_model": spec.fill_model,
+                "commission_per_fill": spec.commission_per_fill,
+                "slippage_bps": spec.slippage_bps,
+                "data_ref": spec.data_ref,
+                "data_commit_sha": commit.map(|c| c.commit_sha.as_str()),
+            });
+            if let Some(schedule) = &spec.cashflow_schedule {
+                params["cashflow_schedule"] = json!(schedule);
+            }
+            params
+        }
         ResolvedRequest::Sweep(_) => json!({"kind": "sweep"}),
     };
     CacheKey::compute(
@@ -578,6 +593,7 @@ fn assumptions(
     spec: &ResolvedBacktest,
     fill_model: FillModel,
     commit: Option<&ManifestCommit>,
+    result: &BacktestResult,
 ) -> Value {
     let mut not_modelled: Vec<&str> = Vec::new();
     if spec.commission_per_fill == Decimal::ZERO {
@@ -606,6 +622,10 @@ fn assumptions(
         "metrics_basis": "closed_round_trips",
         "periods_per_year": PERIODS_PER_YEAR
     });
+    if let Some(schedule) = &spec.cashflow_schedule {
+        value["applied"]["cashflow_schedule"] = json!(schedule);
+        value["unapplied_contributions"] = json!(result.unapplied_contributions);
+    }
     if let Some(reference) = &spec.data_ref {
         value["data_ref"] = json!(reference);
     }
@@ -728,9 +748,14 @@ fn write_fills(
 
 /// Headline metrics from an engine result. `trades` counts closed round trips (two fills
 /// each), matching the journal's one fill record per fill.
-fn metrics_from_result(result: &BacktestResult) -> BacktestMetrics {
-    let total_return = if result.initial_cash > Decimal::ZERO {
-        result.net_pnl / result.initial_cash
+fn metrics_from_result(result: &BacktestResult, has_schedule: bool) -> BacktestMetrics {
+    let base = if has_schedule {
+        result.total_contributed
+    } else {
+        result.initial_cash
+    };
+    let total_return = if base > Decimal::ZERO {
+        result.net_pnl / base
     } else {
         Decimal::ZERO
     };
@@ -740,6 +765,9 @@ fn metrics_from_result(result: &BacktestResult) -> BacktestMetrics {
         sharpe: sharpe_from_equity_curve(&result.equity_curve),
         max_drawdown: result.max_drawdown_pct / Decimal::from(100),
         total_return,
+        xirr: if has_schedule { result.xirr } else { None },
+        twrr: if has_schedule { result.twrr } else { None },
+        total_contributed: has_schedule.then_some(result.total_contributed),
     }
 }
 

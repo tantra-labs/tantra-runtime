@@ -81,6 +81,10 @@ pub struct ResolvedBacktest {
     /// rule 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_ref: Option<String>,
+    /// Recurring-contribution schedule, if any. Omitted when unset so older manifests
+    /// round-trip (ADR 0012 rule 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cashflow_schedule: Option<tantra_core::CashFlowSchedule>,
 }
 
 /// A [`SweepRequest`] with every required field present and valid.
@@ -187,8 +191,36 @@ impl BacktestRequest {
             .to_owned();
         parse_timeframe(&bar_spec)
             .map_err(|e| invalid("bar_spec", "invalid_bar_spec", e.message))?;
-        let initial_capital = self.initial_capital.unwrap_or(DEFAULT_INITIAL_CAPITAL);
-        if initial_capital <= Decimal::ZERO {
+        let mut initial_capital = self.initial_capital.unwrap_or(DEFAULT_INITIAL_CAPITAL);
+        if let Some(schedule) = &self.cashflow_schedule {
+            let seed_money = schedule.initial_capital();
+            if seed_money.currency() != tantra_core::Currency::Inr {
+                return Err(invalid(
+                    "cashflow_schedule",
+                    "unsupported_currency",
+                    "cashflow_schedule currency must be INR",
+                ));
+            }
+            match self.initial_capital {
+                Some(given) if given != seed_money.amount() => {
+                    return Err(invalid(
+                        "cashflow_schedule",
+                        "initial_capital_mismatch",
+                        "initial_capital must equal the schedule's initial capital",
+                    ));
+                }
+                _ => initial_capital = seed_money.amount(),
+            }
+            let ist = |t: DateTime<Utc>| (t + chrono::Duration::minutes(330)).date_naive();
+            let first = schedule.start_date_ist();
+            if first < ist(start) || first >= ist(end) {
+                return Err(invalid(
+                    "cashflow_schedule",
+                    "outside_range",
+                    "cashflow_schedule start_date_ist must fall within [start, end) in IST",
+                ));
+            }
+        } else if initial_capital <= Decimal::ZERO {
             return Err(invalid(
                 "initial_capital",
                 "not_positive",
@@ -241,6 +273,7 @@ impl BacktestRequest {
             commission_per_fill,
             slippage_bps,
             data_ref,
+            cashflow_schedule: self.cashflow_schedule,
         })
     }
 }
