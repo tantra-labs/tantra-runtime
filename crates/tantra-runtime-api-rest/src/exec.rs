@@ -73,11 +73,7 @@ impl PaperAccount {
     /// Keeps the default unauthenticated/`DEFAULT_USER_ID` partition on `"rest-api"` for chat
     /// portfolio tools and isolates named callers onto `"rest-api:<owner>"`.
     pub(crate) fn shared_account_id(&self) -> AccountId {
-        if self.owner == crate::profile_store::DEFAULT_USER_ID {
-            AccountId::from(REST_ALGO_ID)
-        } else {
-            AccountId::from(format!("{REST_ALGO_ID}:{}", self.owner))
-        }
+        shared_account_id_for(&self.owner)
     }
 }
 
@@ -773,5 +769,15 @@ fn live_side(side: OrderSide) -> &'static str {
     match side {
         OrderSide::Buy => "buy",
         OrderSide::Sell => "sell",
+    }
+}
+
+/// Shared-ledger account id of the paper account owned by `owner` (`"rest-api"` for the default
+/// user, `"rest-api:<owner>"` otherwise).
+pub(crate) fn shared_account_id_for(owner: &str) -> AccountId {
+    if owner == crate::profile_store::DEFAULT_USER_ID {
+        AccountId::from(REST_ALGO_ID)
+    } else {
+        AccountId::from(format!("{REST_ALGO_ID}:{owner}"))
     }
 }

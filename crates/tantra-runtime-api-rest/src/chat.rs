@@ -18,11 +18,11 @@
 //!   [`tantra_runtime_persistence::SqlxSessionStore`] (embedded migrations run at boot) when a
 //!   database is attached ([`AppState::with_database`]); without one they fall back to
 //!   in-memory (`InMemorySessionStore`) and a server restart loses them.
-//! - Portfolio-backed tools read the runtime's shared ledger repositories
-//!   ([`AppState::shared_ledger`], docs/gaps/0006 design decision) through
-//!   [`LedgerPortfolioReader`]: the `rest-api` account, its FIFO positions and tax lots, its
-//!   orders and realized P&L — populated from the real `POST /orders`/fill flow, so an empty
-//!   answer genuinely means "no trading activity in this process", never fabricated data.
+//! - Portfolio-backed tools read through [`CallerPortfolioReader`] (docs/gaps/0040 item 3): each
+//!   chat session sees only its caller's paper-ledger account (from the shared ledger, the real
+//!   `POST /orders`/fill flow, via [`LedgerPortfolioReader`]) plus that caller's stored
+//!   portfolios. The WebSocket binds the session to its caller in [`SessionCallers`]; an
+//!   unbound session (e.g. ACP, which runs turns without a session id) is refused.
 //!
 //! Market/screener tools read through live data via [`crate::chat_market::FeedMarketReader`]/
 //! [`crate::chat_market::FeedSnapshotSource`]; items 1-5, 11-12 of
@@ -64,6 +64,7 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail, LedgerPortfolioReader, SharedLe
 use crate::AppState;
 use crate::caller::Caller;
 use crate::chat_market::{FeedMarketReader, FeedSnapshotSource};
+use crate::chat_portfolio::{CallerPortfolioReader, SessionCallers};
 
 /// The set of LLM providers a chat session can route a turn to: the server default plus any
 /// per-turn `model` overrides registered at startup (gap 0009 — T17.2).
@@ -209,6 +210,9 @@ pub struct ChatRuntime {
     loop_state: Arc<OnceLock<Weak<AppState>>>,
     /// ACP (`GET /api/v2/acp`) agent host shared by all ACP connections (agent plan 0019 Phase 2).
     acp: Arc<AcpBridge>,
+    /// Live `session -> caller` registry the chat WebSocket fills; the portfolio tools resolve
+    /// the caller through it (docs/gaps/0040 item 3).
+    session_callers: Arc<SessionCallers>,
 }
 
 /// Maximum concurrent ACP WebSocket connections.
@@ -308,7 +312,13 @@ impl ChatRuntime {
             session_store,
             loop_state: Arc::new(OnceLock::new()),
             acp,
+            session_callers: Arc::new(SessionCallers::new()),
         })
+    }
+
+    /// The live session-to-caller registry used to scope the portfolio tools.
+    pub fn session_callers(&self) -> Arc<SessionCallers> {
+        Arc::clone(&self.session_callers)
     }
 
     /// Builds a [`ChatRuntime`] from environment variables if either a local GGUF model or an
@@ -324,7 +334,9 @@ impl ChatRuntime {
     /// [`crate::chat_alerts::ProfileAlertStore`]). `shared_ledger` is [`AppState`]'s
     /// ledger-repository handle (docs/gaps/0006 design decision): the portfolio and tax tools
     /// read the real `rest-api` account/positions/orders/lots/P&L through
-    /// [`LedgerPortfolioReader`]. `database` is the attached database from
+    /// [`CallerPortfolioReader`], which wraps a [`LedgerPortfolioReader`] and serves each chat
+    /// session only its own caller's paper account plus that caller's stored `portfolios`
+    /// (docs/gaps/0040 item 3, plan 0014 A4). `database` is the attached database from
     /// [`AppState::with_database`]: when set, the agent persists sessions to it via
     /// [`tantra_runtime_persistence::SqlxSessionStore`] (the embedded migrations that create
     /// `agent_chat_session`/`agent_chat_message` run at boot) instead of keeping them
@@ -349,6 +361,7 @@ impl ChatRuntime {
         shared_ledger: Arc<SharedLedger>,
         database: Option<Arc<tantra_runtime_persistence::Database>>,
         data_root: &std::path::Path,
+        portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
     ) -> anyhow::Result<Option<Self>> {
         let loaded = match tantra_agent_llm::load_config(None) {
             Ok(l) => l,
@@ -373,15 +386,21 @@ impl ChatRuntime {
         let provider = providers.default();
 
         let mut registry = ToolRegistry::new();
-        // Portfolio-backed tools (docs/gaps/0006, now closed): `AppState`'s `shared_ledger`
-        // handle implements all four ledger-repository traits, so `LedgerPortfolioReader`
-        // answers real accounts/positions/tax lots/orders/cash/realized P&L — the same state
-        // the `POST /orders`/fill flow records — instead of the old explicit gap error.
-        let portfolio: Arc<dyn PortfolioReader> = Arc::new(LedgerPortfolioReader::new(
-            shared_ledger.clone(),
-            shared_ledger.clone(),
-            shared_ledger.clone(),
-            shared_ledger.clone(),
+        // Portfolio-backed tools: `shared_ledger` implements all four ledger-repository traits, so
+        // `LedgerPortfolioReader` answers real accounts/positions/tax lots/orders/cash/P&L, but
+        // across every caller. `CallerPortfolioReader` narrows it per chat session to the bound
+        // caller's own paper account plus their stored portfolios, failing closed otherwise
+        // (docs/gaps/0040 item 3).
+        let session_callers = Arc::new(SessionCallers::new());
+        let portfolio: Arc<dyn PortfolioReader> = Arc::new(CallerPortfolioReader::new(
+            Arc::new(LedgerPortfolioReader::new(
+                shared_ledger.clone(),
+                shared_ledger.clone(),
+                shared_ledger.clone(),
+                shared_ledger.clone(),
+            )),
+            Arc::clone(&session_callers),
+            portfolios,
         ));
         let market: Arc<dyn MarketReader> = Arc::new(
             FeedMarketReader::new(
@@ -548,6 +567,7 @@ impl ChatRuntime {
             session_store,
             loop_state: loop_cell,
             acp,
+            session_callers,
         }))
     }
 }
@@ -625,6 +645,17 @@ pub async fn chat_ws_handler(
     State(app_state): State<Arc<AppState>>,
     Query(query): Query<ChatQuery>,
 ) -> Response {
+    // A '/' in the workspace would make `chat_scope_name` ambiguous (the default user's
+    // workspace `alice/x` equals caller `alice`'s workspace `x`), so it is refused.
+    if query.workspace.as_deref().is_some_and(|w| w.contains('/')) {
+        return crate::market::error(
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                "workspace must not contain '/'",
+            )
+            .with_context(serde_json::json!({"reason": "invalid_workspace"})),
+        );
+    }
     let scope_name = chat_scope_name(&caller_id, query.workspace.as_deref());
     let thread_id = query
         .thread_id
@@ -632,7 +663,9 @@ pub async fn chat_ws_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    ws.on_upgrade(move |socket| handle_chat_socket(socket, app_state, scope_name, thread_id))
+    ws.on_upgrade(move |socket| {
+        handle_chat_socket(socket, app_state, scope_name, thread_id, caller_id)
+    })
 }
 
 /// Handles one chat WebSocket connection: client text frames are submitted as turns, and every
@@ -642,6 +675,7 @@ async fn handle_chat_socket(
     state: Arc<AppState>,
     scope_name: String,
     thread_id: Option<String>,
+    caller_id: String,
 ) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -695,6 +729,34 @@ async fn handle_chat_socket(
             let _ = sender.send(Message::Text(err.to_string())).await;
             return;
         }
+    };
+
+    // Bind the session to this socket's caller so the portfolio tools serve only their data
+    // (docs/gaps/0040 item 3). A session already bound to another caller is refused outright:
+    // leaving the socket open would let its tool calls resolve to the other caller.
+    let bound = match handle.session_id() {
+        Some(id) => {
+            if chat.session_callers.register(id, &caller_id).await {
+                Some(id)
+            } else if chat
+                .session_callers
+                .caller_of(id)
+                .await
+                .is_some_and(|owner| owner != caller_id)
+            {
+                warn!(session = ?id, "chat session is bound to another caller; closing socket");
+                let err = serde_json::json!({
+                    "type": "error",
+                    "message": "chat session is in use by another caller",
+                });
+                let _ = sender.send(Message::Text(err.to_string())).await;
+                return;
+            } else {
+                warn!(session = ?id, "session registry full; portfolio tools will refuse");
+                None
+            }
+        }
+        None => None,
     };
 
     loop {
@@ -806,6 +868,10 @@ async fn handle_chat_socket(
                 }
             }
         }
+    }
+
+    if let Some(id) = bound {
+        chat.session_callers.unregister(id).await;
     }
 }
 

@@ -1,6 +1,6 @@
 # Plan 0014: Unified Caller Portfolio SSOT, Authenticated MCP/Dossier Hub & Scheduled Cash-Flow Backtest
 
-**Status**: In progress — Phase A slice A1 landed: `GET /portfolio{,/accounts,/positions,/holdings}` valued via `portfolio_valuation::value_document` (no more `501`), `leverage` → `Decimal`. Slice A2 landed: `PortfolioRepository` port with `SqlxPortfolioStore` (normalized tables) + async `FilePortfolioStore`. Slice A3a landed: multi-portfolio port + `GET/PUT/DELETE /api/v2/portfolios[/:id[/document]]` (create = `PUT` with revision 0; no `POST`). Slice A3b landed: `GET /api/v2/portfolios/{id}/risk`, `POST /api/v2/portfolios/{id}/impact`, boot-loaded sector classifications, live-marked `/reports/concentration` (shorts gross; tantra-ledger gap 0025). Next: A4 `PortfolioReader` wiring.
+**Status**: In progress — Phase A slice A1 landed: `GET /portfolio{,/accounts,/positions,/holdings}` valued via `portfolio_valuation::value_document` (no more `501`), `leverage` → `Decimal`. Slice A2 landed: `PortfolioRepository` port with `SqlxPortfolioStore` (normalized tables) + async `FilePortfolioStore`. Slice A3a landed: multi-portfolio port + `GET/PUT/DELETE /api/v2/portfolios[/:id[/document]]` (create = `PUT` with revision 0; no `POST`). Slice A3b landed: `GET /api/v2/portfolios/{id}/risk`, `POST /api/v2/portfolios/{id}/impact`, boot-loaded sector classifications, live-marked `/reports/concentration` (shorts gross; tantra-ledger gap 0025). Slice A4 landed: chat `PortfolioReader` scoped per session to its caller (`CallerPortfolioReader`, `SessionCallers`; `tantra-agent` `PortfolioReader::scoped`). **Phase A complete; gap 0040 closed** (follow-ups gap 0043). Next: Phase B (`/api/v2/mcp`, `ResearchDossierStore`, gap 0041).
 **Date**: 2026-11-28
 **Target Scope**: `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-persistence`, `tantra-runtime-backtest`
 **Master Plan**: [`docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md) · Design [`docs/design/0007`](../../../docs/design/0007-autonomous-verifiable-portfolio-aware-research-and-ui.md)
@@ -14,7 +14,7 @@ Make `tantra-runtime` (`tantra serve`) the **single stateful coordination hub** 
 
 ## 1. Context & Gaps Covered
 
-- [`docs/gaps/0040-unify-portfolio-valuation-and-shared-ledger-reader.md`](../gaps/0040-unify-portfolio-valuation-and-shared-ledger-reader.md)
+- `docs/gaps/0040` (closed 2026-11-29, Phase A; see the [gaps index](../gaps/README.md)); follow-ups in [`docs/gaps/0043-portfolio-store-and-chat-scoping-follow-ups.md`](../gaps/0043-portfolio-store-and-chat-scoping-follow-ups.md)
 - [`docs/gaps/0041-networked-mcp-endpoint-and-live-research-dossier-store.md`](../gaps/0041-networked-mcp-endpoint-and-live-research-dossier-store.md)
 - [`docs/gaps/0042-scheduled-cashflow-and-multi-asset-rotation-backtest.md`](../gaps/0042-scheduled-cashflow-and-multi-asset-rotation-backtest.md)
 

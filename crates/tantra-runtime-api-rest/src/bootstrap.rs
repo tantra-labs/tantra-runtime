@@ -617,6 +617,7 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         state.shared_ledger.clone(),
         state.database.clone(),
         &config.data_dir,
+        state.portfolios.clone(),
     )
     .context("configuring chat agent")?
     {

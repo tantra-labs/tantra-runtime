@@ -39,6 +39,7 @@ pub mod chat_fund;
 pub mod chat_fundamental;
 pub mod chat_ipo;
 pub mod chat_market;
+pub mod chat_portfolio;
 pub mod chat_strategy_store;
 pub mod chat_tax;
 pub mod chat_threads;
@@ -103,6 +104,7 @@ pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
     chat_scope_name, chat_ws_handler,
 };
+pub use chat_portfolio::{CallerPortfolioReader, SessionCallers};
 pub use chat_threads::{
     ChatThreadDetailDto, ChatThreadDto, ChatThreadMessageDto, ChatThreadsListDto,
     CreateChatThreadRequest, DeleteChatThreadResponse, PatchChatThreadRequest,
