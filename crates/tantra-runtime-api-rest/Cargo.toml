@@ -28,6 +28,7 @@ tantra-agent-acp.workspace = true
 tantra-agent-core.workspace = true
 tantra-agent-llm.workspace = true
 tantra-agent-chat-tools.workspace = true
+tantra-agent-mcp.workspace = true
 tantra-ledger.workspace = true
 tantra-runtime-config.workspace = true
 tantra-runtime-backtest.workspace = true

@@ -491,6 +491,13 @@ impl ChatRuntime {
             Some(snapshots),
             Some(study),
         );
+        // research_calc with the real statutory fee schedule (tantra-agent gap 0022): shadows the
+        // schedule-less default registered above (ToolRegistry::register replaces same-name tools).
+        registry.register(Arc::new(
+            tantra_agent_chat_tools::ResearchCalcTool::with_fee_schedule(
+                crate::quant_adapters::india_fee_schedule(),
+            ),
+        ));
         // Safe trade tools (plan 0007 Track 5 Phases 12-13, docs/gaps/0007 items 17-18): the
         // trade-intent sink enqueues validated intents into the `FileJobRegistry`-backed
         // approval queue (PendingApproval human gate; `x-papertrading` marks paper intents),

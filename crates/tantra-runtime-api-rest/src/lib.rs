@@ -67,6 +67,7 @@ mod portfolio_store;
 mod portfolio_valuation;
 mod profile;
 mod profile_store;
+pub mod quant_adapters;
 mod registry;
 mod reports;
 mod retention;
