@@ -126,7 +126,7 @@ pub(crate) fn resolve_strategy(
     universe: &str,
     bar_spec: &str,
 ) -> Result<(String, StrategyIr), ErrorDetail> {
-    let instrument = parse_universe(universe)?;
+    let instruments = parse_universe(universe)?;
     let compiled = catalog
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -141,10 +141,12 @@ pub(crate) fn resolve_strategy(
             )
             .with_context(json!({"field": "strategy", "reason": "no_rust_implementation"})));
         }
+        registry.check_universe(&compiled.ir.manifest.name, &instruments)?;
         return Ok((compiled.id, compiled.ir));
     }
     if registry.contains(strategy) {
-        let ir = registry.ir_for(strategy, &instrument, bar_spec)?;
+        registry.check_universe(strategy, &instruments)?;
+        let ir = registry.ir_for(strategy, &instruments, bar_spec)?;
         return Ok((strategy.to_owned(), to_api_ir(ir)?));
     }
     Err(unknown_strategy(strategy))

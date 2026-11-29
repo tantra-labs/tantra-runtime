@@ -7,8 +7,8 @@ use tantra_core::InstrumentId;
 use tantra_runtime_api::parse_timeframe;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
 use tantra_runtime_strategy::{
-    BuyAndHold, RsiReversal, SmaCrossover, Strategy, StrategyIr, StrategyManifest, Subscriptions,
-    TimeframeSpec, Universe,
+    BuyAndHold, RsiReversal, SipRebalancer, SmaCrossover, Strategy, StrategyIr, StrategyManifest,
+    Subscriptions, TimeframeSpec, Universe,
 };
 
 /// Order quantity of every registered strategy until strategy parameters are on the wire.
@@ -50,7 +50,12 @@ impl StrategyRegistry {
     /// The strategies shipped in `tantra-strategy`.
     pub fn builtin() -> Self {
         Self {
-            names: vec!["buy_and_hold", "rsi_reversal", "sma_crossover"],
+            names: vec![
+                "buy_and_hold",
+                "rsi_reversal",
+                "sip_rebalancer",
+                "sma_crossover",
+            ],
         }
     }
 
@@ -64,15 +69,45 @@ impl StrategyRegistry {
         self.names.contains(&name) || name == "sma_cross"
     }
 
-    /// Builds the strategy `name` over `instrument`. The named strategies have no random
+    /// Whether `name` trades a multi-instrument universe.
+    pub fn is_multi_instrument(&self, name: &str) -> bool {
+        name == "sip_rebalancer"
+    }
+
+    /// Refuses a universe the strategy cannot run on: single-instrument strategies need
+    /// exactly one instrument.
+    pub fn check_universe(
+        &self,
+        name: &str,
+        instruments: &[InstrumentId],
+    ) -> Result<(), ErrorDetail> {
+        if self.is_multi_instrument(name) || instruments.len() == 1 {
+            return Ok(());
+        }
+        Err(ErrorDetail::new(
+            ErrorCode::ValidationInvalidRequest,
+            format!("strategy {name} runs on exactly one instrument"),
+        )
+        .with_context(json!({"field": "universe", "reason": "unsupported_universe"})))
+    }
+
+    /// Builds the strategy `name` over `instruments`. The named strategies have no random
     /// component, so `seed` is accepted for the factory shape and ignored.
     pub fn build(
         &self,
         name: &str,
-        instrument: &InstrumentId,
+        instruments: &[InstrumentId],
         seed: u64,
     ) -> Option<Box<dyn Strategy>> {
         let _ = seed;
+        if name == "sip_rebalancer" {
+            return Some(Box::new(SipRebalancer::new(instruments.to_vec())));
+        }
+        // A single-instrument strategy never silently runs on the first entry of a
+        // list: `check_universe` refuses lists at submit, and this refuses them here.
+        let [instrument] = instruments else {
+            return None;
+        };
         let instrument = instrument.clone();
         Some(match name {
             "buy_and_hold" => Box::new(BuyAndHold::new(instrument, default_quantity())),
@@ -90,12 +125,12 @@ impl StrategyRegistry {
         })
     }
 
-    /// The IR a registered strategy runs under: an explicit one-instrument universe on the
+    /// The IR a registered strategy runs under: an explicit universe on the
     /// bar timeframe `bar_spec`.
     pub fn ir_for(
         &self,
         name: &str,
-        instrument: &InstrumentId,
+        instruments: &[InstrumentId],
         bar_spec: &str,
     ) -> Result<StrategyIr, ErrorDetail> {
         let field_error = |field: &str, reason: &str, message: String| {
@@ -118,11 +153,11 @@ impl StrategyRegistry {
         let manifest = StrategyManifest::new(
             name,
             format!("registered:{name}"),
-            Universe::Explicit(vec![instrument.clone()]),
+            Universe::Explicit(instruments.to_vec()),
             TimeframeSpec::new(interval, aggregation),
         )
         .with_subscriptions(Subscriptions {
-            instruments: vec![instrument.clone()],
+            instruments: instruments.to_vec(),
             quotes: false,
             trades: false,
         });

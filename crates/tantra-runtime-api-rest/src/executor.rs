@@ -204,7 +204,7 @@ impl BacktestExecutor {
         bar_reader: &(dyn BarReader + Send + Sync),
         calendar: Arc<dyn TradingCalendar>,
         strategy: Box<dyn Strategy>,
-        instrument: &InstrumentId,
+        instruments: &[InstrumentId],
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         bar_spec: &str,
@@ -214,35 +214,49 @@ impl BacktestExecutor {
         cashflow_schedule: Option<&tantra_core::CashFlowSchedule>,
     ) -> Result<BacktestResult, ErrorDetail> {
         let timeframe = timeframe_from_bar_spec(bar_spec)?;
-        let bars = bar_reader
-            .read_bars(&tantra_core::BarRequest {
-                instrument: instrument.clone(),
-                timeframe,
-                from: start,
-                to: end,
-            })
-            .map_err(port_error)?;
-        if bars.is_empty() {
-            return Err(
-                ErrorDetail::new(ErrorCode::NotFound, "no bars in the requested range")
-                    .with_context(json!({"reason": "no_data"})),
-            );
+        let mut bars = Vec::new();
+        for instrument in instruments {
+            let one = bar_reader
+                .read_bars(&tantra_core::BarRequest {
+                    instrument: instrument.clone(),
+                    timeframe,
+                    from: start,
+                    to: end,
+                })
+                .map_err(port_error)?;
+            if one.is_empty() {
+                let context = if instruments.len() > 1 {
+                    json!({"reason": "no_data", "instrument": instrument.to_string()})
+                } else {
+                    json!({"reason": "no_data"})
+                };
+                return Err(ErrorDetail::new(
+                    ErrorCode::NotFound,
+                    "no bars in the requested range",
+                )
+                .with_context(context));
+            }
+            bars.extend(one);
         }
 
         let (config, events) = match fill_model {
             FillModel::L2 => {
                 let ticks = self.ticks.as_ref().ok_or_else(l2_requires_ticks)?;
-                let tick_req = tantra_core::TickRequest {
-                    instrument: instrument.clone(),
-                    from: start,
-                    to: end,
-                };
-                let ticks = match ticks.read_ticks(&tick_req) {
-                    Ok(ticks) => ticks,
-                    // A tick source that holds no tick data is the same refusal as no source.
-                    Err(PortError::Unsupported(_)) => return Err(l2_requires_ticks()),
-                    Err(e) => return Err(port_error(e)),
-                };
+                let mut all_ticks = Vec::new();
+                for instrument in instruments {
+                    let tick_req = tantra_core::TickRequest {
+                        instrument: instrument.clone(),
+                        from: start,
+                        to: end,
+                    };
+                    match ticks.read_ticks(&tick_req) {
+                        Ok(t) => all_ticks.extend(t),
+                        // A tick source that holds no tick data is the same refusal as no source.
+                        Err(PortError::Unsupported(_)) => return Err(l2_requires_ticks()),
+                        Err(e) => return Err(port_error(e)),
+                    }
+                }
+                let ticks = all_ticks;
                 let mut events: Vec<MarketEvent> = bars.into_iter().map(MarketEvent::Bar).collect();
                 events.extend(ticks.into_iter().map(MarketEvent::Tick));
                 // Chronological replay; a tick and a bar at the same instant keep the tick
@@ -270,7 +284,9 @@ impl BacktestExecutor {
                     starting_cash: initial_capital,
                     ..BacktestConfig::default()
                 };
-                let events: Vec<MarketEvent> = bars.into_iter().map(MarketEvent::Bar).collect();
+                let mut events: Vec<MarketEvent> = bars.into_iter().map(MarketEvent::Bar).collect();
+                // Stable sort: equal instants keep universe order.
+                events.sort_by_key(MarketEvent::timestamp);
                 (config, events)
             }
         };
@@ -298,7 +314,7 @@ impl BacktestExecutor {
     fn run_sweep(
         &self,
         spec: &tantra_runtime_api::ResolvedSweep,
-        instrument: &InstrumentId,
+        instruments: &[InstrumentId],
         strategy_name: &str,
     ) -> Result<SweepReportResponse, ErrorDetail> {
         let mut grid = parameter_grid_from_value(&spec.params)
@@ -314,12 +330,12 @@ impl BacktestExecutor {
 
         let mut ranked: Vec<(f64, Value)> = Vec::with_capacity(grid.len());
         for trial in &grid {
-            let strategy = self.trial_strategy(strategy_name, instrument, spec.seed, trial)?;
+            let strategy = self.trial_strategy(strategy_name, instruments, spec.seed, trial)?;
             let result = self.run_engine(
                 &*self.bars,
                 self.calendar(None),
                 strategy,
-                instrument,
+                instruments,
                 spec.start,
                 spec.end,
                 &spec.bar_spec,
@@ -347,7 +363,7 @@ impl BacktestExecutor {
     fn trial_strategy(
         &self,
         name: &str,
-        instrument: &InstrumentId,
+        instruments: &[InstrumentId],
         seed: u64,
         trial: &BTreeMap<String, Value>,
     ) -> Result<Box<dyn Strategy>, ErrorDetail> {
@@ -373,6 +389,13 @@ impl BacktestExecutor {
                     "fast must be positive and less than slow",
                 ));
             }
+            let [instrument] = instruments else {
+                return Err(invalid(
+                    "universe",
+                    "unsupported_universe",
+                    "strategy sma_crossover runs on exactly one instrument",
+                ));
+            };
             return Ok(Box::new(SmaCrossover::new(
                 instrument.clone(),
                 fast as usize,
@@ -381,7 +404,7 @@ impl BacktestExecutor {
             )));
         }
         self.registry
-            .build(name, instrument, seed)
+            .build(name, instruments, seed)
             .ok_or_else(|| unknown_strategy(name))
     }
 }
@@ -397,11 +420,11 @@ impl RunExecutor for BacktestExecutor {
         let strategy_name = job.strategy.manifest.name.clone();
         match &job.request {
             ResolvedRequest::Backtest(spec) => {
-                let instrument = parse_universe(&spec.universe)?;
+                let instruments = parse_universe(&spec.universe)?;
                 let (commit, pinned_loader) = self.resolve_backtest_source(spec)?;
                 // A cache hit serves the exact metrics and assumptions without simulating or
                 // journaling (ADR 0020, E4-S1): the key pins every input that shapes a run.
-                let key = backtest_cache_key(&job, &instrument, commit.as_ref());
+                let key = backtest_cache_key(&job, &instruments, commit.as_ref());
                 if let Some(cached) = self.cache.as_ref().and_then(|c| c.get(&key)) {
                     return Ok(RunOutcome::Backtest {
                         metrics: cached.metrics,
@@ -410,7 +433,7 @@ impl RunExecutor for BacktestExecutor {
                 }
                 let strategy = self
                     .registry
-                    .build(&strategy_name, &instrument, spec.seed)
+                    .build(&strategy_name, &instruments, spec.seed)
                     .ok_or_else(|| unknown_strategy(&strategy_name))?;
                 let fill_model = self.effective_fill_model(spec.fill_model.as_deref())?;
                 let calendar = self.calendar(spec.data_ref.as_deref());
@@ -422,7 +445,7 @@ impl RunExecutor for BacktestExecutor {
                     bar_reader,
                     calendar,
                     strategy,
-                    &instrument,
+                    &instruments,
                     spec.start,
                     spec.end,
                     &spec.bar_spec,
@@ -456,8 +479,8 @@ impl RunExecutor for BacktestExecutor {
                 Ok(outcome)
             }
             ResolvedRequest::Sweep(spec) => {
-                let instrument = parse_universe(&spec.universe)?;
-                let report = self.run_sweep(spec, &instrument, &strategy_name)?;
+                let instruments = parse_universe(&spec.universe)?;
+                let report = self.run_sweep(spec, &instruments, &strategy_name)?;
                 Ok(RunOutcome::Sweep { report })
             }
         }
@@ -480,7 +503,7 @@ const COST_MODEL_VERSION: &str = "1";
 /// run id is deliberately absent: the identical rerun must map to the same key.
 fn backtest_cache_key(
     job: &RunJob,
-    instrument: &InstrumentId,
+    instruments: &[InstrumentId],
     commit: Option<&ManifestCommit>,
 ) -> CacheKey {
     let params = match &job.request {
@@ -507,12 +530,12 @@ fn backtest_cache_key(
         }
         ResolvedRequest::Sweep(_) => json!({"kind": "sweep"}),
     };
-    CacheKey::compute(
-        &job.strategy_id,
-        &params,
-        &instrument.to_string(),
-        COST_MODEL_VERSION,
-    )
+    let universe_key = instruments
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    CacheKey::compute(&job.strategy_id, &params, &universe_key, COST_MODEL_VERSION)
 }
 
 /// The stable refusal of an L2 run whose tick source is missing or holds no tick data.
@@ -570,20 +593,35 @@ fn port_error(e: PortError) -> ErrorDetail {
         .with_context(json!({"reason": "bar_read"}))
 }
 
-/// The one instrument of a universe. A list or a bare symbol is refused.
-pub(crate) fn parse_universe(universe: &str) -> Result<InstrumentId, ErrorDetail> {
-    let bad = |why: &str| {
+/// Upper bound on the instruments of one backtest universe.
+pub(crate) const MAX_UNIVERSE_INSTRUMENTS: usize = 50;
+
+/// The instruments of a comma-separated universe, in the order given.
+pub(crate) fn parse_universe(universe: &str) -> Result<Vec<InstrumentId>, ErrorDetail> {
+    let bad = |reason: &str, why: &str| {
         invalid(
             "universe",
-            "unsupported_universe",
-            format!("universe must be one SYMBOL.EXCHANGE instrument: {why}"),
+            reason,
+            format!("universe must be SYMBOL.EXCHANGE instruments separated by commas: {why}"),
         )
     };
-    let text = universe.trim();
-    if text.is_empty() || text.contains(',') || text.contains(char::is_whitespace) {
-        return Err(bad("lists are not supported"));
+    let mut out: Vec<InstrumentId> = Vec::new();
+    for part in universe.split(',') {
+        let text = part.trim();
+        if text.is_empty() || text.contains(char::is_whitespace) {
+            return Err(bad("unsupported_universe", "empty entry or whitespace"));
+        }
+        let id = parse_instrument_id(text)
+            .map_err(|_| bad("unsupported_universe", "not SYMBOL.EXCHANGE"))?;
+        if out.contains(&id) {
+            return Err(bad("duplicate_instrument", "instrument listed twice"));
+        }
+        out.push(id);
     }
-    parse_instrument_id(text).map_err(|_| bad("not SYMBOL.EXCHANGE"))
+    if out.len() > MAX_UNIVERSE_INSTRUMENTS {
+        return Err(bad("too_many_instruments", "too many instruments"));
+    }
+    Ok(out)
 }
 
 /// Annualisation used for the Sharpe ratio.
