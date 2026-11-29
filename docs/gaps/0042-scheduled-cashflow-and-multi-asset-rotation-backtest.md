@@ -1,6 +1,6 @@
 # 0042 — `tantra-runtime-backtest` lacks scheduled periodic cash inflows (`CashFlowSchedule`) and `XIRR` reporting
 
-**Status**: open
+**Status**: open — C1 (engine) landed `5db4e57`; C2 (wire) and C3 (multi-instrument rotation) remain
 **Target Scope**: `tantra-runtime-backtest`, `tantra-runtime-api` (`runs.rs`)
 **Plan**: [`0014`](../plans/0014-unified-portfolio-valuation-cashflow-backtest-and-mcp-dossier-hub.md) (root [`0024`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md), root gap [`0032`](../../../docs/gaps/0032-missing-cashflow-sip-simulation-and-options-capital-suitability.md))
 
@@ -29,3 +29,5 @@ Slices, in order:
 - **C3 — multi-instrument universe / rotation**: the executor runs one instrument today (`parse_universe`); basket bars + a core/swing rotation strategy come last.
 
 Not in Phase C: `FeeSchedulePort` in the engine (it keeps the kokoro `TaxBreakdown` cost model; venue fees stay with gap 0037); `on_cashflow` in the Python `tantra.strategies.base.Strategy` (parity follow-up).
+
+C1 landed (`5db4e57`): as decided above, plus a fix to `current_equity`, which now counts unsettled fill cash (it used to show a buy-day spike and settlement-day drop, distorting drawdown, Sharpe and TWRR for every backtest). `total_contributed = initial_cash + credited periodic amounts`, so a run with no events still reports `net_pnl = 0`. A contribution that would overflow the strategy cash, or that the L2 venue refuses, is dropped before any book moves and counted in `unapplied_contributions`. Tests: `cashflow_sip_tests` (6), strategy `cashflow_hook` (4).

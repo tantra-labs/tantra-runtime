@@ -9,11 +9,18 @@
 - Open follow-ups: gap 0043 (cash ledger, file→SQL import, soft Postgres cap, no stored lots/orders, ACP caller binding, drop-guarded unregister, `/` in caller ids). `tantra_risk::ConcentrationReport` is not JSON-keyable (flattened into `GateReportDto`).
 - Tests: `portfolio_valuation` (9), `portfolio_risk` (6), `chat_portfolio_reader` (5), persistence `portfolios_tests` (14).
 
+## Plan 0014 Phase C (gap 0042), 2026-11-29
+- Slices: C1 engine, C2 wire (`BacktestRequest.cashflow_schedule`, optional `BacktestMetrics.{xirr, twrr, total_contributed}`, cache key, `total_return` over contributed capital), C3 multi-instrument universe + rotation strategy (the REST executor runs one instrument via `parse_universe`).
+- C1 landed `5db4e57`: `BacktestEngine::with_cashflow_schedule(schedule, &calendar)` (initial capital must equal `starting_cash`); instalments credited on the first event with IST date >= rolled date to settled cash, account, `LedgerContext::deposit_cash`, L2 `PaperExchange::deposit_cash`; `deposit-N` journal entries; `Strategy::on_cashflow` (no-op default, `DynStrategy` forwards). `BacktestResult` gained `contributions`, `total_contributed`, `unapplied_contributions`, `xirr`, `twrr`.
+- Behaviour change for every backtest: `current_equity` now includes unsettled fill cash (no buy-day spike / settlement-day drop), so drawdown and Sharpe values differ from before.
+- Not in Phase C: `FeeSchedulePort` in the engine (gap 0037); `on_cashflow` in the Python `Strategy` base.
+- Next: C2.
+
 ## Plan 0014 Phase B (gap 0041), 2026-11-29
 - Order decided: B1 dossiers, B2 stream events, B3 `/api/v2/mcp` only after `tantra-agent` plan 0022's unified catalog. Dossiers live in SQL (or files), not the lakehouse.
 - B1 landed: persistence `dossiers.rs` (`ResearchDossierRepository`, `SqlxDossierStore`; migrations sqlite 008 / postgres 009, one row per dossier + JSON) and api-rest `dossier_store.rs` (`FileDossierStore`, `data/dossiers/<user>/<id>.json`), `dossiers.rs` routes `GET/POST /api/v2/research/dossiers[/:id]` (POST AUTHED, 2 MiB). Receipt checks: unknown run (`RunStore`) or lakehouse commit → 422; data refs, run ownership, missing run service/lakehouse → stored, `verified` downgraded to `partial_unavailable` (so `verified` never survives yet — gap 0041 follow-ups). Tests: persistence `dossiers_tests` (5), `research_dossiers` (9).
 - B2 landed: `AppState.dossier_events` (bounded broadcast, 256) fed by `post_dossier` after a successful insert; `/api/v2/stream` channel `research` forwards only the socket owner's events as `research_dossier_updated` (ids filter by use case). Tests: `research_dossiers` (10), `stream` (9).
-- Next: B3 `/api/v2/mcp` waits for `tantra-agent` plan 0022's unified catalog; Phase C (`CashFlowSchedule` backtest, gap 0042) can go first.
+- Next: B3 `/api/v2/mcp` waits for `tantra-agent` plan 0022's unified catalog.
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
 - `acp_ws_handler` serves the ACP agent with the full chat tool set plus `present_view`.
