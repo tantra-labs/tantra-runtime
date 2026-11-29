@@ -1,6 +1,6 @@
 # 0041 — No authenticated `/api/v2/mcp` endpoint, persistent `ResearchDossierStore`, or `/api/v2/stream` live dossier push
 
-**Status**: open — partially closed. Slice B1 (2026-11-29): `research_dossiers` store (`ResearchDossierRepository`: `SqlxDossierStore` with `TANTRA_DATABASE_URL`, `FileDossierStore` otherwise) and caller-scoped `GET/POST /api/v2/research/dossiers[/{id}]` with server-side receipt checks. Remaining: B2 `/api/v2/stream` dossier events, B3 `/api/v2/mcp` (after `tantra-agent` plan 0022)
+**Status**: open — partially closed. Slice B1 (2026-11-29): `research_dossiers` store (`ResearchDossierRepository`: `SqlxDossierStore` with `TANTRA_DATABASE_URL`, `FileDossierStore` otherwise) and caller-scoped `GET/POST /api/v2/research/dossiers[/{id}]` with server-side receipt checks. Slice B2: caller-scoped `research` channel on `/api/v2/stream` (`research_dossier_updated` events, ids filter by use case). Remaining: B3 `/api/v2/mcp` (after `tantra-agent` plan 0022) and `ResearchStepProgress` events (no producer until the agent side publishes steps)
 **Target Scope**: `tantra-runtime-api`, `tantra-runtime-api-rest` (`mcp.rs`, `dossiers.rs`, `stream.rs`), `tantra-runtime-persistence`
 **Plan**: [`0014`](../plans/0014-unified-portfolio-valuation-cashflow-backtest-and-mcp-dossier-hub.md) (root [`0024`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md), root gap [`0031`](../../../docs/gaps/0031-mcp-chat-tool-split-and-external-agent-ui-blindness.md))
 
@@ -32,3 +32,4 @@
 - **File backend cost**: `FileDossierStore::list` reads and parses every file in the caller's directory (≤ 500 × ≤ 1 MiB) per request and re-warns on corrupt files; one write lock serializes all callers' inserts. Fine for single-user dev; use the SQL backend for anything larger.
 - **No delete / update**: dossiers are immutable evidence; a delete route can follow if the UI needs it.
 - Receipts may cite at most 64 run ids and 64 data refs (`MAX_RECEIPT_EVIDENCE_IDS`); oversize dossiers are refused before any lookup.
+- **Shared dossier broadcast** (B2): one 256-slot broadcast carries every caller's dossier events and each socket filters by owner, so a burst from one caller can make another caller's socket report `lagged`, and the `skipped` count includes other callers' events. Switch to per-caller channels if dossier volume grows.

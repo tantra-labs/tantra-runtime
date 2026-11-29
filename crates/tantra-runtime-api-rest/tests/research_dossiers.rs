@@ -252,3 +252,38 @@ async fn receipt_evidence_is_capped() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(text(&body).contains("too_much_evidence"), "{body}");
 }
+
+#[tokio::test]
+async fn post_publishes_a_dossier_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::default().with_dossiers_dir(dir.path());
+    let mut rx = state.dossier_events.subscribe();
+    let app = api_router_with(state);
+    let d = dossier(7, json!({"data_ref_ids": ["r"]}));
+    let (st, body) = call(&app, "POST", "/api/v2/research/dossiers", Some(d)).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let ev = rx.try_recv().unwrap();
+    assert_eq!(ev.owner, tantra_runtime_api_rest::DEFAULT_USER_ID);
+    assert_eq!(
+        serde_json::to_value(ev.meta.dossier_id).unwrap(),
+        json!("00000000-0000-4000-8000-000000000007")
+    );
+    assert_eq!(
+        serde_json::to_value(ev.meta.server_status).unwrap(),
+        json!("partial_unavailable")
+    );
+
+    // A rejected POST publishes nothing.
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/v2/research/dossiers",
+        Some(json!({"bogus": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}

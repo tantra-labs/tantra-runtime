@@ -6,7 +6,12 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
+use tantra_core::{
+    Currency, DossierId, Exchange, InstrumentId, InstrumentKind, UseCaseKind, VerificationStatus,
+};
+use tantra_runtime_api::ResearchDossierMetaDto;
+use tantra_runtime_api_rest::DEFAULT_USER_ID;
+use tantra_runtime_api_rest::dossiers::DossierEvent;
 use tantra_runtime_api_rest::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
@@ -16,6 +21,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use uuid::Uuid;
 
 type Client =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -56,10 +62,14 @@ struct Server {
 
 impl Server {
     async fn plain() -> Self {
+        Self::with_state(state()).await
+    }
+
+    async fn with_state(st: AppState) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let handle = tokio::spawn(serve(listener, state(), async move {
+        let handle = tokio::spawn(serve(listener, st, async move {
             let _ = stopped.await;
         }));
         Self {
@@ -325,5 +335,78 @@ async fn quotes_without_feed_reports_unavailable_once() {
     );
     assert_eq!(find(&frames, |v| v["type"] == "ack")["ids"], json!(["X"]));
     drop(ws);
+    server.shutdown().await;
+}
+
+fn research_meta(n: u128, use_case: UseCaseKind) -> ResearchDossierMetaDto {
+    ResearchDossierMetaDto {
+        dossier_id: DossierId::new(Uuid::from_u128(n)),
+        use_case,
+        claimed_status: VerificationStatus::Verified,
+        server_status: VerificationStatus::PartialUnavailable,
+        question: "q".into(),
+        created_at: chrono::Utc::now(),
+    }
+}
+
+fn is_research_event(v: &Value) -> bool {
+    v["type"] == "event" && v["channel"] == "research"
+}
+
+#[tokio::test]
+async fn research_channel_is_caller_scoped() {
+    let st = state();
+    let tx = st.dossier_events.clone();
+    let server = Server::with_state(st).await;
+    let (mut ws, _) = server.connect("/api/v2/stream", None).await.unwrap();
+    send_json(&mut ws, &json!({"op": "subscribe", "channel": "research"})).await;
+    drain_until(&mut ws, |v| v["type"] == "ack").await;
+
+    let a = research_meta(1, UseCaseKind::CustomResearch);
+    let b = research_meta(2, UseCaseKind::CustomResearch);
+    let b_id = serde_json::to_value(b.dossier_id).unwrap();
+    tx.send(DossierEvent {
+        owner: "bob".into(),
+        meta: a,
+    })
+    .unwrap();
+    tx.send(DossierEvent {
+        owner: DEFAULT_USER_ID.into(),
+        meta: b,
+    })
+    .unwrap();
+    let frames = drain_until(&mut ws, is_research_event).await;
+    let ev = find(&frames, is_research_event);
+    assert_eq!(ev["data"]["dossier_id"], b_id, "{frames:#?}");
+    assert_eq!(ev["data"]["event"], "research_dossier_updated");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn research_channel_filters_by_use_case() {
+    let st = state();
+    let tx = st.dossier_events.clone();
+    let server = Server::with_state(st).await;
+    let (mut ws, _) = server.connect("/api/v2/stream", None).await.unwrap();
+    send_json(
+        &mut ws,
+        &json!({"op": "subscribe", "channel": "research", "ids": ["options_suitability"]}),
+    )
+    .await;
+    drain_until(&mut ws, |v| v["type"] == "ack").await;
+
+    let skipped = research_meta(1, UseCaseKind::CustomResearch);
+    let wanted = research_meta(2, UseCaseKind::OptionsSuitability);
+    let wanted_id = serde_json::to_value(wanted.dossier_id).unwrap();
+    for meta in [skipped, wanted] {
+        tx.send(DossierEvent {
+            owner: DEFAULT_USER_ID.into(),
+            meta,
+        })
+        .unwrap();
+    }
+    let frames = drain_until(&mut ws, is_research_event).await;
+    let ev = find(&frames, is_research_event);
+    assert_eq!(ev["data"]["dossier_id"], wanted_id, "{frames:#?}");
     server.shutdown().await;
 }

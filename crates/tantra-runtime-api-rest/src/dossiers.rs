@@ -31,6 +31,18 @@ use crate::caller::Caller;
 use crate::market::{failure, success};
 use crate::{ApiJson, AppState};
 
+/// One stored dossier, published on `AppState::dossier_events` for `/api/v2/stream`.
+#[derive(Clone, Debug)]
+pub struct DossierEvent {
+    /// The caller that stored the dossier; only that caller's sockets see the event.
+    pub owner: String,
+    /// The stored dossier's list-row metadata.
+    pub meta: ResearchDossierMetaDto,
+}
+
+/// Capacity of the dossier event broadcast; slow sockets see `lagged`.
+pub const DOSSIER_EVENT_CAPACITY: usize = 256;
+
 const DEFAULT_LIST_LIMIT: usize = 50;
 /// Most backtest run ids and data ref ids one receipt may cite (each), bounding verification work.
 pub const MAX_RECEIPT_EVIDENCE_IDS: usize = 64;
@@ -323,7 +335,22 @@ pub async fn post_dossier(
         created_at: chrono::Utc::now(),
     };
     match store.insert(&caller.0, &stored).await {
-        Ok(()) => (StatusCode::CREATED, success(to_response(stored))).into_response(),
+        Ok(()) => {
+            let meta = ResearchDossierMetaDto {
+                dossier_id: stored.dossier.dossier_id(),
+                use_case: stored.dossier.use_case(),
+                claimed_status: stored.dossier.receipt().status(),
+                server_status: stored.check.status,
+                question: stored.dossier.question().to_owned(),
+                created_at: stored.created_at,
+            };
+            // No subscribers is fine.
+            let _ = state.dossier_events.send(DossierEvent {
+                owner: caller.0.clone(),
+                meta,
+            });
+            (StatusCode::CREATED, success(to_response(stored))).into_response()
+        }
         Err(e) => store_failure(e),
     }
 }

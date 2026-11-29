@@ -159,6 +159,8 @@ pub struct AppState {
     /// The per-user research-dossier store behind `/research/dossiers` (gap 0041); `None` until
     /// configured ([`AppState::with_dossiers_dir`]).
     pub dossiers: Option<Arc<dyn tantra_runtime_persistence::ResearchDossierRepository>>,
+    /// Bounded fan-out of stored dossiers to `/api/v2/stream`; slow sockets see `lagged`.
+    pub dossier_events: tokio::sync::broadcast::Sender<crate::dossiers::DossierEvent>,
     /// Reader over the `tantra-data` block/bulk-deal projections (`{root}/catalog/block_deals`)
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
@@ -276,6 +278,10 @@ impl AppState {
             profiles: None,
             portfolios: None,
             dossiers: None,
+            dossier_events: tokio::sync::broadcast::channel(
+                crate::dossiers::DOSSIER_EVENT_CAPACITY,
+            )
+            .0,
             block_deals: None,
             classifications: Arc::default(),
             oi_store: None,

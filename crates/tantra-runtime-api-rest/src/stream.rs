@@ -6,6 +6,9 @@
 //! `result`, `error`, `lagged`, `pong`). Prices and quantities travel as decimal strings, never
 //! floats. One `select!` loop owns the socket sink: there is no intermediate queue, so a slow
 //! client backpressures into the bounded broadcast receivers, which report `lagged`.
+//!
+//! Channels: `quotes`, `depth`, `orders`, `fills`, `portfolio`, and `research` (caller-scoped
+//! stored-dossier events; ids filter by use case, e.g. `capital_deployment`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -29,6 +32,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::auth::{AuthEnforced, TokenInfo};
 use crate::caller::Caller;
+use crate::dossiers::DossierEvent;
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{AppState, RouteScope};
 
@@ -80,6 +84,7 @@ enum Channel {
     Orders,
     Fills,
     Portfolio,
+    Research,
 }
 
 impl Channel {
@@ -90,6 +95,7 @@ impl Channel {
             "orders" => Self::Orders,
             "fills" => Self::Fills,
             "portfolio" => Self::Portfolio,
+            "research" => Self::Research,
             _ => return None,
         })
     }
@@ -101,12 +107,16 @@ impl Channel {
             Self::Orders => "orders",
             Self::Fills => "fills",
             Self::Portfolio => "portfolio",
+            Self::Research => "research",
         }
     }
 
     /// Whether an empty id list means "everything" on this channel.
     fn allows_all(self) -> bool {
-        matches!(self, Self::Orders | Self::Fills | Self::Portfolio)
+        matches!(
+            self,
+            Self::Orders | Self::Fills | Self::Portfolio | Self::Research
+        )
     }
 }
 
@@ -161,6 +171,7 @@ struct Conn {
     subs: HashMap<Channel, Sub>,
     market_rx: Option<Receiver<Tick>>,
     market_warned: bool,
+    dossier_rx: Option<Receiver<DossierEvent>>,
 }
 
 async fn send(sender: &mut Sink, frame: Value) -> bool {
@@ -178,6 +189,13 @@ async fn recv_market(rx: &mut Option<Receiver<Tick>>) -> Result<Tick, RecvError>
     }
 }
 
+async fn recv_dossier(rx: &mut Option<Receiver<DossierEvent>>) -> Result<DossierEvent, RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn run(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -187,6 +205,7 @@ async fn run(
 ) {
     let (mut sender, mut receiver) = socket.split();
     let mut exec_rx = account.exec.subscribe_events();
+    let dossier_rx = state.dossier_events.subscribe();
     let mut conn = Conn {
         state,
         can_trade,
@@ -194,6 +213,7 @@ async fn run(
         subs: HashMap::new(),
         market_rx: None,
         market_warned: false,
+        dossier_rx: Some(dossier_rx),
     };
 
     loop {
@@ -221,6 +241,22 @@ async fn run(
                     }
                     Err(RecvError::Closed) => {
                         conn.market_rx = None;
+                        false
+                    }
+                };
+                if stop {
+                    break;
+                }
+            }
+
+            dossier = recv_dossier(&mut conn.dossier_rx) => {
+                let stop = match dossier {
+                    Ok(ev) => conn.forward_dossier(&mut sender, &ev).await,
+                    Err(RecvError::Lagged(n)) => {
+                        conn.lagged(&mut sender, &[Channel::Research], n).await
+                    }
+                    Err(RecvError::Closed) => {
+                        conn.dossier_rx = None;
                         false
                     }
                 };
@@ -478,6 +514,23 @@ impl Conn {
             return self.emit(sender, Channel::Depth, &symbols, data).await;
         }
         false
+    }
+
+    async fn forward_dossier(&self, sender: &mut Sink, ev: &DossierEvent) -> bool {
+        if ev.owner != self.owner {
+            return false;
+        }
+        let mut data = match serde_json::to_value(&ev.meta) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "skipping unserializable dossier event");
+                return false;
+            }
+        };
+        data["event"] = json!("research_dossier_updated");
+        let symbols =
+            [tantra_runtime_persistence::dossiers::use_case_str(ev.meta.use_case).to_owned()];
+        self.emit(sender, Channel::Research, &symbols, data).await
     }
 
     async fn forward_exec(&self, sender: &mut Sink, payload: &Value) -> bool {

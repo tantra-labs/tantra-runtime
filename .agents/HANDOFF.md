@@ -12,7 +12,8 @@
 ## Plan 0014 Phase B (gap 0041), 2026-11-29
 - Order decided: B1 dossiers, B2 stream events, B3 `/api/v2/mcp` only after `tantra-agent` plan 0022's unified catalog. Dossiers live in SQL (or files), not the lakehouse.
 - B1 landed: persistence `dossiers.rs` (`ResearchDossierRepository`, `SqlxDossierStore`; migrations sqlite 008 / postgres 009, one row per dossier + JSON) and api-rest `dossier_store.rs` (`FileDossierStore`, `data/dossiers/<user>/<id>.json`), `dossiers.rs` routes `GET/POST /api/v2/research/dossiers[/:id]` (POST AUTHED, 2 MiB). Receipt checks: unknown run (`RunStore`) or lakehouse commit → 422; data refs, run ownership, missing run service/lakehouse → stored, `verified` downgraded to `partial_unavailable` (so `verified` never survives yet — gap 0041 follow-ups). Tests: persistence `dossiers_tests` (5), `research_dossiers` (9).
-- Next: B2 — caller-scoped `research_dossier` event on `/api/v2/stream` when a dossier is stored.
+- B2 landed: `AppState.dossier_events` (bounded broadcast, 256) fed by `post_dossier` after a successful insert; `/api/v2/stream` channel `research` forwards only the socket owner's events as `research_dossier_updated` (ids filter by use case). Tests: `research_dossiers` (10), `stream` (9).
+- Next: B3 `/api/v2/mcp` waits for `tantra-agent` plan 0022's unified catalog; Phase C (`CashFlowSchedule` backtest, gap 0042) can go first.
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)
 - `acp_ws_handler` serves the ACP agent with the full chat tool set plus `present_view`.
