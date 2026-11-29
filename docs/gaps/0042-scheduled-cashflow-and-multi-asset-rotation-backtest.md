@@ -20,3 +20,12 @@ Backtest unification (`plan 0005`) targeted single-account `initial_cash` tradin
 1. Add `cashflow_schedule: Option<CashFlowSchedule>` and multi-instrument universe support to `BacktestRequest` / `BacktestEngine`.
 2. On each session matching `schedule.expand_dates(&calendar)`, credit `PaperExchange::deposit_cash`, invoke the strategy/rebalancer `on_cashflow` hook, apply `FeeSchedulePort` charges (coordinating with `gap 0037` venue fee cleanup), and record dated external cash flows for `tantra_ledger_performance::xirr`.
 3. Add deterministic golden cash-flow backtest tests in `crates/tantra-runtime-backtest/tests/cashflow_sip_tests.rs`.
+
+## Phase C decisions (2026-11-29)
+
+Slices, in order:
+- **C1 — engine** (`tantra-runtime-strategy`, `tantra-runtime-backtest`): `BacktestEngine::with_cashflow_schedule(schedule)` (errors unless `schedule.initial_capital == config.starting_cash`; `starting_cash` is the initial flow). Each periodic installment is credited on the first event whose IST date (`UTC + 05:30`) is on or after its rolled date, to every cash book at once: `settled_cash`, the account, the strategy context (`LedgerContext::deposit_cash`), and the L2 `PaperExchange::deposit_cash`. A balanced journal entry (`Assets:Cash:BrokerAccount` / `Equity:Contributions`) is posted, and the drawdown peak rises by the deposit so contributions never count as gains. New default-no-op hook `Strategy::on_cashflow(ctx, &CashFlowEvent)`; its intents run with that same event. `BacktestResult` gains `contributions`, `total_contributed`, `unapplied_contributions` (installments dated after the last event), `xirr` and `twrr` (`tantra-ledger-performance`, `None` when undefined). `net_pnl = final_equity - total_contributed`.
+- **C2 — wire** (`tantra-runtime-api`, `tantra-runtime-api-rest`): `BacktestRequest.cashflow_schedule`, optional `BacktestMetrics.{xirr, twrr, total_contributed}`, executor wiring + cache key, `total_return` over contributed capital.
+- **C3 — multi-instrument universe / rotation**: the executor runs one instrument today (`parse_universe`); basket bars + a core/swing rotation strategy come last.
+
+Not in Phase C: `FeeSchedulePort` in the engine (it keeps the kokoro `TaxBreakdown` cost model; venue fees stay with gap 0037); `on_cashflow` in the Python `tantra.strategies.base.Strategy` (parity follow-up).
