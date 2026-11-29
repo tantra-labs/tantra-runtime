@@ -10,6 +10,7 @@
 pub mod audit;
 pub mod decisions;
 pub mod domain_stores;
+pub mod dossiers;
 pub mod fills;
 pub mod messages;
 pub mod migrations;
@@ -23,6 +24,10 @@ pub mod traders;
 pub use audit::{AuditError, AuditLedgerRecord, SqliteAuditLedger};
 pub use decisions::{DecisionStore, DecisionStoreError, PersistedDecision, sha256_hex};
 pub use domain_stores::{SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore};
+pub use dossiers::{
+    DossierError, DossierMeta, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, MAX_DOSSIERS_PER_USER,
+    ResearchDossierRepository, SqlxDossierStore, StoredDossier,
+};
 pub use fills::{FillStore, FillStoreError, PersistedFill};
 pub use messages::RiskBreachEvent;
 pub use migrations::{
