@@ -118,11 +118,54 @@ fn unprocessable(msg: String, ctx: serde_json::Value) -> Response {
     )
 }
 
+/// Why a receipt was refused by [`check_receipt`].
+#[derive(Debug)]
+pub(crate) enum ReceiptRejection {
+    TooMuchEvidence,
+    UnknownBacktestRuns(Vec<String>),
+    UnknownLakehouseCommit(String),
+    VerificationFailed,
+}
+
+/// Human-readable reason for a [`ReceiptRejection`].
+pub(crate) fn rejection_message(r: &ReceiptRejection) -> String {
+    match r {
+        ReceiptRejection::TooMuchEvidence => format!(
+            "a receipt may cite at most {MAX_RECEIPT_EVIDENCE_IDS} run ids and data ref ids each"
+        ),
+        ReceiptRejection::UnknownBacktestRuns(_) => {
+            "receipt cites backtest runs the server does not know".to_owned()
+        }
+        ReceiptRejection::UnknownLakehouseCommit(_) => {
+            "receipt cites a lakehouse commit the server does not know".to_owned()
+        }
+        ReceiptRejection::VerificationFailed => "receipt verification failed".to_owned(),
+    }
+}
+
+fn rejection_response(r: ReceiptRejection) -> Response {
+    let msg = rejection_message(&r);
+    match r {
+        ReceiptRejection::TooMuchEvidence => unprocessable(
+            msg,
+            json!({"reason": "too_much_evidence", "max": MAX_RECEIPT_EVIDENCE_IDS}),
+        ),
+        ReceiptRejection::UnknownBacktestRuns(ids) => {
+            unprocessable(msg, json!({"reason": "unknown_backtest_run", "ids": ids}))
+        }
+        ReceiptRejection::UnknownLakehouseCommit(sha) => unprocessable(
+            msg,
+            json!({"reason": "unknown_lakehouse_commit", "sha": sha}),
+        ),
+        ReceiptRejection::VerificationFailed => verification_failed(),
+    }
+}
+
 /// Checks `receipt` against what the server can see; see the module docs for the policy.
-async fn verify_receipt(
+pub(crate) async fn check_receipt(
     state: &AppState,
     receipt: &VerificationReceipt,
-) -> Result<DossierServerCheck, Response> {
+) -> Result<DossierServerCheck, ReceiptRejection> {
     let mut checked = Vec::new();
     let mut unverifiable = Vec::new();
 
@@ -130,12 +173,7 @@ async fn verify_receipt(
     if run_ids.len() > MAX_RECEIPT_EVIDENCE_IDS
         || receipt.data_ref_ids().len() > MAX_RECEIPT_EVIDENCE_IDS
     {
-        return Err(unprocessable(
-            format!(
-                "a receipt may cite at most {MAX_RECEIPT_EVIDENCE_IDS} run ids and data ref ids each"
-            ),
-            json!({"reason": "too_much_evidence", "max": MAX_RECEIPT_EVIDENCE_IDS}),
-        ));
+        return Err(ReceiptRejection::TooMuchEvidence);
     }
     match state.runs.as_ref() {
         None => {
@@ -161,7 +199,7 @@ async fn verify_receipt(
                     .collect::<Vec<_>>()
             })
             .await
-            .map_err(|_| verification_failed())?;
+            .map_err(|_| ReceiptRejection::VerificationFailed)?;
             let mut unknown = Vec::new();
             for (id, found) in outcomes {
                 match found {
@@ -174,15 +212,12 @@ async fn verify_receipt(
                     Ok(false) => unknown.push(id),
                     Err(e) => {
                         error!(run = %id, error = %e.message, "run lookup failed during receipt verification");
-                        return Err(verification_failed());
+                        return Err(ReceiptRejection::VerificationFailed);
                     }
                 }
             }
             if !unknown.is_empty() {
-                return Err(unprocessable(
-                    "receipt cites backtest runs the server does not know".to_owned(),
-                    json!({"reason": "unknown_backtest_run", "ids": unknown}),
-                ));
+                return Err(ReceiptRejection::UnknownBacktestRuns(unknown));
             }
         }
         Some(_) => {}
@@ -198,14 +233,11 @@ async fn verify_receipt(
                     ManifestResolver::new(root).load_commit(&owned).map(|_| ())
                 })
                 .await
-                .map_err(|_| verification_failed())?;
+                .map_err(|_| ReceiptRejection::VerificationFailed)?;
                 match result {
                     Ok(()) => checked.push(format!("lakehouse_commit:{sha}")),
                     Err(ManifestError::CommitNotFound(_) | ManifestError::InvalidCommitSha(_)) => {
-                        return Err(unprocessable(
-                            "receipt cites a lakehouse commit the server does not know".to_owned(),
-                            json!({"reason": "unknown_lakehouse_commit", "sha": sha}),
-                        ));
+                        return Err(ReceiptRejection::UnknownLakehouseCommit(sha.to_owned()));
                     }
                     // Other manifest errors (I/O, schema) are logged, not echoed: they can name paths.
                     Err(e) => {
@@ -305,52 +337,74 @@ pub async fn get_dossier(
     }
 }
 
+/// Why [`store_dossier`] did not store.
+#[derive(Debug)]
+pub(crate) enum StoreDossierError {
+    NoStore,
+    Rejected(ReceiptRejection),
+    Store(DossierError),
+    Serialize,
+}
+
+/// Size-checks, receipt-checks and stores `dossier` for `owner`, then broadcasts the event.
+pub(crate) async fn store_dossier(
+    state: &AppState,
+    owner: &str,
+    dossier: ResearchDossier,
+) -> Result<StoredDossier, StoreDossierError> {
+    let Some(store) = state.dossiers.clone() else {
+        return Err(StoreDossierError::NoStore);
+    };
+    // Size check before verification, so an oversize dossier costs no lookups.
+    match serde_json::to_vec(&dossier) {
+        Ok(bytes) if bytes.len() > MAX_DOSSIER_JSON_BYTES => {
+            return Err(StoreDossierError::Store(DossierError::TooLarge {
+                bytes: bytes.len(),
+                max: MAX_DOSSIER_JSON_BYTES,
+            }));
+        }
+        Ok(_) => {}
+        Err(_) => return Err(StoreDossierError::Serialize),
+    }
+    let check = check_receipt(state, dossier.receipt())
+        .await
+        .map_err(StoreDossierError::Rejected)?;
+    let stored = StoredDossier {
+        dossier,
+        check,
+        created_at: chrono::Utc::now(),
+    };
+    store
+        .insert(owner, &stored)
+        .await
+        .map_err(StoreDossierError::Store)?;
+    let meta = ResearchDossierMetaDto {
+        dossier_id: stored.dossier.dossier_id(),
+        use_case: stored.dossier.use_case(),
+        claimed_status: stored.dossier.receipt().status(),
+        server_status: stored.check.status,
+        question: stored.dossier.question().to_owned(),
+        created_at: stored.created_at,
+    };
+    // No subscribers is fine.
+    let _ = state.dossier_events.send(DossierEvent {
+        owner: owner.to_owned(),
+        meta,
+    });
+    Ok(stored)
+}
+
 /// `POST /research/dossiers`: verify the receipt, then store the dossier (201).
 pub async fn post_dossier(
     State(state): State<Arc<AppState>>,
     caller: Caller,
     ApiJson(dossier): ApiJson<ResearchDossier>,
 ) -> Response {
-    let Some(store) = state.dossiers.clone() else {
-        return no_store();
-    };
-    // Size check before verification, so an oversize dossier costs no lookups.
-    match serde_json::to_vec(&dossier) {
-        Ok(bytes) if bytes.len() > MAX_DOSSIER_JSON_BYTES => {
-            return store_failure(DossierError::TooLarge {
-                bytes: bytes.len(),
-                max: MAX_DOSSIER_JSON_BYTES,
-            });
-        }
-        Ok(_) => {}
-        Err(_) => return verification_failed(),
-    }
-    let check = match verify_receipt(&state, dossier.receipt()).await {
-        Ok(check) => check,
-        Err(response) => return response,
-    };
-    let stored = StoredDossier {
-        dossier,
-        check,
-        created_at: chrono::Utc::now(),
-    };
-    match store.insert(&caller.0, &stored).await {
-        Ok(()) => {
-            let meta = ResearchDossierMetaDto {
-                dossier_id: stored.dossier.dossier_id(),
-                use_case: stored.dossier.use_case(),
-                claimed_status: stored.dossier.receipt().status(),
-                server_status: stored.check.status,
-                question: stored.dossier.question().to_owned(),
-                created_at: stored.created_at,
-            };
-            // No subscribers is fine.
-            let _ = state.dossier_events.send(DossierEvent {
-                owner: caller.0.clone(),
-                meta,
-            });
-            (StatusCode::CREATED, success(to_response(stored))).into_response()
-        }
-        Err(e) => store_failure(e),
+    match store_dossier(&state, &caller.0, dossier).await {
+        Ok(stored) => (StatusCode::CREATED, success(to_response(stored))).into_response(),
+        Err(StoreDossierError::NoStore) => no_store(),
+        Err(StoreDossierError::Rejected(r)) => rejection_response(r),
+        Err(StoreDossierError::Store(e)) => store_failure(e),
+        Err(StoreDossierError::Serialize) => verification_failed(),
     }
 }

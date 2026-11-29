@@ -45,6 +45,7 @@ pub mod chat_tax;
 pub mod chat_threads;
 pub mod chat_trade;
 mod dispatch;
+pub mod dossier_sink;
 mod dossier_store;
 pub mod dossiers;
 mod exec;
