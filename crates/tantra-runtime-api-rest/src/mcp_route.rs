@@ -66,6 +66,33 @@ impl McpSessions {
         }
     }
 
+    fn remove_idle(
+        map: &mut HashMap<String, McpSessionEntry>,
+        now: DateTime<Utc>,
+    ) -> Vec<SessionId> {
+        let stale: Vec<String> = map
+            .iter()
+            .filter(|(_, e)| now - e.last_seen > idle())
+            .map(|(k, _)| k.clone())
+            .collect();
+        stale
+            .iter()
+            .filter_map(|k| map.remove(k).map(|e| e.session))
+            .collect()
+    }
+
+    /// Drops sessions idle past the limit as of `now` and unregisters them; returns how many.
+    /// An O(n) scan with n <= `MAX_MCP_SESSIONS`, run on every `/mcp` request so abandoned
+    /// sessions free their quota without waiting for an `initialize` (gap 0045 item 6).
+    pub async fn prune_idle(&self, now: DateTime<Utc>, callers: &SessionCallers) -> usize {
+        let pruned = Self::remove_idle(&mut *self.inner.lock().await, now);
+        let n = pruned.len();
+        for sid in pruned {
+            callers.unregister(sid).await;
+        }
+        n
+    }
+
     /// Opens a session for `caller`, pruning idle ones first.
     pub async fn open(
         &self,
@@ -77,17 +104,9 @@ impl McpSessions {
         let key = uuid::Uuid::new_v4().to_string();
         // Prune, check both caps and reserve the slot under one lock, so concurrent
         // `initialize` calls cannot overshoot `MAX_MCP_SESSIONS` or the per-caller quota.
-        let pruned = {
+        let (pruned, verdict) = {
             let mut map = self.inner.lock().await;
-            let stale: Vec<String> = map
-                .iter()
-                .filter(|(_, e)| now - e.last_seen > idle())
-                .map(|(k, _)| k.clone())
-                .collect();
-            let pruned: Vec<SessionId> = stale
-                .iter()
-                .filter_map(|k| map.remove(k).map(|e| e.session))
-                .collect();
+            let pruned = Self::remove_idle(&mut map, now);
             let mine = map.values().filter(|e| e.caller == caller).count();
             let verdict = if map.len() >= MAX_MCP_SESSIONS {
                 Err("mcp_sessions_full")
@@ -106,7 +125,6 @@ impl McpSessions {
             };
             (pruned, verdict)
         };
-        let (pruned, verdict) = pruned;
         for stale in pruned {
             callers.unregister(stale).await;
         }
@@ -202,6 +220,10 @@ pub async fn post_mcp(
     let Some(tools) = state.tools.as_ref() else {
         return no_tools();
     };
+    tools
+        .mcp_sessions
+        .prune_idle(Utc::now(), &tools.session_callers())
+        .await;
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return rpc_error(-32700, "parse error"),
@@ -293,6 +315,10 @@ pub async fn delete_mcp(
     let Some(tools) = state.tools.as_ref() else {
         return no_tools();
     };
+    tools
+        .mcp_sessions
+        .prune_idle(Utc::now(), &tools.session_callers())
+        .await;
     let Some(key) = session_key(&headers) else {
         return missing_header();
     };

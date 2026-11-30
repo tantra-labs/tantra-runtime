@@ -29,7 +29,20 @@ async fn send(
     session: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Option<String>, Value) {
+    send_as(router, None, method, session, body).await
+}
+
+async fn send_as(
+    router: &axum::Router,
+    token: Option<&str>,
+    method: Method,
+    session: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Option<String>, Value) {
     let mut req = Request::builder().method(method).uri("/api/v2/mcp");
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
     if let Some(s) = session {
         req = req.header("mcp-session-id", s);
     }
@@ -233,4 +246,92 @@ async fn per_caller_session_quota_is_enforced() {
     );
     // Another caller is unaffected.
     assert!(sessions.open("bob", &callers).await.is_ok());
+}
+
+fn token_toml(entries: &[(&str, &str, &str)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut out = String::new();
+    for (id, plain, scopes) in entries {
+        let hash = hex::encode(Sha256::digest(plain.as_bytes()));
+        out.push_str(&format!(
+            "[[tokens]]\ntoken_id = \"{id}\"\ntoken_hash = \"sha256:{hash}\"\nscopes = [{scopes}]\nlabel = \"{id}\"\ncreated_at = \"2026-01-01T00:00:00Z\"\n"
+        ));
+    }
+    out
+}
+
+#[tokio::test]
+async fn another_caller_cannot_use_or_delete_a_session() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let scopes = "\"read\", \"trade\"";
+    let tokens = dir.path().join("tokens.toml");
+    std::fs::write(
+        &tokens,
+        token_toml(&[
+            ("alice", "alice-secret", scopes),
+            ("bob", "bob-secret", scopes),
+        ]),
+    )
+    .expect("write tokens");
+    let state = AppState::default()
+        .with_dossiers_dir(dir.path())
+        .with_tool_runtime(Arc::new(ToolRuntime::presentation_only()));
+    let mut config = tantra_runtime_api_rest::ApiConfig::default();
+    config.auth.tokens_file = Some(tokens);
+    let router = tantra_runtime_api_rest::api_router_with_config(state, &config).expect("router");
+
+    let (status, sid, body) = send_as(
+        &router,
+        Some("alice-secret"),
+        Method::POST,
+        None,
+        Some(rpc(1, "initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sid = sid.expect("session header");
+
+    let list = || Some(rpc(2, "tools/list", json!({})));
+    let (status, _, body) = send_as(
+        &router,
+        Some("bob-secret"),
+        Method::POST,
+        Some(&sid),
+        list(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["context"]["reason"], "mcp_session_not_found");
+    let (status, _, _) = send_as(
+        &router,
+        Some("bob-secret"),
+        Method::DELETE,
+        Some(&sid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, body) = send_as(
+        &router,
+        Some("alice-secret"),
+        Method::POST,
+        Some(&sid),
+        list(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, _) = send_as(&router, None, Method::POST, Some(&sid), list()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn idle_sessions_are_pruned_by_prune_idle() {
+    let callers = SessionCallers::new();
+    let sessions = McpSessions::new();
+    let key = sessions.open("alice", &callers).await.expect("open");
+    assert_eq!(sessions.prune_idle(chrono::Utc::now(), &callers).await, 0);
+    assert!(sessions.touch(&key, "alice").await.is_some());
+    let later = chrono::Utc::now() + chrono::Duration::minutes(31);
+    assert_eq!(sessions.prune_idle(later, &callers).await, 1);
+    assert!(sessions.touch(&key, "alice").await.is_none());
 }

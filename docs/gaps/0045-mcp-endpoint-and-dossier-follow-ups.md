@@ -10,8 +10,8 @@
 2. **Agent-checked data refs are downgraded.** `publish_research_dossier` resolves `data_ref_ids` in the in-process MCP session. `RuntimeDossierSink` → `check_receipt` still lists them as "agent-process store, not visible to the runtime", so a verified dossier is stored as `partial_unavailable`. `DossierSinkPort` carries no attested-refs list.
 3. **Three MCP ports are not wired on the runtime `McpServer`.** No `with_library_port`, `with_run_job_port` or `with_loop_port` is set. The `tantra_library_*`, `run_backtest`/`get_backtest_run`/`optimize_strategy`/`get_sweep_job` and `strategy_loop_*`/`present_view` MCP tools therefore answer "not configured" on `/api/v2/mcp`. Chat keeps its own versions of the loop/present tools.
 4. **No `ResearchStepProgress` events.** Carried over from gap 0041: nothing publishes per-stage progress to the `/api/v2/stream` `research` channel.
-5. **The router-level cross-caller test is missing.** `tests/mcp_route.rs` checks caller scoping on `McpSessions` directly. No test drives two authenticated tokens through `post_mcp`/`delete_mcp` to show the 404 mapping.
-6. **Sessions are pruned only on `initialize`.** Idle MCP sessions are pruned only when a new session opens. That is bounded (1024 total, 16 per caller), but idle entries stay in `SessionCallers` until then.
+5. ~~**The router-level cross-caller test is missing.**~~ Done: `tests/mcp_route.rs::another_caller_cannot_use_or_delete_a_session` (two bearer tokens; foreign session → 404 `mcp_session_not_found`, no token → 401). Original text: `tests/mcp_route.rs` checks caller scoping on `McpSessions` directly. No test drives two authenticated tokens through `post_mcp`/`delete_mcp` to show the 404 mapping.
+6. ~~**Sessions are pruned only on `initialize`.**~~ Done: `McpSessions::prune_idle(now, callers)` runs at the start of every `POST`/`DELETE /api/v2/mcp`. Original text: Idle MCP sessions are pruned only when a new session opens. That is bounded (1024 total, 16 per caller), but idle entries stay in `SessionCallers` until then.
 
 ## Why
 
