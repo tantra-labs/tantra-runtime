@@ -606,28 +606,34 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         }
     }
 
-    // `GET /ws/chat` only comes up when a `tantra.jsonc` LLM provider config is found
-    // (see tantra-agent/docs/design/provider-config.md); otherwise `AppState.chat`
-    // stays `None` and the route answers a clear "not configured" error instead of panicking.
-    // The chat agent's price-alert tools write the caller's profile document, so the profiles
-    // store is configured first and handed to the runtime (see `chat_alerts.rs`).
+    // The tool runtime (chat tools + MCP server) is LLM-independent and always built so
+    // `/api/v2/mcp` works without a provider (gap 0045 item 1). Price-alert tools write the
+    // caller's profile document, so the profiles store must already be configured.
     let profiles = state
         .profiles
         .clone()
-        .context("profiles store must be configured before the chat agent")?;
-    if let Some(chat) = crate::chat::ChatRuntime::from_config(
-        state.instruments.clone(),
-        state.bars.clone(),
-        state.quotes.clone(),
-        state.depth.clone(),
-        state.risk_engine.clone(),
-        profiles,
-        state.shared_ledger.clone(),
-        state.database.clone(),
-        &config.data_dir,
-        state.portfolios.clone(),
-    )
-    .context("configuring chat agent")?
+        .context("profiles store must be configured before the tool runtime")?;
+    let tools = Arc::new(
+        crate::ToolRuntime::from_parts(
+            state.instruments.clone(),
+            state.bars.clone(),
+            state.quotes.clone(),
+            state.depth.clone(),
+            state.risk_engine.clone(),
+            profiles,
+            state.shared_ledger.clone(),
+            &config.data_dir,
+            state.portfolios.clone(),
+        )
+        .context("configuring tool runtime")?,
+    );
+    state = state.with_tool_runtime(Arc::clone(&tools));
+    // `GET /ws/chat` only comes up when a `tantra.jsonc` LLM provider config is found
+    // (see tantra-agent/docs/design/provider-config.md); otherwise `AppState.chat`
+    // stays `None` and the route answers a clear "not configured" error instead of panicking.
+    if let Some(chat) =
+        crate::chat::ChatRuntime::from_config_with_tools(tools, state.database.clone())
+            .context("configuring chat agent")?
     {
         state = state.with_chat_agent(chat);
     }

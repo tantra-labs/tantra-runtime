@@ -22,7 +22,7 @@
     - `initialize` returns a caller-bound `Mcp-Session-Id` (uuid v4);
     - limits are 1024 sessions, 16 per caller, a 30 min idle prune, and 8 blocking calls at once;
     - successful replies are bare JSON-RPC; errors keep the v2 envelope.
-- Plan 0014 is implemented (A + B + C). Follow-ups: gaps 0043, 0044, 0045 (MCP needs an LLM config; agent-checked data refs are downgraded; library/run-job/loop ports are not wired on `/mcp`; no `ResearchStepProgress`).
+- Plan 0014 is implemented (A + B + C). Follow-ups: gaps 0043, 0044, 0045 (item 1 done: `/api/v2/mcp` serves via `ToolRuntime` without an LLM; open: agent-checked data refs are downgraded; library/run-job/loop ports are not wired on `/mcp`; no `ResearchStepProgress`).
 - Paper market orders: an exchange that has seen no bar for the instrument is primed from the store's latest quote before submit (`orders::prime_market_order` → `ExecGateway::prime_if_unpriced`). It is sized by the quote, or by the order when the quote has no size. A market order is refused `no market price` only when no price exists anywhere.
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)

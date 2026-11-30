@@ -222,9 +222,13 @@ pub struct AppState {
     /// The local-LLM chat agent runtime behind `GET /ws/chat`; `None` until configured
     /// ([`AppState::with_chat_agent`]), which only happens when a local GGUF model or an
     /// OpenAI-compatible endpoint is configured via environment variables
-    /// ([`crate::chat::ChatRuntime::from_config`]). The route answers a clear error rather than
+    /// ([`crate::chat::ChatRuntime::from_config_with_tools`]). The route answers a clear error
+    /// rather than
     /// panicking when this is `None`.
     pub chat: Option<Arc<crate::chat::ChatRuntime>>,
+    /// The LLM-independent tool runtime behind `/api/v2/mcp` (gap 0045 item 1); `None` until
+    /// [`AppState::with_tool_runtime`] or [`AppState::with_chat_agent`] sets it.
+    pub tools: Option<Arc<crate::ToolRuntime>>,
     /// The database backing `SqlxSessionStore` for chat session persistence; `None` until
     /// `with_database` (docs/gaps/0006).
     pub database: Option<Arc<tantra_runtime_persistence::Database>>,
@@ -302,6 +306,7 @@ impl AppState {
             bar_ingest: Arc::default(),
             market_data_broadcast_tx: None,
             chat: None,
+            tools: None,
             database: None,
             chat_sessions: Arc::new(tantra_agent_chat::InMemorySessionStore::new()),
             shared_ledger: Arc::new(tantra_runtime_api::SharedLedger::new()),
@@ -365,16 +370,26 @@ impl AppState {
     }
 
     /// Attaches the local-LLM chat agent runtime behind `GET /ws/chat`. Call it at start-up
-    /// ([`crate::bootstrap::prepare_server`]) with [`crate::chat::ChatRuntime::from_config`]'s
+    /// ([`crate::bootstrap::prepare_server`]) with
+    /// [`crate::chat::ChatRuntime::from_config_with_tools`]'s
     /// result; leave it unset (the default `None`) to serve `/ws/chat` with a clear
     /// "not configured" error instead of a working chat agent.
     pub fn with_chat_agent(mut self, chat: crate::chat::ChatRuntime) -> Self {
+        if self.tools.is_none() {
+            self.tools = Some(chat.tools());
+        }
         self.chat = Some(Arc::new(chat));
         self
     }
 
+    /// Attaches the LLM-independent [`crate::ToolRuntime`] served on `/api/v2/mcp`.
+    pub fn with_tool_runtime(mut self, tools: Arc<crate::ToolRuntime>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
     /// Attaches the database the chat agent persists sessions to
-    /// (docs/gaps/0006): when set, `ChatRuntime::from_config` uses
+    /// (docs/gaps/0006): when set, `ChatRuntime::from_config_with_tools` uses
     /// `SqlxSessionStore` instead of the in-memory store.
     pub fn with_database(mut self, database: tantra_runtime_persistence::Database) -> Self {
         self.database = Some(Arc::new(database));

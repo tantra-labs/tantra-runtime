@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tantra_agent_llm::ScriptedFakeLlm;
 use tantra_runtime_api_rest::chat_portfolio::SessionCallers;
 use tantra_runtime_api_rest::{
-    AppState, ChatRuntime, LlmProviderRegistry, McpSessions, api_router_with,
+    AppState, ChatRuntime, LlmProviderRegistry, McpSessions, ToolRuntime, api_router_with,
 };
 use tower::util::ServiceExt;
 
@@ -176,9 +176,9 @@ async fn notification_is_accepted() {
 }
 
 #[tokio::test]
-async fn no_chat_is_503() {
+async fn no_tool_runtime_is_503() {
     let router = api_router_with(AppState::default());
-    let (status, _, _) = send(
+    let (status, _, body) = send(
         &router,
         Method::POST,
         None,
@@ -186,6 +186,34 @@ async fn no_chat_is_503() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["context"]["reason"], "mcp_not_configured");
+}
+
+#[tokio::test]
+async fn mcp_works_without_chat() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let state = AppState::default()
+        .with_dossiers_dir(dir.path())
+        .with_tool_runtime(Arc::new(ToolRuntime::presentation_only()));
+    assert!(state.chat.is_none());
+    let router = api_router_with(state);
+    let sid = init(&router).await;
+    let (status, _, body) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(rpc(2, "tools/list", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"tantra_portfolio_optimize"), "{names:?}");
+    assert!(names.contains(&"publish_research_dossier"), "{names:?}");
 }
 
 #[tokio::test]

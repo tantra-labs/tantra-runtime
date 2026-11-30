@@ -147,13 +147,13 @@ impl McpSessions {
     }
 }
 
-fn no_chat() -> Response {
+fn no_tools() -> Response {
     error(
         ErrorDetail::new(
             ErrorCode::ServiceUnavailable,
-            "chat not configured — add an LLM provider to tantra.jsonc",
+            "MCP tool runtime not configured",
         )
-        .with_context(json!({"reason": "chat_not_configured"})),
+        .with_context(json!({"reason": "mcp_not_configured"})),
     )
 }
 
@@ -199,8 +199,8 @@ pub async fn post_mcp(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let Some(chat) = state.chat.as_ref() else {
-        return no_chat();
+    let Some(tools) = state.tools.as_ref() else {
+        return no_tools();
     };
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -216,9 +216,9 @@ pub async fn post_mcp(
 
     let is_init = matches!(&msg, RpcMessage::Request { method, .. } if method == "initialize");
     let (key, sid) = if is_init {
-        let key = match chat
+        let key = match tools
             .mcp_sessions
-            .open(&caller.0, &chat.session_callers())
+            .open(&caller.0, &tools.session_callers())
             .await
         {
             Ok(k) => k,
@@ -230,7 +230,7 @@ pub async fn post_mcp(
                 );
             }
         };
-        let Some(sid) = chat.mcp_sessions.touch(&key, &caller.0).await else {
+        let Some(sid) = tools.mcp_sessions.touch(&key, &caller.0).await else {
             return session_not_found();
         };
         (key, sid)
@@ -238,13 +238,13 @@ pub async fn post_mcp(
         let Some(key) = session_key(&headers) else {
             return missing_header();
         };
-        let Some(sid) = chat.mcp_sessions.touch(&key, &caller.0).await else {
+        let Some(sid) = tools.mcp_sessions.touch(&key, &caller.0).await else {
             return session_not_found();
         };
         (key, sid)
     };
 
-    let Ok(permit) = Arc::clone(&chat.mcp_sessions.calls).acquire_owned().await else {
+    let Ok(permit) = Arc::clone(&tools.mcp_sessions.calls).acquire_owned().await else {
         return error(ErrorDetail::new(
             ErrorCode::ServiceUnavailable,
             "MCP call limiter closed",
@@ -252,7 +252,7 @@ pub async fn post_mcp(
     };
     // Quant tools are synchronous CPU work, so the call runs off the async workers on a
     // blocking thread, capped at `MAX_CONCURRENT_MCP_CALLS`.
-    let mcp = Arc::clone(&chat.mcp);
+    let mcp = Arc::clone(&tools.mcp);
     let handle = tokio::runtime::Handle::current();
     // The permit moves into the blocking task, so a client disconnect (which drops this handler
     // future) does not free a slot while the call is still running.
@@ -290,15 +290,15 @@ pub async fn delete_mcp(
     caller: Caller,
     headers: HeaderMap,
 ) -> Response {
-    let Some(chat) = state.chat.as_ref() else {
-        return no_chat();
+    let Some(tools) = state.tools.as_ref() else {
+        return no_tools();
     };
     let Some(key) = session_key(&headers) else {
         return missing_header();
     };
-    if chat
+    if tools
         .mcp_sessions
-        .close(&key, &caller.0, &chat.session_callers())
+        .close(&key, &caller.0, &tools.session_callers())
         .await
     {
         StatusCode::NO_CONTENT.into_response()

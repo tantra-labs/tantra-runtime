@@ -84,6 +84,7 @@ mod strategy_loop;
 mod stream;
 mod streams;
 pub mod ticks_file;
+mod tool_runtime;
 mod trade_journal;
 mod trades;
 mod trading_state;
@@ -149,6 +150,7 @@ pub use ticks_file::{
     ParquetBarsSummary, equity_curve, import_ticks_ndjson, load_parquet_bars_summary,
     load_ticks_ndjson, pair_fills, parse_ticks_ndjson,
 };
+pub use tool_runtime::ToolRuntime;
 
 /// Serialized OpenAPI 3.1 document (v2) for codegen file emission (`tantra schema --openapi`).
 pub fn openapi_json() -> serde_json::Value {
@@ -267,6 +269,9 @@ pub(crate) fn build_router_with_store(
     let state = Arc::new(state);
     if let Some(chat) = state.chat.as_ref() {
         chat.bind_state(&state);
+    }
+    if let Some(tools) = state.tools.as_ref() {
+        tools.bind_state(&state);
     }
 
     let (root_routes, _) = root_table().finish();
