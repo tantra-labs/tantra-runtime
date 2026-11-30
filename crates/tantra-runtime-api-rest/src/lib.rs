@@ -57,6 +57,7 @@ pub mod library_client;
 mod library_routes;
 mod market;
 pub mod market_feed;
+mod mcp_ports;
 mod mcp_route;
 pub mod openapi;
 mod operator_journal;

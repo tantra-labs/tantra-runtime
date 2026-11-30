@@ -79,6 +79,15 @@ impl ToolRuntime {
                     Arc::clone(loop_cell),
                     Arc::clone(session_callers),
                 )))
+                .with_library_port(Arc::new(crate::mcp_ports::RuntimeLibraryPort::new(
+                    Arc::clone(loop_cell),
+                )))
+                .with_run_job_port(Arc::new(crate::mcp_ports::RuntimeRunJobPort::new(
+                    Arc::clone(loop_cell),
+                )))
+                .with_loop_port(Arc::new(
+                    crate::strategy_loop::RuntimeStrategyLoopPort::new(Arc::clone(loop_cell)),
+                ))
                 .with_chat_tools(registry.snapshot()),
         );
         tantra_agent_mcp::register_quant_chat_tools(registry, Arc::clone(&mcp));

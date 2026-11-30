@@ -2527,7 +2527,7 @@ impl RuntimeStrategyLoopPort {
         })
     }
 
-    fn convert<A: serde::Serialize, R: serde::de::DeserializeOwned>(
+    pub(crate) fn convert<A: serde::Serialize, R: serde::de::DeserializeOwned>(
         req: &A,
     ) -> Result<R, StrategyLoopPortError> {
         let v = serde_json::to_value(req)
@@ -2535,7 +2535,7 @@ impl RuntimeStrategyLoopPort {
         serde_json::from_value(v).map_err(|e| StrategyLoopPortError::invalid_request(e.to_string()))
     }
 
-    async fn unwrap_response(resp: Response) -> Result<Value, StrategyLoopPortError> {
+    pub(crate) async fn unwrap_response(resp: Response) -> Result<Value, StrategyLoopPortError> {
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), PORT_MAX_BODY_BYTES)
             .await

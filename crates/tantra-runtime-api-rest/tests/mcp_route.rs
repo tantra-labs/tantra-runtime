@@ -335,3 +335,57 @@ async fn idle_sessions_are_pruned_by_prune_idle() {
     assert_eq!(sessions.prune_idle(later, &callers).await, 1);
     assert!(sessions.touch(&key, "alice").await.is_none());
 }
+
+#[tokio::test]
+async fn library_run_job_and_loop_tools_are_wired() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let state = AppState::default()
+        .with_dossiers_dir(dir.path())
+        .with_tool_runtime(Arc::new(ToolRuntime::presentation_only()));
+    let router = api_router_with(state);
+    let sid = init(&router).await;
+    let (status, _, listed) = send(
+        &router,
+        Method::POST,
+        Some(&sid),
+        Some(rpc(2, "tools/list", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for want in [
+        "tantra_library_search",
+        "get_backtest_run",
+        "strategy_loop_eval",
+    ] {
+        assert!(names.contains(&want), "{want} missing: {names:?}");
+    }
+    let calls = [
+        ("tantra_library_search", json!({"query": "rsi"})),
+        ("get_backtest_run", json!({"run_id": "does-not-exist"})),
+        ("strategy_loop_eval", json!({})),
+    ];
+    for (i, (tool, args)) in calls.into_iter().enumerate() {
+        let (status, _, body) = send(
+            &router,
+            Method::POST,
+            Some(&sid),
+            Some(rpc(
+                10 + i as u64,
+                "tools/call",
+                json!({"name": tool, "arguments": args}),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+        assert!(
+            !body.to_string().contains("not configured"),
+            "{tool} reached an unwired port: {body}"
+        );
+    }
+}
