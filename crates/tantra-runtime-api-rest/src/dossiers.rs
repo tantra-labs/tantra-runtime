@@ -249,6 +249,8 @@ pub(crate) async fn check_receipt(
         }
     }
 
+    // Agent-checked refs cannot be attested yet: stand-in for
+    // tantra-runtime/docs/gaps/0049-attested-data-refs-on-dossier-sink.md.
     for id in receipt.data_ref_ids() {
         unverifiable.push(format!(
             "data_ref:{id} (agent-process store, not visible to the runtime)"

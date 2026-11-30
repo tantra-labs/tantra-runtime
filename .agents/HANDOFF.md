@@ -22,7 +22,7 @@
     - `initialize` returns a caller-bound `Mcp-Session-Id` (uuid v4);
     - limits are 1024 sessions, 16 per caller, a 30 min idle prune, and 8 blocking calls at once;
     - successful replies are bare JSON-RPC; errors keep the v2 envelope.
-- Plan 0014 is implemented (A + B + C). Follow-ups: gaps 0043, 0044; gap 0045 closed (`12d7d58`, `f115b9e`, `e4184c6`: `/api/v2/mcp` via `ToolRuntime` without an LLM, in-process library/run-job/loop ports, idle prune). Open from it: 0047 (research-step progress, producer undecided), 0048 (runs not caller-scoped, high), 0049 (attested data refs; blocked on tantra-agent gap 0027).
+- Plan 0014 is implemented (A + B + C). Follow-ups: gaps 0043, 0044; gap 0045 closed (`12d7d58`, `f115b9e`, `e4184c6`: `/api/v2/mcp` via `ToolRuntime` without an LLM, in-process library/run-job/loop ports, idle prune). Open from it: 0047 (research-step progress, producer undecided), 0018 (runs not caller-scoped; now also reachable via MCP `get_backtest_run`), 0049 (attested data refs; blocked on tantra-agent gap 0027).
 - Paper market orders: an exchange that has seen no bar for the instrument is primed from the store's latest quote before submit (`orders::prime_market_order` → `ExecGateway::prime_if_unpriced`). It is sized by the quote, or by the order when the quote has no size. A market order is refused `no market price` only when no price exists anywhere.
 
 ## Prior batch — `GET /api/v1/acp` (agent plan 0019 Phase 2), 2026-11-21 (`756d267`)

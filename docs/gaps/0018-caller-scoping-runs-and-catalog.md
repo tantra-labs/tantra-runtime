@@ -24,6 +24,14 @@ With auth on, token B can list and read the full event journal (fills, equity) o
 
 **Verification**: `tests/runs_tenant_isolation.rs` — B gets 404 for A's run id and journal; list excludes foreign runs; B cannot resolve A's strategy id; admin sees all. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --test runs_tenant_isolation --profile prod`.
 
+## Update 2026-11-30
+
+Run lookups are now also reachable over `/api/v2/mcp`. The MCP `get_backtest_run` and
+`get_sweep_job` tools call `runs::get_backtest_by_id` / `get_sweep_by_id` in-process through
+`RuntimeRunJobPort` (`src/mcp_ports.rs`, `e4184c6`), and that port currently answers as
+`DEFAULT_USER_ID`. Closing this gap must also pass the MCP session's caller through that port.
+Gap 0048 was filed as a duplicate of this one and merged here.
+
 ## Related
 
 - Follows closed gaps 0013 (journal/orders scoped) and 0017 (per-caller paper accounts); adjacent, not covering runs.

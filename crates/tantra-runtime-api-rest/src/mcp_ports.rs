@@ -122,7 +122,7 @@ impl IndicatorLibraryPort for RuntimeLibraryPort {
 /// Answers `unavailable` when the runtime has no run service configured.
 ///
 /// Runs are not caller-scoped: status lookups load by bare id, as the HTTP routes do (see
-/// tantra-runtime/docs/gaps/0048-backtest-and-sweep-runs-not-caller-scoped.md).
+/// tantra-runtime/docs/gaps/0018-caller-scoping-runs-and-catalog.md).
 pub(crate) struct RuntimeRunJobPort {
     state: Arc<OnceLock<Weak<AppState>>>,
 }
