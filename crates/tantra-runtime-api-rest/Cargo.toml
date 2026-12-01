@@ -38,7 +38,6 @@ tantra-ledger-allocation.workspace = true
 tantra-ledger-performance.workspace = true
 tantra-runtime-persistence.workspace = true
 tantra-runtime-jobs.workspace = true
-tantra-runtime-testing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -73,6 +72,7 @@ rand.workspace = true
 [dev-dependencies]
 arrow.workspace = true
 tantra-exec-paper.workspace = true
+tantra-runtime-testing.workspace = true
 parquet.workspace = true
 tempfile = "3"
 tokio-tungstenite = "0.24"

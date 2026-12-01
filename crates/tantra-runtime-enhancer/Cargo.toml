@@ -10,7 +10,6 @@ description = "Strategy optimization and enhancement tools for Tantra platform"
 [dependencies]
 tantra-core.workspace = true
 tantra-risk.workspace = true
-tantra-runtime-actors.workspace = true
 tantra-runtime-backtest.workspace = true
 tantra-runtime-strategy.workspace = true
 rust_decimal.workspace = true
