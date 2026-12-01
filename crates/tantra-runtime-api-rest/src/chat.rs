@@ -734,17 +734,20 @@ struct CallerAcpBinder {
     callers: Arc<SessionCallers>,
     caller: String,
     scope: SessionScope,
-    /// Sessions this connection bound and has not released yet; `release_all` frees them even
-    /// when `serve` is aborted or panics before its own release pass.
-    bound: tokio::sync::Mutex<std::collections::HashSet<SessionId>>,
+    /// Bindings this connection holds and has not released, counted like the `SessionCallers`
+    /// refcount; `release_all` frees them even when `serve` is aborted or panics before its own
+    /// release pass.
+    bound: tokio::sync::Mutex<HashMap<SessionId, usize>>,
 }
 
 impl CallerAcpBinder {
     /// Releases every binding this connection still holds.
     async fn release_all(&self) {
-        let ids: Vec<SessionId> = self.bound.lock().await.drain().collect();
-        for id in ids {
-            self.callers.unregister(id).await;
+        let held: Vec<(SessionId, usize)> = self.bound.lock().await.drain().collect();
+        for (id, count) in held {
+            for _ in 0..count {
+                self.callers.unregister(id).await;
+            }
         }
     }
 }
@@ -757,13 +760,26 @@ impl tantra_agent_acp::SessionBinder for CallerAcpBinder {
     async fn bind(&self, session: SessionId) -> bool {
         let ok = self.callers.register(session, &self.caller).await;
         if ok {
-            self.bound.lock().await.insert(session);
+            *self.bound.lock().await.entry(session).or_insert(0) += 1;
         }
         ok
     }
     async fn release(&self, session: SessionId) {
-        // Idempotent: only a binding still held is unregistered.
-        if self.bound.lock().await.remove(&session) {
+        // Only a binding this connection still holds is unregistered.
+        let held = {
+            let mut bound = self.bound.lock().await;
+            match bound.get_mut(&session) {
+                Some(count) => {
+                    *count -= 1;
+                    if *count == 0 {
+                        bound.remove(&session);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if held {
             self.callers.unregister(session).await;
         }
     }
@@ -812,7 +828,7 @@ pub async fn acp_ws_handler(
             RuntimeMode::Live,
         ),
         caller: caller.0.clone(),
-        bound: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        bound: tokio::sync::Mutex::new(HashMap::new()),
     });
     tracing::info!(caller = %caller.0, "acp connection");
     ws.max_message_size(1 << 20)

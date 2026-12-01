@@ -185,3 +185,99 @@ async fn test_acp_workspace_with_slash_is_refused() {
         other => panic!("expected HTTP error, got {other:?}"),
     }
 }
+
+async fn call_raw(ws: &mut WsStream, id: u64, method: &str, params: Value) -> Value {
+    ws.send(Message::Text(
+        json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let v = next_json(ws).await;
+        if v.get("id") == Some(&json!(id)) {
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_acp_session_load_is_scoped_to_workspace() {
+    let llm = Arc::new(ScriptedFakeLlm::new("default-llm"));
+    llm.push_text_response("persisted reply");
+    let registry = LlmProviderRegistry::new(llm, HashMap::new());
+    let chat = ChatRuntime::with_provider_registry(registry).expect("chat");
+    let addr = serve(AppState::default().with_chat_agent(chat)).await;
+    let init = json!({"protocolVersion":1,"clientCapabilities":{}});
+
+    let (mut ws, _) = connect_async(format!("ws://{addr}/api/v2/acp?workspace=a"))
+        .await
+        .expect("connect");
+    call(&mut ws, 1, "initialize", init.clone()).await;
+    let (new, _) = call(
+        &mut ws,
+        2,
+        "session/new",
+        json!({"cwd":"/","mcpServers":[]}),
+    )
+    .await;
+    let sid = new["result"]["sessionId"].as_str().expect("id").to_owned();
+    call(
+        &mut ws,
+        3,
+        "session/prompt",
+        json!({"sessionId":sid,"prompt":[{"type":"text","text":"hi"}]}),
+    )
+    .await;
+    ws.close(None).await.expect("close");
+    drop(ws);
+
+    let load = json!({"sessionId":sid,"cwd":"/","mcpServers":[]});
+    let (mut ws_b, _) = connect_async(format!("ws://{addr}/api/v2/acp?workspace=b"))
+        .await
+        .expect("connect");
+    call(&mut ws_b, 1, "initialize", init.clone()).await;
+    let v = call_raw(&mut ws_b, 2, "session/load", load.clone()).await;
+    assert!(
+        v.get("error").is_some(),
+        "other workspace must be refused: {v}"
+    );
+    ws_b.close(None).await.expect("close");
+    drop(ws_b);
+
+    // Same caller, same workspace: loads at once (bindings are refcounted per caller, so a
+    // binding the previous connection may still hold does not block it).
+    let (mut ws_a, _) = connect_async(format!("ws://{addr}/api/v2/acp?workspace=a"))
+        .await
+        .expect("connect");
+    call(&mut ws_a, 1, "initialize", init).await;
+    let (v, text) = call_with_text(&mut ws_a, 10, "session/load", load.clone()).await;
+    assert!(v.get("error").is_none(), "same workspace must load: {v}");
+    assert!(text.contains("persisted reply"), "replay: {text:?}");
+}
+
+async fn call_with_text(
+    ws: &mut WsStream,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> (Value, String) {
+    ws.send(Message::Text(
+        json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut text = String::new();
+    loop {
+        let v = next_json(ws).await;
+        if v.get("id") == Some(&json!(id)) {
+            return (v, text);
+        }
+        if v["method"] == "session/update"
+            && v["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        {
+            if let Some(t) = v["params"]["update"]["content"]["text"].as_str() {
+                text.push_str(t);
+            }
+        }
+    }
+}
