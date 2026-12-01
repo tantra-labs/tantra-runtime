@@ -14,7 +14,9 @@ use tantra_runtime_api::strategy_loop::{
     ExpiryHedgeRequest, ExpiryHedgeResponse, StrategyLoopRequest, StrategyLoopResponse,
     StrategySweepRequest, StrategySweepResponse,
 };
-use tantra_runtime_api::{ErrorCode, ScreenerQuery};
+use tantra_runtime_api::{
+    ErrorCode, ResearchDossierResponse, ResearchDossiersListResponse, ScreenerQuery,
+};
 
 /// Version prefix of every path the client calls.
 pub const API_PREFIX: &str = "/api/v2";
@@ -30,6 +32,8 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/studies/strategy-loop/sweep"),
     ("POST", "/studies/strategy-loop/recommend-hedge"),
     ("GET", "/health"),
+    ("GET", "/research/dossiers"),
+    ("GET", "/research/dossiers/{id}"),
     ("GET", "/acp"),
     ("GET", "/stream"),
 ];
@@ -300,6 +304,34 @@ impl RuntimeClient {
     pub async fn health(&self) -> Result<Value, ClientError> {
         self.get_value("/health", &[]).await
     }
+
+    /// `GET /api/v2/research/dossiers`: the caller's dossiers, newest first.
+    pub async fn research_dossiers(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ResearchDossiersListResponse, ClientError> {
+        let (status, text) = self
+            .send(
+                self.http
+                    .get(url_for(&self.base, "/research/dossiers"))
+                    .query(&dossier_list_query(limit)),
+            )
+            .await?;
+        decode(status, &text)
+    }
+
+    /// `GET /api/v2/research/dossiers/{id}`.
+    pub async fn research_dossier(&self, id: &str) -> Result<ResearchDossierResponse, ClientError> {
+        let path = format!("/research/dossiers/{}", encode_path_segment(id));
+        let (status, text) = self.send(self.http.get(url_for(&self.base, &path))).await?;
+        decode(status, &text)
+    }
+}
+
+fn dossier_list_query(limit: Option<u32>) -> Vec<(&'static str, String)> {
+    limit
+        .map(|l| vec![("limit", l.to_string())])
+        .unwrap_or_default()
 }
 
 #[cfg(feature = "blocking")]
@@ -439,6 +471,26 @@ mod blocking {
         pub fn health(&self) -> Result<Value, ClientError> {
             let (status, text) = self.send(self.http.get(url_for(&self.base, "/health")))?;
             decode_value(status, &text)
+        }
+
+        /// `GET /api/v2/research/dossiers`: the caller's dossiers, newest first.
+        pub fn research_dossiers(
+            &self,
+            limit: Option<u32>,
+        ) -> Result<ResearchDossiersListResponse, ClientError> {
+            let (status, text) = self.send(
+                self.http
+                    .get(url_for(&self.base, "/research/dossiers"))
+                    .query(&dossier_list_query(limit)),
+            )?;
+            decode(status, &text)
+        }
+
+        /// `GET /api/v2/research/dossiers/{id}`.
+        pub fn research_dossier(&self, id: &str) -> Result<ResearchDossierResponse, ClientError> {
+            let path = format!("/research/dossiers/{}", encode_path_segment(id));
+            let (status, text) = self.send(self.http.get(url_for(&self.base, &path)))?;
+            decode(status, &text)
         }
     }
 }
