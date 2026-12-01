@@ -29,7 +29,7 @@ the client keeps consistent with its ledger.
   (no `portfolio_cash_ledger` table): closed by this plan, now that the web UI is a producer.
 - Consumer: `tantra-ui-web` gap 0090 (portfolio SSOT migration), root plan 0024 Phase 4.
 - Not covered: time-series risk (Sharpe, volatility, VaR/CVaR, beta, correlations) on
-  `/portfolios/{id}/risk`, filed as gap [0050](../gaps/0050-portfolio-time-series-risk-metrics.md).
+  `/portfolios/{id}/risk`, filed as gap 0050 (closed; see `docs/gaps/README.md`).
 
 ## 2. Component Specifications & Phases
 
