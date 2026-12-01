@@ -34,6 +34,8 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0049](0049-attested-data-refs-on-dossier-sink.md) | Agent-checked data refs downgraded to `partial_unavailable` on dossier store; `DossierSinkPort` cannot carry attested refs (medium; blocked on tantra-agent gap 0027; split from 0045 item 2) | `tantra-runtime-api-rest` `dossiers.rs`/`dossier_sink.rs`, tantra-agent-core `DossierSinkPort` |
 | [0044](0044-cashflow-backtest-follow-ups.md) | Cash-flow backtest follow-ups: core + swing rotation, named baskets, `FeeSchedulePort` fees, same-instant pricing, Python `on_cashflow` parity | `tantra-runtime-strategy`, `tantra-runtime-api-rest`, `tantra-runtime-backtest` | Open (2026-11-29), medium, plan 0014 (implemented) |
 
+| [0046](0046-derivatives-lab-oi-timeseries-and-futures-cycle-endpoints.md) | Missing `/api/v2/options/oi-timeseries` and `/api/v2/futures/buildup-cycle` REST & MCP endpoints for Derivatives Labs (`Options Lab` & `Futures Lab`) | `tantra-runtime-api`, `tantra-runtime-api-rest` | Open (2026-11-30), medium; paired with `tantra-market` gap `0020` & `tantra-data` gap `0037` |
+
 ## Closed Gaps
 | # | Title | Target Scope | Closed In |
 |---|---|---|---|
