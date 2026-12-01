@@ -124,6 +124,14 @@ fn store_failure(error: PortfolioError) -> axum::response::Response {
             ErrorDetail::new(ErrorCode::ValidationInvalidRequest, "invalid portfolio id")
                 .with_context(json!({"reason": "invalid_portfolio_id"})),
         ),
+        PortfolioError::Invalid { what } => failure(
+            StatusCode::BAD_REQUEST,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("invalid portfolio: {what}"),
+            )
+            .with_context(json!({"reason": "portfolio_invalid"})),
+        ),
         PortfolioError::NotFound => failure(
             StatusCode::NOT_FOUND,
             ErrorDetail::new(ErrorCode::NotFound, "portfolio not found")

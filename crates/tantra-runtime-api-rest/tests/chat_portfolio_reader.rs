@@ -102,6 +102,7 @@ fn stored_doc() -> PortfolioDocument {
             greeks: None,
         }],
         trades: vec![],
+        ..PortfolioDocument::default()
     }
 }
 

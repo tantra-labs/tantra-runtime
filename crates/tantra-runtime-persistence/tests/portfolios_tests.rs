@@ -5,14 +5,16 @@ use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tantra_core::{
-    Currency, Exchange, FillReport, InstrumentId, Money, OrderSide, PortfolioGreeks, PortfolioMode,
-    PortfolioPosition, PortfolioSource, PositionSide, Price, Quantity,
+    Currency, Exchange, FillReport, InstrumentId, Money, OrderSide, OrderStatus, OrderType,
+    PortfolioGreeks, PortfolioMode, PortfolioPosition, PortfolioSource, PositionSide, Price,
+    Quantity,
 };
 use tantra_ledger::portfolio::Product;
 use tantra_runtime_persistence::{
-    DEFAULT_PORTFOLIO_ID, Database, MAX_PORTFOLIOS_PER_USER, PortfolioAccountRecord,
-    PortfolioDocument, PortfolioError, PortfolioHeldPosition, PortfolioRepository,
-    SqlxPortfolioStore, migrate,
+    CashEntryKind, CashLedgerEntry, DEFAULT_PORTFOLIO_ID, Database, MAX_PORTFOLIOS_PER_USER,
+    ManualOrderRecord, PortfolioAccountRecord, PortfolioDocument, PortfolioDocumentMeta,
+    PortfolioError, PortfolioHeldPosition, PortfolioRepository, SqlxPortfolioStore, TargetWeight,
+    check_counts, migrate,
 };
 
 async fn store() -> (Database, SqlxPortfolioStore) {
@@ -138,6 +140,7 @@ fn sample() -> PortfolioDocument {
             ),
         ],
         trades: vec![trade("f1"), trade("f2")],
+        ..PortfolioDocument::default()
     }
 }
 
@@ -437,4 +440,147 @@ async fn portfolio_count_is_limited_per_user() {
     changed.trades.clear();
     store.put("alice", "p0", 1, changed, at()).await.unwrap();
     store.put("bob", "extra", 0, sample(), at()).await.unwrap();
+}
+
+fn extras_doc() -> PortfolioDocument {
+    let inst = |s: &str| InstrumentId::try_new(Exchange::Nse, s).unwrap();
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+    PortfolioDocument {
+        meta: PortfolioDocumentMeta {
+            name: "Growth".to_owned(),
+            workspace_id: Some("ws1".to_owned()),
+            description: Some("long term".to_owned()),
+            kind: Some("paper".to_owned()),
+            benchmark: Some("NIFTY50".to_owned()),
+            risk_profile_id: Some("rp1".to_owned()),
+            starting_capital: Some(dec!(100000.00)),
+            fractional_units: true,
+            target_weights: vec![TargetWeight {
+                instrument: inst("INFY"),
+                weight_pct: dec!(12.50),
+            }],
+        },
+        cash_ledger: vec![
+            CashLedgerEntry {
+                id: "c1".to_owned(),
+                date: day(1),
+                kind: CashEntryKind::Deposit,
+                instrument: None,
+                amount: dec!(5000.00),
+                note: Some("seed".to_owned()),
+            },
+            CashLedgerEntry {
+                id: "c2".to_owned(),
+                date: day(2),
+                kind: CashEntryKind::Dividend,
+                instrument: Some(inst("INFY")),
+                amount: dec!(42.50),
+                note: None,
+            },
+        ],
+        orders: vec![
+            ManualOrderRecord {
+                id: "o1".to_owned(),
+                instrument: inst("INFY"),
+                side: OrderSide::Buy,
+                order_type: OrderType::Limit(Price::try_new(dec!(1500.50)).unwrap()),
+                quantity: Quantity::try_new(dec!(3)).unwrap(),
+                status: OrderStatus::New,
+                created_on: day(3),
+                filled_on: None,
+                filled_price: None,
+            },
+            ManualOrderRecord {
+                id: "o2".to_owned(),
+                instrument: inst("TCS"),
+                side: OrderSide::Sell,
+                order_type: OrderType::Market,
+                quantity: Quantity::try_new(dec!(1.5)).unwrap(),
+                status: OrderStatus::Filled,
+                created_on: day(4),
+                filled_on: Some(day(5)),
+                filled_price: Some(Price::try_new(dec!(3900.25)).unwrap()),
+            },
+        ],
+        ..PortfolioDocument::default()
+    }
+}
+
+#[tokio::test]
+async fn extras_round_trip_and_list_shows_name() {
+    let (_db, store) = store().await;
+    let put = store
+        .put("alice", "growth", 0, extras_doc(), at())
+        .await
+        .unwrap();
+    let got = store.get("alice", "growth").await.unwrap();
+    assert_eq!(got, put);
+    assert_eq!(got.meta, extras_doc().meta);
+    assert_eq!(got.cash_ledger, extras_doc().cash_ledger);
+    assert_eq!(got.orders, extras_doc().orders);
+    assert_eq!(got.meta.starting_capital.unwrap().to_string(), "100000.00");
+    let metas = store.list("alice").await.unwrap();
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].name, "Growth");
+    assert_eq!(metas[0].workspace_id.as_deref(), Some("ws1"));
+}
+
+#[tokio::test]
+async fn extras_update_replaces_rows_and_meta() {
+    let (_db, store) = store().await;
+    let first = store
+        .put("alice", "growth", 0, extras_doc(), at())
+        .await
+        .unwrap();
+    let mut second = extras_doc();
+    second.revision = first.revision;
+    second.meta.name = "Growth v2".to_owned();
+    second.cash_ledger.truncate(1);
+    second.orders[0].status = OrderStatus::Cancelled;
+    second.orders.truncate(1);
+    let stored = store
+        .put("alice", "growth", first.revision, second.clone(), at())
+        .await
+        .unwrap();
+    let got = store.get("alice", "growth").await.unwrap();
+    assert_eq!(got, stored);
+    assert_eq!(got.meta.name, "Growth v2");
+    assert_eq!(got.cash_ledger, second.cash_ledger);
+    assert_eq!(got.orders, second.orders);
+    let metas = store.list("alice").await.unwrap();
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].name, "Growth v2");
+}
+
+#[test]
+fn check_counts_rejects_bad_cash_amount_and_long_name() {
+    let mut doc = extras_doc();
+    doc.cash_ledger[0].amount = dec!(0);
+    assert!(matches!(
+        check_counts(&doc),
+        Err(PortfolioError::Invalid { .. })
+    ));
+    let mut doc = extras_doc();
+    doc.orders[0].id = String::new();
+    assert!(matches!(
+        check_counts(&doc),
+        Err(PortfolioError::Invalid { .. })
+    ));
+    let mut doc = extras_doc();
+    doc.meta.name = "x".repeat(129);
+    assert!(matches!(
+        check_counts(&doc),
+        Err(PortfolioError::TooLarge { .. })
+    ));
+    assert!(check_counts(&extras_doc()).is_ok());
+}
+
+#[test]
+fn legacy_document_json_gets_extras_defaults() {
+    let doc: PortfolioDocument =
+        serde_json::from_str(r#"{"revision":0,"base_currency":"Inr","accounts":[],"trades":[]}"#)
+            .unwrap();
+    assert_eq!(doc.meta, PortfolioDocumentMeta::default());
+    assert!(doc.cash_ledger.is_empty());
+    assert!(doc.orders.is_empty());
 }

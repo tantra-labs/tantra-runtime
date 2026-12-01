@@ -174,6 +174,8 @@ fn list_metas(dir: &Path, user: &str) -> Result<Vec<PortfolioMeta>> {
             portfolio_id,
             revision: doc.revision,
             base_currency: doc.base_currency,
+            name: doc.meta.name,
+            workspace_id: doc.meta.workspace_id,
         });
     }
     metas.sort_by(|a, b| a.portfolio_id.cmp(&b.portfolio_id));

@@ -90,6 +90,14 @@ fn store_failure(error: PortfolioError) -> Response {
                 "current": current,
             })),
         ),
+        PortfolioError::Invalid { what } => failure(
+            StatusCode::BAD_REQUEST,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("invalid portfolio: {what}"),
+            )
+            .with_context(json!({"reason": "portfolio_invalid"})),
+        ),
         PortfolioError::TooLarge { what } => failure(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorDetail::new(
@@ -257,6 +265,8 @@ pub(crate) async fn list_portfolios(
                     portfolio_id: m.portfolio_id,
                     revision: m.revision,
                     base_currency: m.base_currency,
+                    name: m.name,
+                    workspace_id: m.workspace_id,
                 })
                 .collect(),
         }),

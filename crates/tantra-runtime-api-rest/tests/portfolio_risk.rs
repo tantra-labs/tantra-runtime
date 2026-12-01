@@ -83,6 +83,7 @@ fn doc(cash: Decimal) -> PortfolioDocument {
             ),
         ],
         trades: vec![],
+        ..PortfolioDocument::default()
     }
 }
 

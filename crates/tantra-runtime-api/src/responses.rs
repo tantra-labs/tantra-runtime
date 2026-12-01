@@ -252,6 +252,12 @@ pub struct PortfolioMetaDto {
     pub revision: u64,
     /// Base currency of the portfolio.
     pub base_currency: Currency,
+    /// Display name from the portfolio metadata (empty when unset).
+    #[serde(default)]
+    pub name: String,
+    /// Workspace the portfolio belongs to, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 /// `GET /portfolios` response: the caller's stored portfolios, sorted by id.

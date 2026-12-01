@@ -13,8 +13,9 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tantra_core::{
-    Currency, FillReport as Trade, Money, PortfolioGreeks, PortfolioMode,
-    PortfolioPosition as Position, PortfolioSource, Price, Quantity,
+    Currency, FillReport as Trade, InstrumentId, Money, OrderSide, OrderStatus, OrderType,
+    PortfolioGreeks, PortfolioMode, PortfolioPosition as Position, PortfolioSource, Price,
+    Quantity,
 };
 use tantra_ledger::portfolio::Product;
 
@@ -28,6 +29,18 @@ pub const MAX_POSITIONS_PER_ACCOUNT: usize = 5_000;
 
 /// Most trade-history records one portfolio may hold.
 pub const MAX_TRADES: usize = 100_000;
+
+/// Most cash-ledger entries one portfolio may hold.
+pub const MAX_CASH_ENTRIES: usize = 100_000;
+
+/// Most manual order records one portfolio may hold.
+pub const MAX_ORDERS: usize = 10_000;
+
+/// Longest portfolio display name, in characters.
+pub const MAX_NAME_LEN: usize = 128;
+
+/// Longest cash-entry / order record id, in bytes.
+pub const MAX_RECORD_ID_LEN: usize = 64;
 
 /// The portfolio id every caller's single portfolio uses until multiple portfolios arrive.
 pub const DEFAULT_PORTFOLIO_ID: &str = "default";
@@ -54,6 +67,12 @@ pub enum PortfolioError {
         expected: u64,
         /// Revision currently stored.
         current: u64,
+    },
+    /// A record in the document is malformed (empty or over-long id, non-positive amount).
+    #[error("invalid portfolio: {what}")]
+    Invalid {
+        /// What is wrong.
+        what: String,
     },
     /// The portfolio exceeds a size or count limit; `what` names the limit.
     #[error("portfolio too large: {what}")]
@@ -135,6 +154,102 @@ pub struct PortfolioAccountRecord {
     pub greeks: Option<PortfolioGreeks>,
 }
 
+/// A target allocation weight for one instrument.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TargetWeight {
+    /// The instrument the weight applies to.
+    pub instrument: InstrumentId,
+    /// Target weight in percent of portfolio value.
+    pub weight_pct: Decimal,
+}
+
+/// Descriptive metadata of a portfolio (name, workspace, benchmark, targets).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortfolioDocumentMeta {
+    /// Display name.
+    pub name: String,
+    /// Workspace the portfolio belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Free-text description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Free-form portfolio kind (e.g. "paper", "live").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Benchmark symbol or index name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub benchmark: Option<String>,
+    /// Risk profile this portfolio is governed by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_profile_id: Option<String>,
+    /// Capital the portfolio started with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starting_capital: Option<Decimal>,
+    /// Whether fractional units may be held.
+    pub fractional_units: bool,
+    /// Target allocation weights.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub target_weights: Vec<TargetWeight>,
+}
+
+/// The kind of a cash-ledger entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CashEntryKind {
+    /// Cash put into the portfolio.
+    Deposit,
+    /// Cash taken out of the portfolio.
+    Withdrawal,
+    /// Dividend received.
+    Dividend,
+}
+
+/// One cash-ledger entry (deposit, withdrawal or dividend).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CashLedgerEntry {
+    /// Stable entry id within the portfolio.
+    pub id: String,
+    /// Date of the entry.
+    pub date: chrono::NaiveDate,
+    /// What kind of entry this is.
+    pub kind: CashEntryKind,
+    /// The instrument a dividend relates to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<InstrumentId>,
+    /// Positive amount, in the portfolio's base currency.
+    pub amount: Decimal,
+    /// Free-text note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One manually recorded order in the portfolio's blotter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManualOrderRecord {
+    /// Stable order id within the portfolio.
+    pub id: String,
+    /// The instrument ordered.
+    pub instrument: InstrumentId,
+    /// Buy or sell.
+    pub side: OrderSide,
+    /// Market, limit, stop-loss or stop-limit.
+    pub order_type: OrderType,
+    /// Ordered quantity.
+    pub quantity: Quantity,
+    /// Current order status.
+    pub status: OrderStatus,
+    /// Date the order was created.
+    pub created_on: chrono::NaiveDate,
+    /// Date the order was filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled_on: Option<chrono::NaiveDate>,
+    /// Price the order was filled at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled_price: Option<Price>,
+}
+
 /// The durable per-user portfolio: the state valuation runs over (ADR 0032 §5).
 ///
 /// It is not a valued snapshot: no marks and no `as_of` live here, so a mark refresh revalues
@@ -150,6 +265,12 @@ pub struct PortfolioDocument {
     pub accounts: Vec<PortfolioAccountRecord>,
     /// The user's trade history.
     pub trades: Vec<Trade>,
+    /// Descriptive metadata.
+    pub meta: PortfolioDocumentMeta,
+    /// Deposits, withdrawals and dividends.
+    pub cash_ledger: Vec<CashLedgerEntry>,
+    /// Manually recorded orders.
+    pub orders: Vec<ManualOrderRecord>,
 }
 
 impl Default for PortfolioDocument {
@@ -160,6 +281,9 @@ impl Default for PortfolioDocument {
             base_currency: Currency::Inr,
             accounts: Vec::new(),
             trades: Vec::new(),
+            meta: PortfolioDocumentMeta::default(),
+            cash_ledger: Vec::new(),
+            orders: Vec::new(),
         }
     }
 }
@@ -187,9 +311,15 @@ pub struct PortfolioMeta {
     pub revision: u64,
     /// Base currency of the portfolio.
     pub base_currency: Currency,
+    /// Display name from the document metadata.
+    pub name: String,
+    /// Workspace from the document metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
-/// Check the count limits ([`MAX_ACCOUNTS`], [`MAX_POSITIONS_PER_ACCOUNT`], [`MAX_TRADES`]).
+/// Check the count limits ([`MAX_ACCOUNTS`], [`MAX_POSITIONS_PER_ACCOUNT`], [`MAX_TRADES`], …)
+/// (`TooLarge`) and the record rules for cash entries and orders (`Invalid`).
 pub fn check_counts(document: &PortfolioDocument) -> Result<()> {
     let too_large = |what: String| Err(PortfolioError::TooLarge { what });
     if document.accounts.len() > MAX_ACCOUNTS {
@@ -206,6 +336,37 @@ pub fn check_counts(document: &PortfolioDocument) -> Result<()> {
     }
     if document.trades.len() > MAX_TRADES {
         return too_large(format!("more than {MAX_TRADES} trades"));
+    }
+    if document.cash_ledger.len() > MAX_CASH_ENTRIES {
+        return too_large(format!("more than {MAX_CASH_ENTRIES} cash entries"));
+    }
+    if document.orders.len() > MAX_ORDERS {
+        return too_large(format!("more than {MAX_ORDERS} orders"));
+    }
+    if document.meta.target_weights.len() > MAX_POSITIONS_PER_ACCOUNT {
+        return too_large(format!(
+            "more than {MAX_POSITIONS_PER_ACCOUNT} target weights"
+        ));
+    }
+    if document.meta.name.chars().count() > MAX_NAME_LEN {
+        return too_large(format!("name longer than {MAX_NAME_LEN} characters"));
+    }
+    let bad_id = |id: &str| id.is_empty() || id.len() > MAX_RECORD_ID_LEN;
+    if document.cash_ledger.iter().any(|e| bad_id(&e.id))
+        || document.orders.iter().any(|o| bad_id(&o.id))
+    {
+        return Err(PortfolioError::Invalid {
+            what: format!("cash entry or order id empty or longer than {MAX_RECORD_ID_LEN} bytes"),
+        });
+    }
+    if document
+        .cash_ledger
+        .iter()
+        .any(|e| e.amount <= Decimal::ZERO)
+    {
+        return Err(PortfolioError::Invalid {
+            what: "cash entry amount must be positive".to_owned(),
+        });
     }
     Ok(())
 }
@@ -286,6 +447,9 @@ struct RawDoc {
     accounts: Vec<AccountRow>,
     lots: Vec<LotRow>,
     trades: Vec<String>,
+    meta: String,
+    cash_ledger: Vec<String>,
+    orders: Vec<String>,
 }
 
 /// A document flattened into rows, before binding.
@@ -294,21 +458,24 @@ struct Flat {
     accounts: Vec<AccountRow>,
     lots: Vec<LotRow>,
     trades: Vec<String>,
+    meta: String,
+    cash_ledger: Vec<String>,
+    orders: Vec<String>,
 }
 
 /// Load the raw rows for `(caller, portfolio)` through `tx`; `None` when there is no parent row.
 macro_rules! load_raw {
     ($tx:ident, $caller:expr, $pid:expr) => {{
         async {
-            let head: Option<(i64, String)> = sqlx::query_as(
-                "SELECT revision, base_currency FROM portfolios \
+            let head: Option<(i64, String, String)> = sqlx::query_as(
+                "SELECT revision, base_currency, meta FROM portfolios \
                  WHERE caller_id = $1 AND portfolio_id = $2",
             )
             .bind($caller)
             .bind($pid)
             .fetch_optional(&mut *$tx)
             .await?;
-            let Some((revision, base_currency)) = head else {
+            let Some((revision, base_currency, meta)) = head else {
                 return Ok::<Option<RawDoc>, sqlx::Error>(None);
             };
             let accounts: Vec<AccountRow> = sqlx::query_as(
@@ -339,9 +506,28 @@ macro_rules! load_raw {
             .bind($pid)
             .fetch_all(&mut *$tx)
             .await?;
+            let cash_ledger: Vec<(String,)> = sqlx::query_as(
+                "SELECT entry FROM portfolio_cash_ledger \
+                 WHERE caller_id = $1 AND portfolio_id = $2 ORDER BY ordinal",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_all(&mut *$tx)
+            .await?;
+            let orders: Vec<(String,)> = sqlx::query_as(
+                "SELECT order_record FROM portfolio_orders \
+                 WHERE caller_id = $1 AND portfolio_id = $2 ORDER BY ordinal",
+            )
+            .bind($caller)
+            .bind($pid)
+            .fetch_all(&mut *$tx)
+            .await?;
             Ok(Some(RawDoc {
                 revision,
                 base_currency,
+                meta,
+                cash_ledger: cash_ledger.into_iter().map(|(f,)| f).collect(),
+                orders: orders.into_iter().map(|(f,)| f).collect(),
                 accounts,
                 lots,
                 trades: trades.into_iter().map(|(f,)| f).collect(),
@@ -432,7 +618,20 @@ fn flatten(document: &PortfolioDocument) -> Result<Flat> {
         .iter()
         .map(serde_json::to_string)
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let cash_ledger = document
+        .cash_ledger
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let orders = document
+        .orders
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Flat {
+        meta: serde_json::to_string(&document.meta)?,
+        cash_ledger,
+        orders,
         base_currency: enum_to_string(&document.base_currency)?,
         accounts,
         lots,
@@ -501,11 +700,26 @@ fn assemble(raw: RawDoc) -> Result<PortfolioDocument> {
         .iter()
         .map(|t| serde_json::from_str::<Trade>(t).map_err(|e| corrupt("trade", e)))
         .collect::<Result<Vec<_>>>()?;
+    let meta =
+        serde_json::from_str::<PortfolioDocumentMeta>(&raw.meta).map_err(|e| corrupt("meta", e))?;
+    let cash_ledger = raw
+        .cash_ledger
+        .iter()
+        .map(|t| serde_json::from_str::<CashLedgerEntry>(t).map_err(|e| corrupt("cash entry", e)))
+        .collect::<Result<Vec<_>>>()?;
+    let orders = raw
+        .orders
+        .iter()
+        .map(|t| serde_json::from_str::<ManualOrderRecord>(t).map_err(|e| corrupt("order", e)))
+        .collect::<Result<Vec<_>>>()?;
     Ok(PortfolioDocument {
         revision,
         base_currency: enum_from_string("base_currency", &raw.base_currency)?,
         accounts: accounts.into_iter().map(|(_, a)| a).collect(),
         trades,
+        meta,
+        cash_ledger,
+        orders,
     })
 }
 
@@ -609,12 +823,12 @@ impl PortfolioRepository for SqlxPortfolioStore {
             let flat = flatten(&document)?;
 
             let parent_sql = if exists {
-                "UPDATE portfolios SET revision = $3, base_currency = $4, updated_at = $5 \
-                 WHERE caller_id = $1 AND portfolio_id = $2"
+                "UPDATE portfolios SET revision = $3, base_currency = $4, updated_at = $5, \
+                 meta = $6 WHERE caller_id = $1 AND portfolio_id = $2"
             } else {
                 "INSERT INTO portfolios \
-                 (caller_id, portfolio_id, revision, base_currency, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5)"
+                 (caller_id, portfolio_id, revision, base_currency, updated_at, meta) \
+                 VALUES ($1, $2, $3, $4, $5, $6)"
             };
             let parent = sqlx::query(parent_sql)
                 .bind(user_id)
@@ -622,6 +836,7 @@ impl PortfolioRepository for SqlxPortfolioStore {
                 .bind(next_db)
                 .bind(&flat.base_currency)
                 .bind(at)
+                .bind(&flat.meta)
                 .execute(&mut *tx)
                 .await;
             match parent {
@@ -640,6 +855,8 @@ impl PortfolioRepository for SqlxPortfolioStore {
                 "portfolio_tax_lots",
                 "portfolio_accounts",
                 "portfolio_trades",
+                "portfolio_cash_ledger",
+                "portfolio_orders",
             ] {
                 // Constant table names only; the key values are bound.
                 sqlx::query(&format!(
@@ -717,6 +934,30 @@ impl PortfolioRepository for SqlxPortfolioStore {
                 .execute(&mut *tx)
                 .await?;
             }
+            for (i, entry) in flat.cash_ledger.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO portfolio_cash_ledger (caller_id, portfolio_id, ordinal, entry) \
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(user_id)
+                .bind(pid)
+                .bind(ordinal(i)?)
+                .bind(entry)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for (i, record) in flat.orders.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO portfolio_orders (caller_id, portfolio_id, ordinal, order_record) \
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(user_id)
+                .bind(pid)
+                .bind(ordinal(i)?)
+                .bind(record)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
             Ok(document)
         })
@@ -726,9 +967,9 @@ impl PortfolioRepository for SqlxPortfolioStore {
         if !is_valid_user_id(user_id) {
             return Err(PortfolioError::InvalidUserId);
         }
-        let rows: Vec<(String, i64, String)> = with_executor!(&self.db, |ex| {
+        let rows: Vec<(String, i64, String, String)> = with_executor!(&self.db, |ex| {
             let rows = sqlx::query_as(
-                "SELECT portfolio_id, revision, base_currency FROM portfolios \
+                "SELECT portfolio_id, revision, base_currency, meta FROM portfolios \
                  WHERE caller_id = $1 ORDER BY portfolio_id",
             )
             .bind(user_id)
@@ -737,8 +978,12 @@ impl PortfolioRepository for SqlxPortfolioStore {
             Ok::<_, PortfolioError>(rows)
         })?;
         rows.into_iter()
-            .map(|(portfolio_id, revision, base)| {
+            .map(|(portfolio_id, revision, base, meta)| {
+                let meta = serde_json::from_str::<PortfolioDocumentMeta>(&meta)
+                    .map_err(|e| corrupt("meta", e))?;
                 Ok(PortfolioMeta {
+                    name: meta.name,
+                    workspace_id: meta.workspace_id,
                     portfolio_id,
                     revision: u64::try_from(revision).map_err(|e| corrupt("revision", e))?,
                     base_currency: enum_from_string("base_currency", &base)?,
@@ -786,6 +1031,8 @@ impl PortfolioRepository for SqlxPortfolioStore {
                 "portfolio_tax_lots",
                 "portfolio_accounts",
                 "portfolio_trades",
+                "portfolio_cash_ledger",
+                "portfolio_orders",
                 "portfolios",
             ] {
                 // Constant table names only; the key values are bound.

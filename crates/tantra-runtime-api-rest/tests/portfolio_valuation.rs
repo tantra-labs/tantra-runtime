@@ -129,6 +129,7 @@ fn sample_doc() -> PortfolioDocument {
             ),
         ],
         trades: vec![],
+        ..PortfolioDocument::default()
     }
 }
 
@@ -265,6 +266,7 @@ async fn routes_serve_valued_portfolio() {
             )],
         )],
         trades: vec![],
+        ..PortfolioDocument::default()
     };
     store
         .put("default", "default", 0, doc, chrono::Utc::now())
@@ -325,6 +327,7 @@ fn simple_doc() -> PortfolioDocument {
             )],
         )],
         trades: vec![],
+        ..PortfolioDocument::default()
     }
 }
 
@@ -488,4 +491,21 @@ async fn file_store_list_maps_default_and_ignores_other_users() {
         .collect();
     assert_eq!(ids, vec!["core".to_owned(), "default".to_owned()]);
     assert!(store.list("nobody").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn list_shows_meta_name_and_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = api_router_with(AppState::default().with_portfolios_dir(dir.path()));
+    let mut doc = simple_doc();
+    doc.meta.name = "Growth".to_owned();
+    doc.meta.workspace_id = Some("ws1".to_owned());
+    let body = serde_json::to_value(doc).unwrap();
+    let (status, put) = send(&app, "PUT", "/api/v2/portfolios/growth", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (status, list) = get(&app, "/api/v2/portfolios").await;
+    assert_eq!(status, StatusCode::OK);
+    let data = list.get("data").unwrap_or(&list);
+    assert_eq!(data["portfolios"][0]["name"], "Growth");
+    assert_eq!(data["portfolios"][0]["workspace_id"], "ws1");
 }

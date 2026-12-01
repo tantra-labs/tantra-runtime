@@ -1,6 +1,6 @@
 # 0015 — Portfolio document metadata, cash ledger and manual order blotter
 
-**Status**: Ready for Implementation (2026-12-01)
+**Status**: In Progress — Phases A and B done (2026-12-01); Phase C (the `tantra-ui-web` consumer) open
 
 ## 0. Executive Summary & Objective
 

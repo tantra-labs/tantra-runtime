@@ -4,7 +4,7 @@
 
 ## What's stubbed or hardcoded
 
-1. **No `portfolio_cash_ledger` table**: nothing produces cash-ledger entries yet. Add it with plan 0014 Phase C (`CashFlowSchedule` / `deposit_cash`), not as an empty table.
+1. ~~**No `portfolio_cash_ledger` table**~~ — resolved by plan 0015 Phase A: `PortfolioDocument.cash_ledger` (deposits, withdrawals, dividends) persists to `portfolio_cash_ledger`, produced by the web portfolio store.
 2. **No file → SQL import**: switching a deployment from the file backend to `TANTRA_DATABASE_URL` does not migrate existing `data/portfolios/*.json` documents.
 3. **Per-caller portfolio cap is soft on Postgres**: two concurrent creates under READ COMMITTED can both pass the `COUNT(*)` check (SQLite serializes writers). Add a per-caller advisory lock if the cap must be hard. The file backend counts only parseable files.
 4. **Postgres path compiled, not exercised**: tests run on SQLite in-memory only.
