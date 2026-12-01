@@ -2,7 +2,7 @@
 //!
 //! Serves live multi-expiry option-chain snapshots by joining [`InstrumentChainReader`]
 //! (contracts, top-of-book bid/ask quotes, and optional [`OpenInterestStore`] snapshots)
-//! with `tantra-market-pricing::BlackScholesModel` for implied volatility & Greeks.
+//! with `tantra-market-finance::pricing::BlackScholesModel` for implied volatility & Greeks.
 //! When no live contracts exist for an underlying, falls back deterministically to a
 //! Black-Scholes strike ladder over the latest spot price with `bid`/`ask` strictly `null`.
 
@@ -15,7 +15,7 @@ use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, Utc};
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tantra_core::{Exchange, InstrumentId, OptionType, Price};
-use tantra_market_pricing::{BlackScholesModel, PriceParams, PricingModel};
+use tantra_market_finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
 use tantra_market_store::{ChainContract, ChainReader as _, InstrumentChainReader};
 use tantra_runtime_api::options_chain::{
     OptionChainRowDto, OptionChainSource, OptionExpiryDto, OptionLegSnapshotDto, OptionsChainQuery,
