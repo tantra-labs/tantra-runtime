@@ -721,6 +721,54 @@ async fn send_capability_notice(
     }
 }
 
+/// Query params accepted on `GET /api/v2/acp`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcpQuery {
+    /// Workspace the connection's sessions are scoped to (same rules as [`ChatQuery`]).
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+/// Binds each ACP session to the authenticated caller in the shared [`SessionCallers`] registry.
+struct CallerAcpBinder {
+    callers: Arc<SessionCallers>,
+    caller: String,
+    scope: SessionScope,
+    /// Sessions this connection bound and has not released yet; `release_all` frees them even
+    /// when `serve` is aborted or panics before its own release pass.
+    bound: tokio::sync::Mutex<std::collections::HashSet<SessionId>>,
+}
+
+impl CallerAcpBinder {
+    /// Releases every binding this connection still holds.
+    async fn release_all(&self) {
+        let ids: Vec<SessionId> = self.bound.lock().await.drain().collect();
+        for id in ids {
+            self.callers.unregister(id).await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl tantra_agent_acp::SessionBinder for CallerAcpBinder {
+    fn scope(&self) -> SessionScope {
+        self.scope.clone()
+    }
+    async fn bind(&self, session: SessionId) -> bool {
+        let ok = self.callers.register(session, &self.caller).await;
+        if ok {
+            self.bound.lock().await.insert(session);
+        }
+        ok
+    }
+    async fn release(&self, session: SessionId) {
+        // Idempotent: only a binding still held is unregistered.
+        if self.bound.lock().await.remove(&session) {
+            self.callers.unregister(session).await;
+        }
+    }
+}
+
 /// `GET /api/v2/acp` — serves the Tantra chat agent over the Agent Client Protocol (newline-delimited
 /// JSON-RPC, one message per WebSocket text frame) with the runtime's full chat tool set.
 ///
@@ -729,7 +777,18 @@ pub async fn acp_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     caller: Caller,
+    Query(query): Query<AcpQuery>,
 ) -> Response {
+    // Same ambiguity guard as `chat_ws_handler`: `chat_scope_name` joins with '/'.
+    if query.workspace.as_deref().is_some_and(|w| w.contains('/')) {
+        return crate::market::error(
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                "workspace must not contain '/'",
+            )
+            .with_context(serde_json::json!({"reason": "invalid_workspace"})),
+        );
+    }
     let Some(chat) = state.chat.clone() else {
         return crate::market::error(
             ErrorDetail::new(
@@ -746,17 +805,26 @@ pub async fn acp_ws_handler(
                 .with_context(serde_json::json!({"reason": "acp_slots_exhausted"})),
         );
     };
+    let binder = Arc::new(CallerAcpBinder {
+        callers: chat.session_callers(),
+        scope: SessionScope::new(
+            chat_scope_name(&caller.0, query.workspace.as_deref()),
+            RuntimeMode::Live,
+        ),
+        caller: caller.0.clone(),
+        bound: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+    });
     tracing::info!(caller = %caller.0, "acp connection");
     ws.max_message_size(1 << 20)
         .max_frame_size(1 << 20)
         .on_upgrade(move |socket| async move {
-            run_acp_socket(socket, bridge).await;
+            run_acp_socket(socket, bridge, binder).await;
             drop(permit);
         })
 }
 
 /// Bridges one WebSocket to an in-process ACP `serve` loop over an in-memory duplex pipe.
-async fn run_acp_socket(socket: WebSocket, bridge: Arc<AcpBridge>) {
+async fn run_acp_socket(socket: WebSocket, bridge: Arc<AcpBridge>, binder: Arc<CallerAcpBinder>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let (srv, cli) = tokio::io::duplex(256 * 1024);
@@ -765,8 +833,10 @@ async fn run_acp_socket(socket: WebSocket, bridge: Arc<AcpBridge>) {
     let (mut sender, mut receiver) = socket.split();
 
     let host = Arc::clone(&bridge.host);
+    let serve_binder: Arc<dyn tantra_agent_acp::SessionBinder> = binder.clone();
     let mut agent = tokio::spawn(async move {
-        if let Err(e) = tantra_agent_acp::serve(host, srv_read, srv_write).await {
+        if let Err(e) = tantra_agent_acp::serve(host, srv_read, srv_write, Some(serve_binder)).await
+        {
             debug!("acp serve ended: {e}");
         }
     });
@@ -819,5 +889,16 @@ async fn run_acp_socket(socket: WebSocket, bridge: Arc<AcpBridge>) {
     }
     inbound.abort();
     outbound.abort();
-    agent.abort();
+    // Dropping the pipe ends gives `serve` EOF; let it finish so it releases the caller
+    // bindings of this connection's sessions, aborting only if it overstays.
+    // A handle that already completed in the `select!` must not be polled again.
+    if !agent.is_finished()
+        && tokio::time::timeout(std::time::Duration::from_secs(5), &mut agent)
+            .await
+            .is_err()
+    {
+        agent.abort();
+    }
+    // Backstop for an aborted or panicked `serve`: free whatever it did not release.
+    binder.release_all().await;
 }

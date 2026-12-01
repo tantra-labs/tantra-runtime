@@ -10,7 +10,7 @@
 4. **Postgres path compiled, not exercised**: tests run on SQLite in-memory only.
 5. **Decimals are TEXT on both backends** (exact value + scale round-trip), a deliberate departure from the crate's `DECIMAL(30,16)` convention.
 6. **Stored documents keep no tax lots or orders**: the chat reader (`chat_portfolio.rs`) answers `PortError::unavailable` for `tax_lots`/`orders` on `portfolio:<id>/<account>` accounts and reports `lots: []` on their positions; stored `updated_at` falls back to the latest trade time or the epoch.
-7. **ACP portfolio tools are refused**: ACP turns run with no session id and ACP sessions are not caller-bound, so `CallerPortfolioReader` refuses them (fail closed). Bind ACP connections to their `Caller` and pass a session id into `run_turn`. Design: `tantra-agent` gap 0017, "Caller-binding slice".
+7. ~~**ACP portfolio tools are refused**~~ — resolved 2026-12-01: `acp_ws_handler` binds every ACP session to its `Caller` through `CallerAcpBinder` (`tantra-agent` gap 0017 caller-binding slice), turns carry the session id, and bindings are released when the connection ends (with a backstop if `serve` is aborted).
 8. **Session registry release is not drop-guarded**: `handle_chat_socket` unregisters after its loop; a cancelled future leaks one entry of the 4096-entry `SessionCallers` registry (portfolio tools then refuse new sessions once full).
 9. **Caller ids are not validated against `/`**: `chat_scope_name` joins `caller/workspace`; workspaces with `/` are now refused, but a token id containing `/` can still alias another caller's scope name (the session-to-caller binding still refuses cross-caller portfolio reads).
 

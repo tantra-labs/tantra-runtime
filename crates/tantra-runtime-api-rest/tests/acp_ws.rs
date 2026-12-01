@@ -7,8 +7,11 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tantra_agent_core::SessionId;
 use tantra_agent_llm::ScriptedFakeLlm;
-use tantra_runtime_api_rest::{AppState, ChatRuntime, LlmProviderRegistry, api_router_with};
+use tantra_runtime_api_rest::{
+    AppState, ChatRuntime, DEFAULT_USER_ID, LlmProviderRegistry, api_router_with,
+};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, connect_async};
 
@@ -112,6 +115,72 @@ async fn test_acp_without_chat_returns_503() {
     match err {
         tokio_tungstenite::tungstenite::Error::Http(resp) => {
             assert_eq!(resp.status().as_u16(), 503);
+        }
+        other => panic!("expected HTTP error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_acp_session_is_bound_to_caller_and_released_on_close() {
+    let llm = Arc::new(ScriptedFakeLlm::new("default-llm"));
+    let registry = LlmProviderRegistry::new(llm, HashMap::new());
+    let chat = ChatRuntime::with_provider_registry(registry).expect("chat");
+    let callers = chat.session_callers();
+    let addr = serve(AppState::default().with_chat_agent(chat)).await;
+    let (mut ws, _) = connect_async(format!("ws://{addr}/api/v2/acp?workspace=w1"))
+        .await
+        .expect("connect");
+    call(
+        &mut ws,
+        1,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+    )
+    .await;
+    let (new, _) = call(
+        &mut ws,
+        2,
+        "session/new",
+        json!({"cwd":"/","mcpServers":[]}),
+    )
+    .await;
+    let sid = SessionId(
+        new["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .parse::<uuid::Uuid>()
+            .expect("uuid session id"),
+    );
+    assert_eq!(
+        callers.caller_of(sid).await.as_deref(),
+        Some(DEFAULT_USER_ID)
+    );
+
+    ws.close(None).await.expect("close");
+    drop(ws);
+    let mut released = false;
+    for _ in 0..50 {
+        if callers.caller_of(sid).await.is_none() {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(released, "binding must be released when the socket closes");
+}
+
+#[tokio::test]
+async fn test_acp_workspace_with_slash_is_refused() {
+    let llm = Arc::new(ScriptedFakeLlm::new("default-llm"));
+    let registry = LlmProviderRegistry::new(llm, HashMap::new());
+    let chat = ChatRuntime::with_provider_registry(registry).expect("chat");
+    let addr = serve(AppState::default().with_chat_agent(chat)).await;
+    let err = connect_async(format!("ws://{addr}/api/v2/acp?workspace=a%2Fb"))
+        .await
+        .expect_err("handshake must fail");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 422);
         }
         other => panic!("expected HTTP error, got {other:?}"),
     }
