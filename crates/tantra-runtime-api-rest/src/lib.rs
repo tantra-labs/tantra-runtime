@@ -66,6 +66,7 @@ pub mod orders;
 pub mod paper_serve;
 mod portfolio;
 mod portfolio_risk;
+mod portfolio_risk_series;
 mod portfolio_store;
 mod portfolio_valuation;
 mod profile;
@@ -125,6 +126,10 @@ pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};
 pub use mcp_route::{MAX_MCP_SESSIONS_PER_CALLER, McpSessions};
 pub use orders::OrderLedger;
 pub use portfolio_risk::{HeldBook, gross_book, held_book};
+pub use portfolio_risk_series::{
+    MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,
+    sample_covariance,
+};
 pub use portfolio_store::FilePortfolioStore;
 pub use portfolio_valuation::value_document;
 pub use profile_store::{DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source};

@@ -471,6 +471,7 @@ pub(crate) async fn get_portfolio_risk(
         unmarked_instruments: summary.unmarked_instruments.clone(),
         excluded_accounts: summary.excluded_accounts.clone(),
         cash_clamped: held.cash < Decimal::ZERO,
+        time_series: None,
     })
 }
 

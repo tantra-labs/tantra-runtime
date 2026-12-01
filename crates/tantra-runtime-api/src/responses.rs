@@ -7,7 +7,7 @@
 //! [`chrono::DateTime`]`<`[`chrono::Utc`]`>`.
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -813,6 +813,172 @@ pub struct UnderlyingWeightDto {
     pub weight: Decimal,
 }
 
+/// Look-back window of the time-series risk block (`tantra-runtime/docs/gaps/0050`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RiskRangeDto {
+    /// About three months (63 trading days).
+    #[serde(rename = "3M")]
+    M3,
+    /// About six months (126 trading days).
+    #[serde(rename = "6M")]
+    M6,
+    /// One year (252 trading days).
+    #[serde(rename = "1Y")]
+    Y1,
+    /// Two years (504 trading days).
+    #[serde(rename = "2Y")]
+    Y2,
+    /// Three years (756 trading days).
+    #[serde(rename = "3Y")]
+    Y3,
+    /// Five years (1260 trading days).
+    #[serde(rename = "5Y")]
+    Y5,
+}
+
+impl RiskRangeDto {
+    /// Trading days kept in the window.
+    #[must_use]
+    pub fn trading_days(self) -> usize {
+        match self {
+            Self::M3 => 63,
+            Self::M6 => 126,
+            Self::Y1 => 252,
+            Self::Y2 => 504,
+            Self::Y3 => 756,
+            Self::Y5 => 1260,
+        }
+    }
+
+    /// Calendar days to read bars back from `as_of`.
+    #[must_use]
+    pub fn lookback_days(self) -> i64 {
+        match self {
+            Self::M3 => 110,
+            Self::M6 => 210,
+            Self::Y1 => 400,
+            Self::Y2 => 780,
+            Self::Y3 => 1150,
+            Self::Y5 => 1900,
+        }
+    }
+
+    /// Parses the wire spelling (`3M`, `6M`, `1Y`, `2Y`, `3Y`, `5Y`).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "3M" => Some(Self::M3),
+            "6M" => Some(Self::M6),
+            "1Y" => Some(Self::Y1),
+            "2Y" => Some(Self::Y2),
+            "3Y" => Some(Self::Y3),
+            "5Y" => Some(Self::Y5),
+            _ => None,
+        }
+    }
+}
+
+/// A metric that could not be computed, with a `code: message` reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MetricUnavailableDto {
+    /// Metric name.
+    pub metric: String,
+    /// Reason (`code: message`).
+    pub reason: String,
+}
+
+/// An instrument left out of the time-series math.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExcludedInstrumentDto {
+    /// The excluded instrument.
+    pub instrument: InstrumentId,
+    /// Reason (`code: message`).
+    pub reason: String,
+}
+
+/// Per-holding time-series risk attribution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HoldingRiskAttributionDto {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Signed weight, renormalized over included instruments (`sum |w| = 1`).
+    pub weight: Decimal,
+    /// Euler share of portfolio variance.
+    pub risk_share: Option<Decimal>,
+    /// Annualized volatility.
+    pub volatility: Option<Decimal>,
+    /// Maximum drawdown (positive fraction).
+    pub max_drawdown: Option<Decimal>,
+    /// Beta against the benchmark.
+    pub beta: Option<Decimal>,
+    /// Annualized return.
+    pub annual_return: Option<Decimal>,
+    /// Why a metric is missing, when one is.
+    pub unavailable_reason: Option<String>,
+}
+
+/// Correlation matrix over the included instruments (diagonal is 1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CorrelationMatrixDto {
+    /// Row/column instruments.
+    pub symbols: Vec<InstrumentId>,
+    /// Pearson correlations; `None` when undefined.
+    pub values: Vec<Vec<Option<Decimal>>>,
+}
+
+/// Time-series risk of the portfolio at constant current weights (`tantra-runtime/docs/gaps/0050`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TimeSeriesRiskDto {
+    /// Requested window.
+    pub range: RiskRangeDto,
+    /// Last date of the window.
+    pub as_of: NaiveDate,
+    /// Aligned daily closes used.
+    pub observation_days: u32,
+    /// False when nothing could be computed.
+    pub available: bool,
+    /// Why not available.
+    pub unavailable_reason: Option<String>,
+    /// Annualized return.
+    pub annual_return: Option<Decimal>,
+    /// Sharpe ratio (rf = 0, 252 periods).
+    pub sharpe_ratio: Option<Decimal>,
+    /// Annualized volatility.
+    pub volatility: Option<Decimal>,
+    /// Maximum drawdown.
+    pub max_drawdown: Option<Decimal>,
+    /// 95% historical VaR (positive loss).
+    pub value_at_risk_95: Option<Decimal>,
+    /// 95% historical CVaR (positive loss).
+    pub conditional_value_at_risk_95: Option<Decimal>,
+    /// Beta against the benchmark.
+    pub beta: Option<Decimal>,
+    /// Annualized tracking error.
+    pub tracking_error: Option<Decimal>,
+    /// Annual return minus benchmark annual return.
+    pub excess_return: Option<Decimal>,
+    /// Best daily return.
+    pub best_day: Option<Decimal>,
+    /// Worst daily return.
+    pub worst_day: Option<Decimal>,
+    /// Resolved benchmark.
+    pub benchmark: Option<InstrumentId>,
+    /// Benchmark as requested.
+    pub benchmark_requested: String,
+    /// Whether benchmark metrics were computed.
+    pub benchmark_available: bool,
+    /// Human-readable benchmark status.
+    pub benchmark_metrics_unavailable_reason: String,
+    /// Metrics that could not be computed.
+    pub metric_notes: Vec<MetricUnavailableDto>,
+    /// Per-holding attribution, largest absolute weight first.
+    pub attribution: Vec<HoldingRiskAttributionDto>,
+    /// Correlation matrix, when at least two instruments are included.
+    pub correlations: Option<CorrelationMatrixDto>,
+    /// Instruments left out, with reasons.
+    pub excluded_instruments: Vec<ExcludedInstrumentDto>,
+}
+
 /// `GET /portfolios/{id}/risk` response: concentration of the live-marked book, weighting shorts
 /// by gross exposure (`tantra-ledger/docs/gaps/0025`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -849,6 +1015,9 @@ pub struct PortfolioRiskResponse {
     pub excluded_accounts: Vec<String>,
     /// True when negative cash was clamped to zero for the weights.
     pub cash_clamped: bool,
+    /// Time-series risk block; present only when `?range=` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_series: Option<TimeSeriesRiskDto>,
 }
 
 /// One proposed trade of `POST /portfolios/{id}/impact`.

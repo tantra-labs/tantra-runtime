@@ -79,25 +79,27 @@ pub use profile::{
 pub use requests::{
     BacktestEventsQuery, BacktestRequest, BarsIngestRequest, BarsQuery, DepthQuery,
     InstrumentsQuery, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
-    QuotesQuery, ScreenerQuery, StrategiesRequest, SweepRequest, TradingStateRequest,
+    PortfolioRiskQuery, QuotesQuery, ScreenerQuery, StrategiesRequest, SweepRequest,
+    TradingStateRequest,
 };
 pub use responses::{
     AuditEntry, BacktestMetrics, BacktestResponse, BacktestStatus, BarsIngestResponse,
     BarsResponse, CapabilitiesResponse, CompiledStrategy, ConcentrationEntry,
-    ConcentrationRiskResponse, DepthLevel, DepthResponse, DossierServerCheckDto,
-    EquityCurveSummary, EquityPoint, FeeEntry, FeeTypeSummary, FeesReportResponse, FillEntry,
-    GateInstrumentWeightDto, GateReportDto, GateSectorWeightDto, ImpactTradeDto,
-    InstrumentWeightDto, InstrumentsResponse, LedgerEntry, LedgerHistoryResponse,
+    ConcentrationRiskResponse, CorrelationMatrixDto, DepthLevel, DepthResponse,
+    DossierServerCheckDto, EquityCurveSummary, EquityPoint, ExcludedInstrumentDto, FeeEntry,
+    FeeTypeSummary, FeesReportResponse, FillEntry, GateInstrumentWeightDto, GateReportDto,
+    GateSectorWeightDto, HoldingRiskAttributionDto, ImpactTradeDto, InstrumentWeightDto,
+    InstrumentsResponse, LedgerEntry, LedgerHistoryResponse, MetricUnavailableDto,
     OrderFillsResponse, OrdersResponse, PortfolioAccountsResponse, PortfolioDeletedResponse,
     PortfolioHoldingsResponse, PortfolioImpactRequest, PortfolioImpactResponse, PortfolioMetaDto,
     PortfolioPositionsResponse, PortfolioRiskResponse, PortfolioSnapshotsResponse,
     PortfolioSummaryResponse, PortfolioValueChartResponse, PortfoliosListResponse,
     PositionAuditTrailResponse, PositionsResponse, QuotesResponse, ResearchDossierMetaDto,
-    ResearchDossierResponse, ResearchDossiersListResponse, RunStatus, ScreenerResponse,
-    ScreenerResultRow, SnapshotEntry, StrategiesResponse, StreamFrame, SweepReportResponse,
-    SweepResponse, SweepStatus, TaxReportResponse, TaxReportSummary, TaxTransaction,
-    TradesResponse, TradingStateChange, TradingStateResponse, UnderlyingWeightDto, WACEntry,
-    WeightedAverageCostResponse,
+    ResearchDossierResponse, ResearchDossiersListResponse, RiskRangeDto, RunStatus,
+    ScreenerResponse, ScreenerResultRow, SnapshotEntry, StrategiesResponse, StreamFrame,
+    SweepReportResponse, SweepResponse, SweepStatus, TaxReportResponse, TaxReportSummary,
+    TaxTransaction, TimeSeriesRiskDto, TradesResponse, TradingStateChange, TradingStateResponse,
+    UnderlyingWeightDto, WACEntry, WeightedAverageCostResponse,
 };
 pub use run_id::{RunId, RunIdError, RunIdGenerator};
 pub use run_ports::{JournalWriter, RunExecutor, RunJob, RunOutcome};

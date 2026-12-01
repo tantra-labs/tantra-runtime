@@ -57,6 +57,21 @@ pub struct BarsQuery {
     pub to: Option<String>,
 }
 
+/// `GET /portfolios/{id}/risk` query parameters (`tantra-runtime/docs/gaps/0050`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioRiskQuery {
+    /// Window (`3M|6M|1Y|2Y|3Y|5Y`); omitted means no time-series block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Benchmark instrument id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub benchmark: Option<String>,
+    /// Last date of the window; defaults to today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<chrono::NaiveDate>,
+}
+
 /// `GET /screener/scans` query parameters.
 ///
 /// The structured values are JSON text inside the query string, so the whole request is one
