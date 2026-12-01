@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::portfolio_risk_series::{MAX_RISK_HOLDINGS, RiskSeriesInput, compute_time_series_risk};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -29,11 +30,12 @@ use tantra_ledger_allocation::concentration::{
 };
 use tantra_risk::{ConcentrationInput, ProposedExposure, evaluate_concentration};
 use tantra_runtime_api::{
-    ErrorCode, ErrorDetail, GateInstrumentWeightDto, GateReportDto, GateSectorWeightDto,
-    ImpactTradeDto, InstrumentWeightDto, PortfolioAccountsResponse, PortfolioDeletedResponse,
-    PortfolioHoldingsResponse, PortfolioImpactRequest, PortfolioImpactResponse, PortfolioMetaDto,
-    PortfolioPositionsResponse, PortfolioRiskResponse, PortfolioSummaryResponse,
-    PortfoliosListResponse, UnderlyingWeightDto,
+    ErrorCode, ErrorDetail, ExcludedInstrumentDto, GateInstrumentWeightDto, GateReportDto,
+    GateSectorWeightDto, ImpactTradeDto, InstrumentWeightDto, PortfolioAccountsResponse,
+    PortfolioDeletedResponse, PortfolioHoldingsResponse, PortfolioImpactRequest,
+    PortfolioImpactResponse, PortfolioMetaDto, PortfolioPositionsResponse, PortfolioRiskQuery,
+    PortfolioRiskResponse, PortfolioSummaryResponse, PortfoliosListResponse, RiskRangeDto,
+    TimeSeriesRiskDto, UnderlyingWeightDto,
 };
 use tracing::{debug, error};
 
@@ -196,9 +198,21 @@ pub(crate) async fn summary_for(
     user: &str,
     portfolio_id: &str,
 ) -> Result<PortfolioSummaryResponse, Response> {
+    summary_and_doc_for(state, user, portfolio_id)
+        .await
+        .map(|(_, summary)| summary)
+}
+
+/// Like [`summary_for`], also returning the stored document (for its metadata).
+pub(crate) async fn summary_and_doc_for(
+    state: &AppState,
+    user: &str,
+    portfolio_id: &str,
+) -> Result<(PortfolioDocument, PortfolioSummaryResponse), Response> {
     let doc = stored_document_for(state, user, portfolio_id).await?;
     let marks = marks_for(state, &doc).await;
-    Ok(value_document(&doc, &marks))
+    let summary = value_document(&doc, &marks);
+    Ok((doc, summary))
 }
 
 /// `GET /portfolio`: the caller's valued snapshot, with totals.
@@ -424,10 +438,24 @@ pub(crate) async fn get_portfolio_risk(
     State(state): State<Arc<AppState>>,
     caller: Caller,
     Path(id): Path<String>,
+    crate::ApiQuery(query): crate::ApiQuery<PortfolioRiskQuery>,
 ) -> Response {
-    let summary = match summary_for(&state, &caller.0, &id).await {
-        Ok(s) => s,
+    let (doc, summary) = match summary_and_doc_for(&state, &caller.0, &id).await {
+        Ok(v) => v,
         Err(response) => return response,
+    };
+    let range = match query.range.as_deref() {
+        None => None,
+        Some(raw) => match RiskRangeDto::parse(raw) {
+            Some(r) => Some(r),
+            None => {
+                return crate::market::unprocessable(crate::experimental_analysis::invalid_field(
+                    "range",
+                    "invalid_range",
+                    format!("range must be one of 3M, 6M, 1Y, 2Y, 3Y, 5Y, got {raw}"),
+                ));
+            }
+        },
     };
     let today = chrono::Utc::now().date_naive();
     let (held, classes, snapshot) = match live_snapshot(&state, &summary, today).await {
@@ -447,6 +475,34 @@ pub(crate) async fn get_portfolio_risk(
             .cmp(&a.weight)
             .then_with(|| a.instrument.cmp(&b.instrument))
     });
+    let time_series = match range {
+        None => None,
+        Some(range) => {
+            let as_of = query.as_of.unwrap_or(today);
+            let signed: BTreeMap<InstrumentId, Decimal> = snapshot
+                .weights
+                .iter()
+                .map(|(i, w)| {
+                    let neg = held.signed.get(i).is_some_and(|q| *q < Decimal::ZERO);
+                    (i.clone(), if neg { -*w } else { *w })
+                })
+                .collect();
+            match time_series_for(
+                &state,
+                range,
+                as_of,
+                signed,
+                query.benchmark.as_deref(),
+                doc.meta.benchmark.as_deref(),
+                held.currency,
+            )
+            .await
+            {
+                Ok(dto) => Some(dto),
+                Err(response) => return response,
+            }
+        }
+    };
     success(PortfolioRiskResponse {
         portfolio_id: id,
         base_currency: held.currency,
@@ -471,7 +527,129 @@ pub(crate) async fn get_portfolio_risk(
         unmarked_instruments: summary.unmarked_instruments.clone(),
         excluded_accounts: summary.excluded_accounts.clone(),
         cash_clamped: held.cash < Decimal::ZERO,
-        time_series: None,
+        time_series,
+    })
+}
+
+/// Series suffixes stripped on the bar-lookup retry.
+const SERIES_SUFFIXES: [&str; 4] = ["-EQ", "-BE", "-BZ", "-SM"];
+
+/// Daily closes of `id` over the window, retrying once without the series suffix.
+async fn closes_for(
+    state: &AppState,
+    id: &InstrumentId,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> Option<BTreeMap<chrono::NaiveDate, Decimal>> {
+    let to_map = |bars: Vec<tantra_market_finance::studies::OhlcvBar>| -> Option<BTreeMap<_, _>> {
+        if bars.is_empty() {
+            None
+        } else {
+            Some(bars.into_iter().map(|b| (b.date, b.close)).collect())
+        }
+    };
+    if let Ok(bars) =
+        crate::experimental_analysis::load_daily_study_bars(state, id, start, end, false).await
+        && let Some(m) = to_map(bars)
+    {
+        return Some(m);
+    }
+    let stripped = SERIES_SUFFIXES
+        .iter()
+        .find_map(|suf| id.symbol().strip_suffix(suf))?;
+    let alt = InstrumentId::try_new(id.exchange(), stripped).ok()?;
+    let bars = crate::experimental_analysis::load_daily_study_bars(state, &alt, start, end, false)
+        .await
+        .ok()?;
+    to_map(bars)
+}
+
+/// Loads bars and computes the time-series risk block off the async workers.
+async fn time_series_for(
+    state: &AppState,
+    range: RiskRangeDto,
+    as_of: chrono::NaiveDate,
+    signed: BTreeMap<InstrumentId, Decimal>,
+    query_benchmark: Option<&str>,
+    doc_benchmark: Option<&str>,
+    currency: tantra_core::Currency,
+) -> Result<TimeSeriesRiskDto, Response> {
+    let start = as_of - chrono::Duration::days(range.lookback_days());
+    let label = serde_json::to_value(range)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let mut closes: BTreeMap<InstrumentId, BTreeMap<chrono::NaiveDate, Decimal>> = BTreeMap::new();
+    let mut pre_excluded = Vec::new();
+    if signed.len() <= MAX_RISK_HOLDINGS {
+        for id in signed.keys() {
+            match closes_for(state, id, start, as_of).await {
+                Some(m) => {
+                    closes.insert(id.clone(), m);
+                }
+                None => pre_excluded.push(ExcludedInstrumentDto {
+                    instrument: id.clone(),
+                    reason: format!("no_daily_bars: no daily bars in the {label} window"),
+                }),
+            }
+        }
+    }
+    let requested = [query_benchmark, doc_benchmark]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| (currency == tantra_core::Currency::Inr).then(|| "NSE:NIFTYBEES".to_owned()));
+    let mut benchmark: Option<(InstrumentId, BTreeMap<chrono::NaiveDate, Decimal>)> = None;
+    let mut missing: Option<String> = None;
+    let benchmark_requested = requested.clone().unwrap_or_default();
+    match requested {
+        None => {
+            missing = Some(
+                "benchmark_unresolvable: no benchmark requested and no default for this currency"
+                    .to_owned(),
+            );
+        }
+        Some(raw) => match crate::experimental_analysis::parse_study_instrument_id(&raw) {
+            Err(_) => {
+                missing = Some(format!(
+                    "benchmark_unresolvable: cannot parse benchmark {raw}"
+                ));
+            }
+            Ok(bid) => match closes_for(state, &bid, start, as_of).await {
+                Some(m) => benchmark = Some((bid, m)),
+                None => {
+                    missing = Some(format!(
+                        "benchmark_no_bars: No daily bars for {} in the {label} window.",
+                        bid.symbol()
+                    ));
+                }
+            },
+        },
+    }
+    tokio::task::spawn_blocking(move || {
+        compute_time_series_risk(&RiskSeriesInput {
+            range,
+            as_of,
+            signed_weights: &signed,
+            closes: &closes,
+            pre_excluded,
+            benchmark_requested,
+            benchmark: benchmark.as_ref().map(|(i, m)| (i.clone(), m)),
+            benchmark_missing_reason: missing,
+        })
+    })
+    .await
+    .map_err(|e| {
+        error!(error = %e, "time-series risk task failed");
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorDetail::new(
+                ErrorCode::InternalError,
+                "time-series risk computation failed",
+            ),
+        )
     })
 }
 
