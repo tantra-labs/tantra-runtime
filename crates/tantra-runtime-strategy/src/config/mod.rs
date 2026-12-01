@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod presets;
 
+use crate::{ManifestError, StrategyManifest, Universe};
 pub use tantra_risk::{OrderRateLimit, RiskLimits};
-use tantra_runtime_strategy::{StrategyManifest, Universe};
 
 /// A complete, self-describing description of one backtest run.
 ///
@@ -186,7 +186,7 @@ impl BacktestRunConfig {
 #[non_exhaustive]
 pub enum RunConfigError {
     /// The embedded strategy manifest is invalid.
-    Strategy(tantra_runtime_strategy::ManifestError),
+    Strategy(ManifestError),
     /// Seed zero would make every run identical and defeat reproducibility checks.
     ZeroSeed,
     /// A negative slippage multiplier would reward worse fills.

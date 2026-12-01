@@ -4,10 +4,10 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use std::collections::BTreeMap;
 
+use crate::{BacktestConfig, BacktestEngine, MarketEvent, TradingCalendar};
 use std::sync::Arc;
 use tantra_core::{InstrumentId, Quantity, Tick};
 use tantra_risk::RiskEngine;
-use tantra_runtime_backtest::{BacktestConfig, BacktestEngine, MarketEvent, TradingCalendar};
 use tantra_runtime_strategy::{StrategyManifest, factory::StrategyFactoryRegistry};
 
 /// Walk-Forward Analysis configuration.

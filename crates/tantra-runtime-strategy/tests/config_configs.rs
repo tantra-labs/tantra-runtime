@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use tantra_runtime_config::BacktestRunConfig;
 use tantra_runtime_strategy::StrategyIr;
+use tantra_runtime_strategy::config::BacktestRunConfig;
 
 fn backtest_configs() -> Vec<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs/backtest");
@@ -58,7 +58,7 @@ fn config_without_risk_section_parses() {
             toml::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             cfg.risk,
-            tantra_runtime_config::RiskLimits::default(),
+            tantra_runtime_strategy::config::RiskLimits::default(),
             "{name}"
         );
     }

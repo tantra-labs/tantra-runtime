@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::{BacktestConfig, BacktestEngine, MarketEvent, TradingCalendar};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use tantra_core::{InstrumentId, Quantity, Tick};
 use tantra_risk::RiskEngine;
-use tantra_runtime_backtest::{BacktestConfig, BacktestEngine, MarketEvent, TradingCalendar};
 use tantra_runtime_strategy::{
     DynStrategy, StrategyManifest,
     factory::{StrategyFactoryRegistry, manifest_to_parameter_grid},

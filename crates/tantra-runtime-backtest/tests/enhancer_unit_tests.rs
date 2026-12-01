@@ -1,4 +1,4 @@
-use tantra_runtime_enhancer::DSRCalculator;
+use tantra_runtime_backtest::enhancer::DSRCalculator;
 
 #[test]
 fn dsr_calculator_returns_sharpe_below_minimum_sample() {

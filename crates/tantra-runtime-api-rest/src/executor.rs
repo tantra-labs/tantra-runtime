@@ -63,7 +63,7 @@ use tantra_runtime_backtest::events::MarketEvent;
 use tantra_runtime_backtest::sim::latency::NetworkLatency;
 use tantra_runtime_backtest::sim::mis::MisSquareOffManager;
 use tantra_runtime_backtest::sim::slippage::SlippageModel;
-use tantra_runtime_config::{AccountConfig, ExecutionConfig, FillModel};
+use tantra_runtime_strategy::config::{AccountConfig, ExecutionConfig, FillModel};
 use tantra_runtime_strategy::{DynStrategy, SmaCrossover, Strategy};
 
 use crate::registry::StrategyRegistry;

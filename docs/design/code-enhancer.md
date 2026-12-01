@@ -1,6 +1,6 @@
-# `tantra-runtime-enhancer` — Strategy Enhancer Reference
+# `tantra-runtime-backtest::enhancer` — Strategy Enhancer Reference
 
-Crate `crates/tantra-runtime-enhancer/` — lib name `tantra_runtime_enhancer`.
+Module `crates/tantra-runtime-backtest/src/enhancer/` (folded from `tantra-runtime-enhancer` in root Plan `0025` Phase 3).
 Crate doc: *"Automatic Strategy Enhancer for Tantra"*.
 
 ## 1. Purpose

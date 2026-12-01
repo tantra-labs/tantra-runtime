@@ -21,7 +21,7 @@ use crate::FileTokenStore;
 use crate::market_feed::{InMemoryTickReader, ParquetTickStore};
 use anyhow::{Context, Result, bail};
 use tantra_core::TradingState;
-use tantra_runtime_config::{ExecutionConfig, FillModel};
+use tantra_runtime_strategy::config::{ExecutionConfig, FillModel};
 
 use crate::{
     ApiConfig, AppState, BarPumpReport, JwtConfig, RetentionPolicy, RunServiceConfig,

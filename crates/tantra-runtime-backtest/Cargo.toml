@@ -32,6 +32,10 @@ tracing.workspace = true
 uuid.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+rayon.workspace = true
+statrs.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

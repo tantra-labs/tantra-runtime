@@ -12,8 +12,6 @@ tantra-runtime-actors = { workspace = true }
 tantra-runtime-api = { workspace = true }
 tantra-runtime-api-rest = { workspace = true }
 tantra-runtime-backtest = { workspace = true }
-tantra-runtime-config = { workspace = true }
-tantra-runtime-enhancer = { workspace = true }
 tantra-runtime-jobs = { workspace = true }
 tantra-runtime-persistence = { workspace = true }
 tantra-runtime-strategy = { workspace = true }

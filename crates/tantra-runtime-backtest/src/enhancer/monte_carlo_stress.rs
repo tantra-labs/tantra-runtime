@@ -6,10 +6,10 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use std::collections::BTreeMap;
 
+use crate::TradingCalendar;
 use std::sync::Arc;
 use tantra_core::{InstrumentId, Quantity};
 use tantra_risk::RiskEngine;
-use tantra_runtime_backtest::TradingCalendar;
 use tantra_runtime_strategy::{StrategyManifest, factory::StrategyFactoryRegistry};
 
 /// Monte Carlo stress test results.

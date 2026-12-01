@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use rust_decimal::Decimal;
-use tantra_runtime_config::{BacktestRunConfig, OrderRateLimit, RiskLimits};
+use tantra_runtime_strategy::config::{BacktestRunConfig, OrderRateLimit, RiskLimits};
 
 fn base_text() -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs/backtest");

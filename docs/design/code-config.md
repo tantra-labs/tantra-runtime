@@ -1,6 +1,6 @@
-# `tantra-runtime-config` — Run Configuration Reference
+# `tantra-runtime-strategy::config` — Run Configuration Reference
 
-Crate `crates/tantra-runtime-config/` (1 src file, 3 test files).
+Module `crates/tantra-runtime-strategy/src/config/` (folded from `tantra-runtime-config` in root Plan `0025` Phase 3).
 
 ## 1. Purpose
 

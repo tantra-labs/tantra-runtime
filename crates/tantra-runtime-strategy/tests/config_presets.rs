@@ -12,7 +12,7 @@ use tantra_core::{
     PatternPivot, PatternStage, PlanSubject, PlannerInputs, Quantity, RiskBudget, SignalDirection,
     SizingMethod, StopRule, TimeStop, Timeframe, TradePlan, TradePlanSpec, TradePlanner, TrailRule,
 };
-use tantra_runtime_config::presets::{PresetError, preset, preset_ids};
+use tantra_runtime_strategy::config::presets::{PresetError, preset, preset_ids};
 
 fn dec(s: &str) -> Decimal {
     s.parse().unwrap()

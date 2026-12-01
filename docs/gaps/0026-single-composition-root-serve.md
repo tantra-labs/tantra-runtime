@@ -11,7 +11,7 @@
 - `crates/tantra-runtime-api-rest/src/bootstrap.rs:163-279` â€” `ServeAuthConfig` (jwt_secret, jwt_rsa_key, issuer, audience, audit_log_file), `ServeIngestConfig`, `ServeRiskConfig.risk_config`, `ServeFillConfig`, `ServeRunsConfig.max_*`, `trading_state` and `operator_journal` are unreachable from the CLI; only the `TANTRA_DATABASE_URL` env path exists.
 - `tantra-ui` messages tell users to run `tantra paper serve` (`crates/tantra-cli/src/args.rs:61`, `crates/tantra-cli/src/paper.rs:10,92,107`) but no such subcommand exists in `Command`.
 - `crates/tantra-runtime-api-rest/src/bootstrap.rs` prints with `println!`/`eprintln!` (the `non_loopback_warning` free helper/re-export was removed in closed gap `0020`).
-- Env config is read at scattered sites instead of `tantra-runtime-config`: `TANTRA_LIBRARY_MCP_CMD` (`bootstrap.rs:433`, `state.rs:235`), `TANTRA_DATABASE_URL` (`bootstrap.rs:459-478,580`), `TANTRA_JOBS_PATH` (`chat.rs:176`), `TANTRA_REGIME_INSTRUMENT` (`chat.rs:406`).
+- Env config is read at scattered sites instead of `tantra-runtime-strategy::config`: `TANTRA_LIBRARY_MCP_CMD` (`bootstrap.rs:433`, `state.rs:235`), `TANTRA_DATABASE_URL` (`bootstrap.rs:459-478,580`), `TANTRA_JOBS_PATH` (`chat.rs:176`), `TANTRA_REGIME_INSTRUMENT` (`chat.rs:406`).
 
 ## Why
 
@@ -20,7 +20,7 @@ JWT-only auth (the fail-closed rule in `.agents/rules/security-and-secrets.md` Â
 ## How to close it
 
 1. Single `ServerRuntime::run(config, shutdown)` used by `serve`, `serve_with_shutdown` and `run_tape_serve`.
-2. Move env parsing into `tantra-runtime-config::EnvConfig` with one `from_env()`; load the full `ServeConfig` from the `tantra.jsonc` `server` block + `TANTRA_*` env + flags (precedence flag > env > file).
+2. Move env parsing into `tantra-runtime-strategy::config::EnvConfig` with one `from_env()`; load the full `ServeConfig` from the `tantra.jsonc` `server` block + `TANTRA_*` env + flags (precedence flag > env > file).
 3. Ship a `tantra-runtime` (or `tantra-server`) bin in `tantra-runtime-api-rest` using it; replace `bin/paper_serve.rs` hand-rolled parsing.
 4. `tantra serve` becomes optional (`serve` cargo feature) and delegates; fix or remove the `tantra paper serve` text, or add `paper serve` delegating to `run_tape_serve`.
 

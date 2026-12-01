@@ -47,11 +47,11 @@ pub use overfitting_guardrails::{
 // Walk-Forward
 pub use walk_forward::{FitnessResult, WalkForwardConfig, WalkForwardResult, run_wfo};
 
+use crate::TradingCalendar;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tantra_core::Tick;
 use tantra_risk::RiskEngine;
-use tantra_runtime_backtest::TradingCalendar;
 use tantra_runtime_strategy::{Strategy, StrategyManifest};
 
 /// Optimizer trait for strategy parameter search.

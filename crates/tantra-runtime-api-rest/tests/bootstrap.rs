@@ -16,7 +16,7 @@ use tantra_runtime_api_rest::{
     ApiConfig, AppState, ServeConfig, ServeOutcome, StartupError, import_ticks_ndjson,
     parse_fill_model, parse_trading_state, prepare_server, serve_with_config,
 };
-use tantra_runtime_config::FillModel;
+use tantra_runtime_strategy::config::FillModel;
 use tokio::sync::oneshot;
 
 fn data_dir(root: &Path, name: &str) -> PathBuf {

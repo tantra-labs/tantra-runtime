@@ -17,6 +17,7 @@
 pub mod calendar;
 pub mod catalog;
 pub mod engine;
+pub mod enhancer;
 pub mod events;
 pub mod sim;
 

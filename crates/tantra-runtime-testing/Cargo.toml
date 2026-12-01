@@ -12,7 +12,6 @@ name = "tantra_runtime_testing"
 [dependencies]
 tantra-core.workspace = true
 tantra-risk.workspace = true
-tantra-runtime-config.workspace = true
 tantra-runtime-strategy.workspace = true
 tantra-ledger-portfolio.workspace = true
 tantra-market-core.workspace = true

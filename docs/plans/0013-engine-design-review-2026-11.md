@@ -27,8 +27,8 @@ Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors,
 Plan-only items (no standalone gap doc):
 
 - R1 — No `Clock` port; backtest bypasses the actors (research/live parity) — wall-clock `Utc::now()` at `crates/tantra-runtime-actors/src/strategy.rs:157,169`, `crates/tantra-runtime-actors/src/python.rs:389,396`, `crates/tantra-runtime-actors/src/risk.rs:213,246,256`, `crates/tantra-runtime-actors/src/execution.rs:165`; backtest at `crates/tantra-runtime-backtest/src/engine.rs:52,262` reuses `StrategyRunner` but not the actors.
-- R2 — Enhancer duplicates DSR/PBO with `f64` re-implementations — `crates/tantra-runtime-enhancer/src/overfitting_guardrails.rs:11,101` vs `tantra-core/src/analytics/pbo.rs:1` and `tantra-agent/crates/tantra-agent-analytics/src/{dsr,pbo}.rs`; GA/Odysseus in `crates/tantra-runtime-enhancer/src/{ga_optimizer,odysseus}.rs` vs `tantra-agent/crates/tantra-agent-genetic`; global rayon pool at `ga_optimizer.rs:5`/`odysseus.rs:18` is not bounded by `BoundedWorkerPool` (`crates/tantra-runtime-jobs/src/pool.rs:102`).
-- R3 — Process config split — default root `"data/catalog"` is CWD-relative at `crates/tantra-runtime-config/src/lib.rs:46`; `std::env::var("TANTRA_DATA_DIR")` inside the library at `crates/tantra-runtime-backtest/src/calendar.rs:390`; `BacktestRunConfig` (`crates/tantra-runtime-config/src/lib.rs:20`) covers only a run.
+- R2 — Enhancer duplicates DSR/PBO with `f64` re-implementations — `crates/tantra-runtime-backtest/src/enhancer/overfitting_guardrails.rs:11,101` vs `tantra-core/src/analytics/pbo.rs:1` and `tantra-agent/crates/tantra-agent-analytics/src/{dsr,pbo}.rs`; GA/Odysseus in `crates/tantra-runtime-backtest/src/enhancer/{ga_optimizer,odysseus}.rs` vs `tantra-agent/crates/tantra-agent-genetic`; global rayon pool at `ga_optimizer.rs:5`/`odysseus.rs:18` is not bounded by `BoundedWorkerPool` (`crates/tantra-runtime-jobs/src/pool.rs:102`).
+- R3 — Process config split — default root `"data/catalog"` is CWD-relative at `crates/tantra-runtime-strategy/src/config/mod.rs:46`; `std::env::var("TANTRA_DATA_DIR")` inside the library at `crates/tantra-runtime-backtest/src/calendar.rs:390`; `BacktestRunConfig` (`crates/tantra-runtime-strategy/src/config/mod.rs:20`) covers only a run.
 - R4 — `tantra-runtime-testing` is a normal dependency of the facade — `crates/tantra-runtime/Cargo.toml` `[dependencies]` and `crates/tantra-runtime/src/lib.rs:16` (`pub use tantra_runtime_testing as testing;`).
 - R5 — Durable trading state (approvals, halts, jobs, run records) is filed as gap [0021](../gaps/0021-durable-trading-state.md); `/metrics`, health and drain as gap [0022](../gaps/0022-observability-health-readiness.md). Engine-side work in those gaps is scheduled in Phase C below.
 
@@ -50,9 +50,9 @@ Plan-only items (no standalone gap doc):
 3. **0031** — submit-then-cancel trailing with versioned ids and a two-phase state machine.
 4. **R1** — inject `Arc<dyn Clock>` (a `tantra-core` port) into actors; stamp event time from the tick/bar; add a replay test driving the actor pipeline from a recorded tick log and comparing against `BacktestEngine` fills (golden vector).
 5. **R2** — enhancer calls the `tantra_core::analytics` gates and keeps only the search algorithms; run searches via `SweepContext.pool`; add a cross-implementation golden-vector test. Coordinates with root plan 0019 P4.2.
-6. **R3** — one validated `RuntimeConfig` (env plus `tantra.jsonc`, schemars) in `tantra-runtime-config`; libraries take explicit absolute paths; precedence tests. Shares the composition root work in gap [0026](../gaps/0026-single-composition-root-serve.md).
+6. **R3** — one validated `RuntimeConfig` (env plus `tantra.jsonc`, schemars) in `tantra-runtime-strategy::config`; libraries take explicit absolute paths; precedence tests. Shares the composition root work in gap [0026](../gaps/0026-single-composition-root-serve.md).
 
-**Gate**: Phase A commands plus `cargo test -p tantra-runtime-enhancer --profile prod`, `cargo test -p tantra-runtime-config --profile prod`, chaos tests in `crates/tantra-runtime-actors/tests/`.
+**Gate**: Phase A commands plus chaos tests in `crates/tantra-runtime-actors/tests/`.
 
 ### Phase C — Deployment readiness
 1. **0032** — `JobRegistry` trait, `SqlxJobRegistry`, IST-aware cron, worker mode.

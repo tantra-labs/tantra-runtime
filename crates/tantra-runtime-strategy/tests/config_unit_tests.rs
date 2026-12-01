@@ -1,5 +1,5 @@
 use tantra_core::{Exchange, InstrumentId};
-use tantra_runtime_config::ResolvedUniverse;
+use tantra_runtime_strategy::config::ResolvedUniverse;
 
 #[test]
 fn resolved_universe_holds_instruments() {

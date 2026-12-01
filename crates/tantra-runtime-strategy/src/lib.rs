@@ -16,6 +16,7 @@
 //! Python `tantra.strategies` package (ADR 008).
 
 pub mod buy_and_hold;
+pub mod config;
 pub mod context;
 pub mod contract_probe;
 pub mod dispatch;

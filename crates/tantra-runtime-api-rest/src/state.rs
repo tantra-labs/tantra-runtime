@@ -211,7 +211,7 @@ pub struct AppState {
     /// refuses such runs with `l2_requires_ticks`.
     ticks: Option<Arc<dyn crate::market_feed::ports::TickReader>>,
     /// Execution config the run service's executor is built with (default: bar fills).
-    execution: tantra_runtime_config::ExecutionConfig,
+    execution: tantra_runtime_strategy::config::ExecutionConfig,
     /// The sending side of the bar ingest channel behind `POST /bars`; `None` until
     /// [`AppState::start_bar_ingest`] (or [`AppState::attach_bar_ingest`]) and again after
     /// [`AppState::stop_bar_ingest`]. Shared by every clone of the state.
@@ -302,7 +302,7 @@ impl AppState {
             paper_accounts,
             live: None,
             ticks: None,
-            execution: tantra_runtime_config::ExecutionConfig::default(),
+            execution: tantra_runtime_strategy::config::ExecutionConfig::default(),
             bar_ingest: Arc::default(),
             market_data_broadcast_tx: None,
             chat: None,
@@ -512,7 +512,10 @@ impl AppState {
     /// Sets the execution config (fill model) the backtest executor runs with (call before
     /// [`AppState::with_journals_dir`]). `fill_model = l2` needs [`AppState::with_tick_reader`].
     #[must_use]
-    pub fn with_execution(mut self, execution: tantra_runtime_config::ExecutionConfig) -> Self {
+    pub fn with_execution(
+        mut self,
+        execution: tantra_runtime_strategy::config::ExecutionConfig,
+    ) -> Self {
         self.execution = execution;
         self
     }
