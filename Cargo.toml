@@ -62,7 +62,6 @@ tantra-agent = { path = "../tantra-agent/crates/tantra-agent" }
 tantra-agent-chat = { path = "../tantra-agent/crates/tantra-agent-chat" }
 tantra-agent-acp = { path = "../tantra-agent/crates/tantra-agent-acp" }
 tantra-agent-chat-tools = { path = "../tantra-agent/crates/tantra-agent-chat-tools" }
-tantra-agent-prompt = { path = "../tantra-agent/crates/tantra-agent-prompt" }
 tantra-agent-replay = { path = "../tantra-agent/crates/tantra-agent-replay" }
 tantra-agent-llm = { path = "../tantra-agent/crates/tantra-agent-llm" }
 tantra-agent-trader-loop = { path = "../tantra-agent/crates/tantra-agent-trader-loop" }
