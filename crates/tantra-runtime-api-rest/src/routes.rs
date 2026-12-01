@@ -7,8 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Json, Response};
 use tantra_runtime_api::{
-    ApiResponse, Capabilities, CapabilitiesResponse, CompiledStrategy, OrdersRequest,
-    ResponseEnvelope, StrategiesResponse, SweepRequest, VerifyStrategyRequest,
+    ApiResponse, Capabilities, CapabilitiesResponse, CompiledStrategy, OrdersBasketRequest,
+    OrdersRequest, ResponseEnvelope, StrategiesResponse, SweepRequest, VerifyStrategyRequest,
     VerifyStrategyResponse,
 };
 
@@ -194,6 +194,18 @@ const STUDY_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Body cap of `POST /research/dossiers`.
 const DOSSIER_BODY_BYTES: usize = 2 * 1024 * 1024;
 
+/// Body cap of `POST /orders/basket` (up to 20 placements).
+const BASKET_BODY_BYTES: usize = 256 * 1024;
+
+/// Stage a basket of placements in the approval queue.
+pub async fn post_orders_basket(
+    State(state): State<Arc<AppState>>,
+    caller: crate::caller::Caller,
+    ApiJson(body): ApiJson<OrdersBasketRequest>,
+) -> Response {
+    orders::post_orders_basket(State(state), body, &caller.0).await
+}
+
 fn table() -> RouteTable {
     RouteTable::new()
         .get("/capabilities", get_capabilities, PUBLIC)
@@ -285,6 +297,12 @@ fn table() -> RouteTable {
         .get("/sweeps/:id", get_sweep_by_id, RESEARCH)
         .get("/sweeps/:id/journal", runs::get_sweep_journal, RESEARCH)
         .post("/orders", post_orders, TRADE)
+        .post_capped(
+            "/orders/basket",
+            post_orders_basket,
+            TRADE,
+            BASKET_BODY_BYTES,
+        )
         .get("/orders", get_orders, TRADE)
         .get("/orders/:id/fills", get_order_fills, READ)
         .post("/positions/close", post_close_positions, TRADE)

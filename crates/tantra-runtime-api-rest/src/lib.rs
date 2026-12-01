@@ -101,10 +101,11 @@ pub use auth::{
 pub use bar_pump::BarPumpReport;
 pub use bootstrap::{
     ALLOW_INSECURE_BIND_ENV, PreparedServer, ServeAuthConfig, ServeConfig, ServeFillConfig,
-    ServeIngestConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig, StartupError, TickSource,
-    allow_insecure_bind_from_env, load_risk_limits, parse_allow_insecure_bind_flag,
-    parse_fill_model, parse_trading_state, parse_trading_state_command, prepare_server,
-    run_server_blocking, to_api_trading_state, validate_bind_security,
+    ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig,
+    StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
+    parse_allow_insecure_bind_flag, parse_fill_model, parse_trading_state,
+    parse_trading_state_command, prepare_server, run_server_blocking, to_api_trading_state,
+    validate_bind_security,
 };
 pub use catalog::{CATALOG_DIR, CatalogBars, CatalogLoadError, load_catalog, load_lakehouse_v3};
 pub use chat::{

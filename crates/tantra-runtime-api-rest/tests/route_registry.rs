@@ -21,6 +21,7 @@ const SNAPSHOT: &[(&str, &str, RouteScope, bool)] = &[
     ("GET", "/openapi.json", PUBLIC, false),
     ("GET", "/bars/:id", READ, false),
     ("POST", "/orders", TRADE, false),
+    ("POST", "/orders/basket", TRADE, false),
     ("PUT", "/trading-state", ADMIN, false),
     ("GET", "/profile", AUTHED, false),
     ("POST", "/backtests", RESEARCH, false),

@@ -67,7 +67,9 @@ use tantra_core::{
 use tantra_ledger::AccountRecord as LedgerAccountRecord;
 use tantra_ledger::OrderRecord as LedgerOrderRecord;
 use tantra_risk::RiskRefusal;
-use tantra_runtime_api::{ErrorCode, ErrorDetail, OrdersQuery, OrdersRequest};
+use tantra_runtime_api::{
+    ErrorCode, ErrorDetail, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
+};
 
 use crate::caller::Caller;
 use crate::market::{ApiQuery, error, failure, success};
@@ -893,6 +895,98 @@ async fn reference_price(state: &AppState, instrument_id: &InstrumentId) -> Opti
 
 fn invalid(message: impl Into<String>) -> ErrorDetail {
     ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message)
+}
+
+/// Stages a basket of placements atomically in the approval queue; never places directly.
+pub(crate) async fn post_orders_basket(
+    State(state): State<Arc<AppState>>,
+    req: OrdersBasketRequest,
+    owner: &str,
+) -> Response {
+    let Some(queue) = &state.approval_queue else {
+        return error(
+            ErrorDetail::new(
+                ErrorCode::ServiceUnavailable,
+                "approval queue is not enabled",
+            )
+            .with_context(json!({"reason": "approval_queue_disabled"})),
+        );
+    };
+    let invalid = |msg: &str, ctx: serde_json::Value| {
+        failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorDetail::new(ErrorCode::ValidationInvalidRequest, msg).with_context(ctx),
+        )
+    };
+    let basket_id = req.basket_id.as_str();
+    if basket_id.is_empty()
+        || basket_id.len() > 64
+        || !basket_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return invalid(
+            "basket_id must be 1-64 chars of [A-Za-z0-9_-]",
+            json!({"field": "basket_id"}),
+        );
+    }
+    if req.orders.is_empty() || req.orders.len() > MAX_BASKET_ORDERS {
+        return invalid(
+            "orders must hold 1 to 20 placements",
+            json!({"field": "orders", "max": MAX_BASKET_ORDERS}),
+        );
+    }
+    let account = match state.paper_accounts.for_caller(owner) {
+        Ok(acct) => acct,
+        Err(detail) => return crate::market::error(detail),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut batch = Vec::with_capacity(req.orders.len());
+    for (i, order) in req.orders.iter().enumerate() {
+        if let Err(detail) = parse_order(order) {
+            return invalid(
+                &detail.message,
+                json!({"index": i, "reason": detail.message}),
+            );
+        }
+        let key = order
+            .client_order_id
+            .clone()
+            .unwrap_or_else(|| format!("{basket_id}-{i}"));
+        if !seen.insert(key.clone()) {
+            return invalid(
+                "duplicate client_order_id within basket",
+                json!({"index": i, "field": "client_order_id"}),
+            );
+        }
+        if let Err(detail) = state
+            .paper_accounts
+            .check_client_order_id(key.as_str(), owner)
+        {
+            return failure(StatusCode::CONFLICT, detail);
+        }
+        if account.orders.get(key.as_str()).is_some() {
+            return failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(ErrorCode::Conflict, "client_order_id already placed")
+                    .with_context(json!({"index": i})),
+            );
+        }
+        let mut queued = order.clone();
+        queued.client_order_id = Some(key.clone());
+        batch.push((key, queued));
+    }
+    let keys: Vec<String> = batch.iter().map(|(k, _)| k.clone()).collect();
+    match queue.enqueue_all_owned(batch, owner) {
+        Ok(positions) => success(json!({
+            "status": "queued",
+            "basket_id": req.basket_id,
+            "queue_ids": keys,
+            "queue_positions": positions,
+        })),
+        Err(detail) if detail.code == ErrorCode::Conflict => failure(StatusCode::CONFLICT, detail),
+        Err(detail) => failure(StatusCode::TOO_MANY_REQUESTS, detail),
+    }
 }
 
 fn parse_order(

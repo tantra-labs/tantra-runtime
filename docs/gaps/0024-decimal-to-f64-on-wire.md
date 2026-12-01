@@ -29,3 +29,5 @@ Breaks the zero-floats rule (`.agents/rules/interface-first-and-modularity.md` Â
 
 - Provider: `tantra-market` (wire `Bar` f64; see its price/exact-decimal ingestion gap 0011).
 - Root gap 0015 (pricing and quant math single source) and root gap 0014 (Position/account model) for `Account` shape.
+
+**Progress**: 2026-12-01: `approval.rs` fixed; `/approvals` qty/price are now decimal strings.

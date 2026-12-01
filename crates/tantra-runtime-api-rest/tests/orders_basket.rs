@@ -1,0 +1,230 @@
+//! `POST /orders/basket`: atomic staging in the approval queue, plus `ServeOrdersConfig`.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use serde_json::{Value, json};
+use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
+use tantra_runtime_api_rest::bootstrap::ServeOrdersConfig;
+use tantra_runtime_api_rest::market_feed::wire::{
+    BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
+};
+use tantra_runtime_api_rest::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
+use tantra_runtime_api_rest::{AppState, api_router_with};
+use tower::util::ServiceExt;
+
+fn instrument_id() -> InstrumentId {
+    InstrumentId::try_new(Exchange::Nse, "X").unwrap()
+}
+
+/// One instrument `X.NSE` (INR equity, lot 25, tick 0.05) with one bar closing at
+/// 100; the bar store derives bid = ask = 100, so `reference_price` is 100.
+fn state() -> AppState {
+    let id = instrument_id();
+    let spec = BarSpecification::new(1, BarAggregation::Minute, PriceType::Last);
+    let mut builder = ColumnarSliceBuilder::new(id.clone(), spec);
+    builder
+        .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
+        .unwrap();
+    let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
+    let instrument = Instrument::new(id, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05);
+    AppState::from_reader(DatasetReader::new(dataset, vec![instrument]))
+}
+
+async fn call(app: Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(v2(uri));
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let res = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| panic!("{uri}: non-JSON body {:?}", String::from_utf8_lossy(&bytes)));
+    (status, parsed)
+}
+
+fn v2(uri: &str) -> String {
+    if uri.starts_with("/api/") {
+        uri.to_string()
+    } else {
+        format!("/api/v2{uri}")
+    }
+}
+
+fn leg(symbol: &str) -> Value {
+    json!({"instrument_id": {"symbol": symbol, "exchange": "NSE"}, "side": "buy", "qty": 25})
+}
+
+fn basket(id: &str, orders: Vec<Value>) -> Value {
+    json!({"basket_id": id, "orders": orders})
+}
+
+async fn queue_len(app: Router) -> usize {
+    let (status, body) = call(app, Method::GET, "/approvals", None).await;
+    assert_eq!(status, StatusCode::OK);
+    body["data"]["queue"].as_array().map_or(0, Vec::len)
+}
+
+#[tokio::test]
+async fn disabled_queue_is_503() {
+    let app = api_router_with(state());
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![leg("X")])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("approval_queue_disabled")
+    );
+    // `GET /approvals` answers an empty queue when the queue is off; nothing was staged.
+    let (status, body) = call(app, Method::GET, "/approvals", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["queue"], json!([]));
+}
+
+#[tokio::test]
+async fn stages_three_orders() {
+    let app = api_router_with(state().with_approval_queue(10));
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![leg("X"), leg("X"), leg("X")])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], json!("queued"));
+    assert_eq!(body["data"]["queue_ids"], json!(["b1-0", "b1-1", "b1-2"]));
+    assert_eq!(body["data"]["queue_positions"], json!([1, 2, 3]));
+    let (_, body) = call(app, Method::GET, "/approvals", None).await;
+    let rows = body["data"]["queue"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["qty"].is_string()));
+}
+
+#[tokio::test]
+async fn invalid_leg_rejects_all() {
+    let app = api_router_with(state().with_approval_queue(10));
+    let bad = json!({"side": "buy", "qty": 25});
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![leg("X"), bad])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["context"]["index"], json!(1));
+    assert_eq!(queue_len(app).await, 0);
+}
+
+#[tokio::test]
+async fn full_queue_is_429_and_atomic() {
+    let app = api_router_with(state().with_approval_queue(2));
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![leg("X"), leg("X"), leg("X")])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(queue_len(app).await, 0);
+}
+
+#[tokio::test]
+async fn too_many_orders_is_422() {
+    let app = api_router_with(state().with_approval_queue(100));
+    let legs = (0..21).map(|_| leg("X")).collect();
+    let (status, _) = call(
+        app,
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", legs)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn bad_basket_id_is_422() {
+    let app = api_router_with(state().with_approval_queue(10));
+    let (status, body) = call(
+        app,
+        Method::POST,
+        "/orders/basket",
+        Some(basket("a b", vec![leg("X")])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["context"]["field"], json!("basket_id"));
+}
+
+#[tokio::test]
+async fn duplicate_key_in_basket_is_422() {
+    let app = api_router_with(state().with_approval_queue(10));
+    let mut a = leg("X");
+    a["client_order_id"] = json!("dup");
+    let (status, _) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![a.clone(), a])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(queue_len(app).await, 0);
+}
+
+#[test]
+fn orders_config_validates_range() {
+    assert!(
+        ServeOrdersConfig {
+            approval_queue_size: Some(0)
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        ServeOrdersConfig {
+            approval_queue_size: Some(10_001)
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        ServeOrdersConfig {
+            approval_queue_size: Some(10)
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(ServeOrdersConfig::default().validate().is_ok());
+}
+
+#[tokio::test]
+async fn restaging_a_pending_basket_is_409_and_queues_nothing_more() {
+    let app = api_router_with(state().with_approval_queue(10));
+    let body = Some(basket("b1", vec![leg("X"), leg("X")]));
+    let (status, _) = call(app.clone(), Method::POST, "/orders/basket", body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, resp) = call(app.clone(), Method::POST, "/orders/basket", body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(resp["error"]["context"]["reason"], json!("already_pending"));
+    let (_, list) = call(app, Method::GET, "/approvals", None).await;
+    assert_eq!(list["data"]["queue"].as_array().map(Vec::len), Some(2));
+}

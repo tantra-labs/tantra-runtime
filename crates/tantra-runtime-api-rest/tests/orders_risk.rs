@@ -285,8 +285,8 @@ async fn approval_queue_holds_placements() {
     assert_eq!(queue[0]["status"], json!("pending"));
     assert_eq!(queue[0]["instrument_id"], json!("X.NSE"));
     assert_eq!(queue[0]["side"], json!("buy"));
-    assert_eq!(queue[0]["qty"], json!(25.0));
-    assert_eq!(queue[0]["price"], json!(100.0));
+    assert_eq!(queue[0]["qty"], json!("25"));
+    assert_eq!(queue[0]["price"], json!("100"));
 }
 
 #[tokio::test]

@@ -78,8 +78,8 @@ pub use profile::{
 };
 pub use requests::{
     BacktestEventsQuery, BacktestRequest, BarsIngestRequest, BarsQuery, DepthQuery,
-    InstrumentsQuery, OrdersQuery, OrdersRequest, QuotesQuery, ScreenerQuery, StrategiesRequest,
-    SweepRequest, TradingStateRequest,
+    InstrumentsQuery, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
+    QuotesQuery, ScreenerQuery, StrategiesRequest, SweepRequest, TradingStateRequest,
 };
 pub use responses::{
     AuditEntry, BacktestMetrics, BacktestResponse, BacktestStatus, BarsIngestResponse,

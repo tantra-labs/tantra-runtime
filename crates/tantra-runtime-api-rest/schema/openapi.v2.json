@@ -1700,6 +1700,50 @@
       "patch": null,
       "delete": null
     },
+    "/orders/basket": {
+      "get": null,
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "POST /orders/basket",
+        "operationId": "postOrdersBasket",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "trade"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 262144
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/orders/{id}": {
       "get": {
         "tags": [

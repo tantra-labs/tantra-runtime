@@ -245,6 +245,19 @@ pub struct OrdersRequest {
     pub client_order_id: Option<String>,
 }
 
+/// Maximum placements in one `POST /orders/basket`.
+pub const MAX_BASKET_ORDERS: usize = 20;
+
+/// `POST /orders/basket`: stage several placements in the approval queue at once (never placed directly).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrdersBasketRequest {
+    /// Caller-chosen basket id, 1-64 chars of `[A-Za-z0-9_-]`; prefixes generated order keys.
+    pub basket_id: String,
+    /// 1..=20 placements; each `client_order_id` defaults to `{basket_id}-{index}`.
+    pub orders: Vec<OrdersRequest>,
+}
+
 /// `PUT /trading-state` request body: the state the operator wants (ADR 0018 decision 7).
 ///
 /// Every transition is allowed and setting the current state again is a no-op. `reason` is

@@ -304,6 +304,26 @@ pub struct ServeRiskConfig {
     pub risk_config: Option<PathBuf>,
 }
 
+/// Order placement settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeOrdersConfig {
+    /// Hold placements in an approval queue of this size (1..=10_000); off when `None`.
+    pub approval_queue_size: Option<usize>,
+}
+
+impl ServeOrdersConfig {
+    /// Rejects an out-of-range approval queue size.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(n) = self.approval_queue_size {
+            anyhow::ensure!(
+                (1..=10_000).contains(&n),
+                "approval queue size must be within 1..=10000, got {n}"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Fill model and tick source configuration for REST backtests (ADR 0030).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeFillConfig {
@@ -369,6 +389,8 @@ pub struct ServeConfig {
     pub ingest: ServeIngestConfig,
     /// Pre-trade risk limit file settings.
     pub risk: ServeRiskConfig,
+    /// Order placement (approval queue) settings.
+    pub orders: ServeOrdersConfig,
     /// Backtest fill model and tick store settings.
     pub fill: ServeFillConfig,
 }
@@ -387,6 +409,7 @@ impl ServeConfig {
             auth: ServeAuthConfig::default(),
             ingest: ServeIngestConfig::default(),
             risk: ServeRiskConfig::default(),
+            orders: ServeOrdersConfig::default(),
             fill: ServeFillConfig::default(),
         }
     }
@@ -451,6 +474,7 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
 
     config.runs.validate()?;
     config.ingest.validate()?;
+    config.orders.validate()?;
     let (execution, ticks) = config.fill.resolve()?;
     let risk_limits = match &config.risk.risk_config {
         Some(path) => load_risk_limits(path)?,
@@ -538,6 +562,10 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         .with_profiles_dir(&config.runs.profiles_dir)
         .with_portfolios_dir(&config.runs.portfolios_dir)
         .with_dossiers_dir(&config.runs.dossiers_dir);
+    let state = match config.orders.approval_queue_size {
+        Some(n) => state.with_approval_queue(n),
+        None => state,
+    };
     // Block/bulk-deal projections back `GET /block-deals` and the chat
     // adapter's `block_deals` tool from `{data_dir}/catalog/block_deals` (T7.2/T7.3).
     let mut state = state.with_block_deals(&config.data_dir);

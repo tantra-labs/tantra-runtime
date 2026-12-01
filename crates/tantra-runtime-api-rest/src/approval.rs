@@ -8,17 +8,8 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 /// Order idempotency key — a plain `String` since the old `tantra_runtime_api::OrderId`
 /// newtype was removed in Phase 1.3.
 type OrderId = String;
-use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-/// A decimal quantity/price as a JSON number (the REST wire shape; the canonical core decimals
-/// serialize as strings).
-fn json_number(decimal: rust_decimal::Decimal) -> Value {
-    serde_json::Number::from_f64(decimal.to_f64().unwrap_or(0.0))
-        .map(Value::Number)
-        .unwrap_or(Value::Null)
-}
 
 /// The approval queue for order placements (E5-S4).
 ///
@@ -106,6 +97,52 @@ impl ApprovalQueue {
         Ok(position)
     }
 
+    /// Queues a whole batch atomically (all-or-nothing) under one lock.
+    ///
+    /// Returns the 1-based queue positions, or the queue-full error when the batch does not fit.
+    pub fn enqueue_all_owned(
+        &self,
+        batch: Vec<(OrderId, OrdersRequest)>,
+        owner: &str,
+    ) -> Result<Vec<usize>, ErrorDetail> {
+        let mut inner = self.lock();
+        if inner.items.len() + batch.len() > inner.max_size {
+            return Err(
+                ErrorDetail::new(ErrorCode::RateLimited, "approval queue is full").with_context(
+                    json!({
+                        "reason": "approval_queue_full",
+                        "max_size": inner.max_size,
+                        "requested": batch.len()
+                    }),
+                ),
+            );
+        }
+        // A key already waiting in the queue (a double-click or retried staging) is refused
+        // whole, so a basket is never queued twice.
+        if let Some((dup, _)) = batch
+            .iter()
+            .find(|(id, _)| inner.items.iter().any(|q| q.id == *id))
+        {
+            return Err(ErrorDetail::new(
+                ErrorCode::Conflict,
+                "order key already pending approval",
+            )
+            .with_context(json!({"reason": "already_pending", "queue_id": dup})));
+        }
+        let mut positions = Vec::with_capacity(batch.len());
+        for (id, request) in batch {
+            positions.push(inner.items.len() + 1);
+            inner.items.push_back(QueuedOrder {
+                id,
+                request,
+                queued_at: Instant::now(),
+                status: QueueStatus::Pending,
+                owner: owner.to_string(),
+            });
+        }
+        Ok(positions)
+    }
+
     /// Get the pending queue (for display).
     pub fn pending(&self) -> Vec<Value> {
         let inner = self.lock();
@@ -122,8 +159,8 @@ impl ApprovalQueue {
                     "queue_id": q.id.as_str(),
                     "instrument_id": instrument,
                     "side": q.request.side.as_deref(),
-                    "qty": q.request.qty.map(json_number),
-                    "price": q.request.price.map(json_number),
+                    "qty": q.request.qty.map(|d| d.to_string()),
+                    "price": q.request.price.map(|d| d.to_string()),
                     "status": q.status,
                     "queued_at": q.queued_at.elapsed().as_secs_f64(),
                 })
