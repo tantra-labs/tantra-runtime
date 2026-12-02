@@ -179,7 +179,7 @@ fn operation(
             content: BTreeMap::from([(
                 "application/json".to_string(),
                 MediaType {
-                    schema: schema_for!(serde_json::Value).schema.into(),
+                    schema: schema_of::<serde_json::Value>(),
                 },
             )]),
         }),
@@ -190,7 +190,7 @@ fn operation(
                 content: BTreeMap::from([(
                     "application/json".to_string(),
                     MediaType {
-                        schema: schema_for!(serde_json::Value).schema.into(),
+                        schema: schema_of::<serde_json::Value>(),
                     },
                 )]),
             },
@@ -218,6 +218,29 @@ fn register_schema<T: schemars::JsonSchema>(schemas: &mut BTreeMap<String, Schem
         schemas.entry(name).or_insert(def);
     }
     root.schema.into()
+}
+
+thread_local! {
+    /// Nested definitions collected by [`schema_of`], merged into `components.schemas`.
+    static COLLECTED_DEFS: std::cell::RefCell<BTreeMap<String, Schema>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Schema for `T` whose nested `definitions` are collected so they become components
+/// (see [`take_collected_defs`]); avoids dangling `#/definitions/<T>` refs.
+fn schema_of<T: schemars::JsonSchema>() -> Schema {
+    let root = schemars::schema_for!(T);
+    COLLECTED_DEFS.with(|d| {
+        let mut d = d.borrow_mut();
+        for (name, def) in root.definitions {
+            d.entry(name).or_insert(def);
+        }
+    });
+    root.schema.into()
+}
+
+fn take_collected_defs() -> BTreeMap<String, Schema> {
+    COLLECTED_DEFS.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
 fn path_param(name: &str) -> Parameter {
@@ -351,7 +374,7 @@ impl OpenApiDocument {
                             content: BTreeMap::from([(
                                 "application/json".to_string(),
                                 MediaType {
-                                    schema: schema_for!(Vec<InstrumentId>).schema.into(),
+                                    schema: schema_of::<Vec<InstrumentId>>(),
                                 },
                             )]),
                         },
@@ -385,7 +408,7 @@ impl OpenApiDocument {
                             content: BTreeMap::from([(
                                 "application/json".to_string(),
                                 MediaType {
-                                    schema: schema_for!(serde_json::Value).schema.into(),
+                                    schema: schema_of::<serde_json::Value>(),
                                 },
                             )]),
                         },
@@ -419,7 +442,7 @@ impl OpenApiDocument {
                             content: BTreeMap::from([(
                                 "application/json".to_string(),
                                 MediaType {
-                                    schema: schema_for!(serde_json::Value).schema.into(),
+                                    schema: schema_of::<serde_json::Value>(),
                                 },
                             )]),
                         },
@@ -440,7 +463,7 @@ impl OpenApiDocument {
                         content: BTreeMap::from([(
                             "application/json".to_string(),
                             MediaType {
-                                schema: schema_for!(serde_json::Value).schema.into(),
+                                schema: schema_of::<serde_json::Value>(),
                             },
                         )]),
                     }),
@@ -452,7 +475,7 @@ impl OpenApiDocument {
                                 content: BTreeMap::from([(
                                     "application/json".to_string(),
                                     MediaType {
-                                        schema: schema_for!(serde_json::Value).schema.into(),
+                                        schema: schema_of::<serde_json::Value>(),
                                     },
                                 )]),
                             },
@@ -464,7 +487,7 @@ impl OpenApiDocument {
                                 content: BTreeMap::from([(
                                     "application/json".to_string(),
                                     MediaType {
-                                        schema: schema_for!(serde_json::Value).schema.into(),
+                                        schema: schema_of::<serde_json::Value>(),
                                     },
                                 )]),
                             },
@@ -498,11 +521,7 @@ impl OpenApiDocument {
                             content: BTreeMap::from([(
                                 "application/json".to_string(),
                                 MediaType {
-                                    schema: schema_for!(
-                                        tantra_runtime_api::PortfolioSummaryResponse
-                                    )
-                                    .schema
-                                    .into(),
+                                    schema: schema_of::<tantra_runtime_api::PortfolioSummaryResponse>(),
                                 },
                             )]),
                         },
@@ -1963,106 +1982,56 @@ impl OpenApiDocument {
             },
         );
 
-        schemas.insert(
-            "InstrumentId".to_string(),
-            schema_for!(InstrumentId).schema.into(),
-        );
-        schemas.insert(
-            "OrderSide".to_string(),
-            schema_for!(OrderSide).schema.into(),
-        );
-        schemas.insert(
-            "OrderStatus".to_string(),
-            schema_for!(OrderStatus).schema.into(),
-        );
-        schemas.insert(
-            "OrderType".to_string(),
-            schema_for!(OrderType).schema.into(),
-        );
-        schemas.insert("Price".to_string(), schema_for!(Price).schema.into());
-        schemas.insert("Quantity".to_string(), schema_for!(Quantity).schema.into());
-        schemas.insert(
-            "TimeInForce".to_string(),
-            schema_for!(TimeInForce).schema.into(),
-        );
-        schemas.insert(
-            "RiskLimits".to_string(),
-            schema_for!(RiskLimits).schema.into(),
-        );
-        schemas.insert(
-            "RiskRefusal".to_string(),
-            schema_for!(RiskRefusal).schema.into(),
-        );
+        schemas.insert("InstrumentId".to_string(), schema_of::<InstrumentId>());
+        schemas.insert("OrderSide".to_string(), schema_of::<OrderSide>());
+        schemas.insert("OrderStatus".to_string(), schema_of::<OrderStatus>());
+        schemas.insert("OrderType".to_string(), schema_of::<OrderType>());
+        schemas.insert("Price".to_string(), schema_of::<Price>());
+        schemas.insert("Quantity".to_string(), schema_of::<Quantity>());
+        schemas.insert("TimeInForce".to_string(), schema_of::<TimeInForce>());
+        schemas.insert("RiskLimits".to_string(), schema_of::<RiskLimits>());
+        schemas.insert("RiskRefusal".to_string(), schema_of::<RiskRefusal>());
         schemas.insert(
             "ResponseEnvelope".to_string(),
-            schema_for!(ResponseEnvelope<serde_json::Value>)
-                .schema
-                .into(),
+            schema_of::<ResponseEnvelope<serde_json::Value>>(),
         );
-        schemas.insert(
-            "ErrorCode".to_string(),
-            schema_for!(ErrorCode).schema.into(),
-        );
-        schemas.insert(
-            "ErrorDetail".to_string(),
-            schema_for!(ErrorDetail).schema.into(),
-        );
-        schemas.insert(
-            "QuoteTick".to_string(),
-            schema_for!(QuoteTick).schema.into(),
-        );
-        schemas.insert("Trade".to_string(), schema_for!(Trade).schema.into());
-        schemas.insert("Position".to_string(), schema_for!(Position).schema.into());
+        schemas.insert("ErrorCode".to_string(), schema_of::<ErrorCode>());
+        schemas.insert("ErrorDetail".to_string(), schema_of::<ErrorDetail>());
+        schemas.insert("QuoteTick".to_string(), schema_of::<QuoteTick>());
+        schemas.insert("Trade".to_string(), schema_of::<Trade>());
+        schemas.insert("Position".to_string(), schema_of::<Position>());
         schemas.insert(
             "PortfolioAccount".to_string(),
-            schema_for!(PortfolioAccount).schema.into(),
+            schema_of::<PortfolioAccount>(),
         );
         schemas.insert(
             "PortfolioPosition".to_string(),
-            schema_for!(PortfolioPosition).schema.into(),
+            schema_of::<PortfolioPosition>(),
         );
         schemas.insert(
             "PortfolioHolding".to_string(),
-            schema_for!(PortfolioHolding).schema.into(),
+            schema_of::<PortfolioHolding>(),
         );
-        schemas.insert(
-            "Instrument".to_string(),
-            schema_for!(Instrument).schema.into(),
-        );
-        schemas.insert(
-            "InstrumentKind".to_string(),
-            schema_for!(InstrumentKind).schema.into(),
-        );
-        schemas.insert(
-            "BarAggregation".to_string(),
-            schema_for!(BarAggregation).schema.into(),
-        );
-        schemas.insert(
-            "PriceType".to_string(),
-            schema_for!(PriceType).schema.into(),
-        );
-        schemas.insert(
-            "TradingState".to_string(),
-            schema_for!(TradingState).schema.into(),
-        );
-        schemas.insert("Profile".to_string(), schema_for!(Profile).schema.into());
-        schemas.insert("Module".to_string(), schema_for!(Module).schema.into());
-        schemas.insert("Source".to_string(), schema_for!(Source).schema.into());
-        schemas.insert(
-            "LayoutDocument".to_string(),
-            schema_for!(LayoutDocument).schema.into(),
-        );
+        schemas.insert("Instrument".to_string(), schema_of::<Instrument>());
+        schemas.insert("InstrumentKind".to_string(), schema_of::<InstrumentKind>());
+        schemas.insert("BarAggregation".to_string(), schema_of::<BarAggregation>());
+        schemas.insert("PriceType".to_string(), schema_of::<PriceType>());
+        schemas.insert("TradingState".to_string(), schema_of::<TradingState>());
+        schemas.insert("Profile".to_string(), schema_of::<Profile>());
+        schemas.insert("Module".to_string(), schema_of::<Module>());
+        schemas.insert("Source".to_string(), schema_of::<Source>());
+        schemas.insert("LayoutDocument".to_string(), schema_of::<LayoutDocument>());
         schemas.insert(
             "LayoutsResponse".to_string(),
-            schema_for!(LayoutsResponse).schema.into(),
+            schema_of::<LayoutsResponse>(),
         );
         schemas.insert(
             "ModulesResponse".to_string(),
-            schema_for!(ModulesResponse).schema.into(),
+            schema_of::<ModulesResponse>(),
         );
         schemas.insert(
             "ProfileRevision".to_string(),
-            schema_for!(ProfileRevision).schema.into(),
+            schema_of::<ProfileRevision>(),
         );
 
         let mut security_schemes = BTreeMap::new();
@@ -2245,6 +2214,9 @@ impl OpenApiDocument {
         }
         doc.paths = paths;
         doc.components.schemas = hand_schemas;
+        for (name, def) in take_collected_defs() {
+            doc.components.schemas.entry(name).or_insert(def);
+        }
         doc
     }
 
@@ -2280,7 +2252,7 @@ impl OpenApiDocument {
                 },
             )])
         };
-        let any_schema: Schema = schema_for!(serde_json::Value).schema.into();
+        let any_schema: Schema = schema_of::<serde_json::Value>();
         let compute_req = register_schema::<IndicatorComputeRequest>(&mut self.components.schemas);
         let study_req = register_schema::<SignalStudyRequest>(&mut self.components.schemas);
 
@@ -2405,30 +2377,21 @@ impl OpenApiDocument {
             register_schema::<PatchChatThreadRequest>(&mut self.components.schemas);
 
         for (name, schema) in [
-            ("ChatThreadDto", schema_for!(ChatThreadDto).schema.into()),
-            (
-                "ChatThreadsListDto",
-                schema_for!(ChatThreadsListDto).schema.into(),
-            ),
-            (
-                "ChatThreadMessageDto",
-                schema_for!(ChatThreadMessageDto).schema.into(),
-            ),
-            (
-                "ChatThreadDetailDto",
-                schema_for!(ChatThreadDetailDto).schema.into(),
-            ),
+            ("ChatThreadDto", schema_of::<ChatThreadDto>()),
+            ("ChatThreadsListDto", schema_of::<ChatThreadsListDto>()),
+            ("ChatThreadMessageDto", schema_of::<ChatThreadMessageDto>()),
+            ("ChatThreadDetailDto", schema_of::<ChatThreadDetailDto>()),
             (
                 "CreateChatThreadRequest",
-                schema_for!(CreateChatThreadRequest).schema.into(),
+                schema_of::<CreateChatThreadRequest>(),
             ),
             (
                 "PatchChatThreadRequest",
-                schema_for!(PatchChatThreadRequest).schema.into(),
+                schema_of::<PatchChatThreadRequest>(),
             ),
             (
                 "DeleteChatThreadResponse",
-                schema_for!(DeleteChatThreadResponse).schema.into(),
+                schema_of::<DeleteChatThreadResponse>(),
             ),
         ] {
             self.components.schemas.insert(name.to_string(), schema);
@@ -2551,32 +2514,14 @@ impl OpenApiDocument {
         let resp_schema =
             register_schema::<ResponseEnvelope<OptionsChainResponse>>(&mut self.components.schemas);
         for (name, schema) in [
-            (
-                "OptionsChainResponse",
-                schema_for!(OptionsChainResponse).schema.into(),
-            ),
-            (
-                "OptionChainRowDto",
-                schema_for!(OptionChainRowDto).schema.into(),
-            ),
-            (
-                "OptionLegSnapshotDto",
-                schema_for!(OptionLegSnapshotDto).schema.into(),
-            ),
-            (
-                "OptionExpiryDto",
-                schema_for!(OptionExpiryDto).schema.into(),
-            ),
-            (
-                "OptionChainSource",
-                schema_for!(OptionChainSource).schema.into(),
-            ),
-            (
-                "LegValueProvenance",
-                schema_for!(LegValueProvenance).schema.into(),
-            ),
-            ("AtmIvSource", schema_for!(AtmIvSource).schema.into()),
-            ("SpotSource", schema_for!(SpotSource).schema.into()),
+            ("OptionsChainResponse", schema_of::<OptionsChainResponse>()),
+            ("OptionChainRowDto", schema_of::<OptionChainRowDto>()),
+            ("OptionLegSnapshotDto", schema_of::<OptionLegSnapshotDto>()),
+            ("OptionExpiryDto", schema_of::<OptionExpiryDto>()),
+            ("OptionChainSource", schema_of::<OptionChainSource>()),
+            ("LegValueProvenance", schema_of::<LegValueProvenance>()),
+            ("AtmIvSource", schema_of::<AtmIvSource>()),
+            ("SpotSource", schema_of::<SpotSource>()),
         ] {
             self.components.schemas.insert(name.to_string(), schema);
         }

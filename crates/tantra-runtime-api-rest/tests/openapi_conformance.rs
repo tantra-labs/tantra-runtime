@@ -162,3 +162,37 @@ fn static_artifact_is_current() {
         "static artifact is stale; regenerate it from OpenApiDocument::v2_json()"
     );
 }
+
+fn collect_refs(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, val) in m {
+                if k == "$ref"
+                    && let Some(s) = val.as_str()
+                {
+                    let name = s
+                        .strip_prefix("#/definitions/")
+                        .or_else(|| s.strip_prefix("#/components/schemas/"))
+                        .unwrap_or(s);
+                    out.insert(name.to_string());
+                } else {
+                    collect_refs(val, out);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_refs(x, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_schema_ref_resolves() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let mut refs = std::collections::BTreeSet::new();
+    collect_refs(&doc, &mut refs);
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas");
+    let missing: Vec<&String> = refs.iter().filter(|r| !schemas.contains_key(*r)).collect();
+    assert!(missing.is_empty(), "dangling $ref targets: {missing:?}");
+}

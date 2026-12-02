@@ -6711,6 +6711,39 @@
         },
         "additionalProperties": false
       },
+      "Currency": {
+        "description": "Currency enum.\n\nThe minor-unit table lives here, in the kernel, so every consumer (Rust crates, the Python SDK through `tantra._tantra.currency_minor_units`) reads one table instead of keeping its own copy.",
+        "oneOf": [
+          {
+            "description": "Indian Rupee",
+            "type": "string",
+            "enum": [
+              "Inr"
+            ]
+          },
+          {
+            "description": "United States Dollar",
+            "type": "string",
+            "enum": [
+              "Usd"
+            ]
+          },
+          {
+            "description": "Euro",
+            "type": "string",
+            "enum": [
+              "Eur"
+            ]
+          },
+          {
+            "description": "British Pound",
+            "type": "string",
+            "enum": [
+              "Gbp"
+            ]
+          }
+        ]
+      },
       "CycleProgressAnalysis": {
         "description": "Tab 6: Intra-cycle progress (0% → 100%) normalized drift cone.",
         "type": "object",
@@ -7250,6 +7283,46 @@
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
         }
+      },
+      "Exchange": {
+        "description": "Supported exchanges in the Indian market.\n\nThis is the canonical [`Exchange`] vocabulary: downstream bounded contexts (`tantra-ledger`, `tantra-market`, `tantra-exec`) must never redefine their own exchange enums, only re-use this one.",
+        "oneOf": [
+          {
+            "description": "National Stock Exchange of India",
+            "type": "string",
+            "enum": [
+              "NSE"
+            ]
+          },
+          {
+            "description": "Bombay Stock Exchange",
+            "type": "string",
+            "enum": [
+              "BSE"
+            ]
+          },
+          {
+            "description": "NSE Futures & Options segment (derivatives)",
+            "type": "string",
+            "enum": [
+              "NFO"
+            ]
+          },
+          {
+            "description": "Multi Commodity Exchange of India",
+            "type": "string",
+            "enum": [
+              "MCX"
+            ]
+          },
+          {
+            "description": "Currency Derivatives Segment",
+            "type": "string",
+            "enum": [
+              "CDS"
+            ]
+          }
+        ]
       },
       "ExperimentalCatalogResponse": {
         "title": "ExperimentalCatalogResponse",
@@ -9059,6 +9132,68 @@
           "symbol": {
             "description": "Underlying ticker symbol.",
             "type": "string"
+          }
+        }
+      },
+      "FeeBreakdown": {
+        "description": "Itemized Indian equity/F&O transaction cost breakdown for a single fill.\n\nEach component is computed by `tantra-market-finance::india::costs`'s statutory calculators; this type is just the shared wire shape they fill in.",
+        "type": "object",
+        "required": [
+          "brokerage",
+          "exchange_charges",
+          "gst",
+          "sebi_charges",
+          "stamp_duty",
+          "stt"
+        ],
+        "properties": {
+          "brokerage": {
+            "description": "Broker commission.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "exchange_charges": {
+            "description": "Exchange transaction charges.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "gst": {
+            "description": "Goods and Services Tax (on brokerage + exchange charges).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "sebi_charges": {
+            "description": "SEBI turnover fees.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "stamp_duty": {
+            "description": "Stamp duty.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "stt": {
+            "description": "Securities Transaction Tax.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
           }
         }
       },
@@ -11125,6 +11260,29 @@
           }
         }
       },
+      "Money": {
+        "description": "Explicit monetary amount with currency.\n\nFields are private so a currency can never be silently swapped; use [`Money::amount`] / [`Money::currency`] to read them.",
+        "type": "object",
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "properties": {
+          "amount": {
+            "description": "Exact amount",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "currency": {
+            "description": "Currency",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Currency"
+              }
+            ]
+          }
+        }
+      },
       "OptionChainRowDto": {
         "title": "OptionChainRowDto",
         "description": "Symmetrical Call + Strike + Put row for an option chain table.",
@@ -11800,6 +11958,28 @@
             "description": "Opening range low for the session.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "OrderRateLimit": {
+        "description": "Rate limit: maximum number of approved orders in an event-time window.",
+        "type": "object",
+        "required": [
+          "max_orders",
+          "window_ms"
+        ],
+        "properties": {
+          "max_orders": {
+            "description": "Maximum allowed orders in the window.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "window_ms": {
+            "description": "Window duration in milliseconds.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
           }
         }
       },
@@ -12770,6 +12950,48 @@
         "type": "string",
         "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
       },
+      "PriceBand": {
+        "description": "Daily scrip-wise or index circuit limit / price band.\n\nEnforces `lower <= reference_price <= upper` and, when present, `0 < band_pct <= 1` as a fraction (e.g. `0.05` for 5%).",
+        "type": "object",
+        "required": [
+          "lower",
+          "reference_price",
+          "upper"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "When the exchange published this band (freshness stamp). `None` means unknown freshness; fail-closed gates treat that as stale (tantra-risk gap 0006 `StaleReferenceData`).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "band_pct": {
+            "description": "Band percentage if known (e.g., 0.05 for 5%, 0.10 for 10%, 0.20 for 20%)",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "lower": {
+            "description": "Lower price limit (lower circuit)",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "reference_price": {
+            "description": "Previous close or baseline reference price",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "upper": {
+            "description": "Upper price limit (upper circuit)",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
       "PriceType": {
         "title": "PriceType",
         "description": "Which price of a bar an indicator or query reads.",
@@ -13039,6 +13261,46 @@
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
         }
+      },
+      "ReferenceField": {
+        "description": "Reference datum whose absence causes a fail-closed refusal.",
+        "oneOf": [
+          {
+            "description": "Scrip price band / circuit limits.",
+            "type": "string",
+            "enum": [
+              "price_band"
+            ]
+          },
+          {
+            "description": "Reference (previous close) price, absent or zero.",
+            "type": "string",
+            "enum": [
+              "reference_price"
+            ]
+          },
+          {
+            "description": "Exchange single-order freeze limit for a derivatives instrument.",
+            "type": "string",
+            "enum": [
+              "freeze_limit"
+            ]
+          },
+          {
+            "description": "Total portfolio equity (non-positive or unavailable).",
+            "type": "string",
+            "enum": [
+              "total_equity"
+            ]
+          },
+          {
+            "description": "Sector classification for an instrument (concentration gate).",
+            "type": "string",
+            "enum": [
+              "sector_classification"
+            ]
+          }
+        ]
       },
       "ResponseEnvelope": {
         "title": "ResponseEnvelope_for_AnyValue",
@@ -14573,6 +14835,25 @@
                 ]
               }
             }
+          }
+        ]
+      },
+      "RiskStrictness": {
+        "description": "How the engine treats missing or stale reference data (bands, freeze limits, equity).",
+        "oneOf": [
+          {
+            "description": "Live default: a configured rule whose reference data is missing or stale refuses the order instead of being skipped.",
+            "type": "string",
+            "enum": [
+              "fail_closed"
+            ]
+          },
+          {
+            "description": "Opt-in for research, backtest, and paper trading: rules whose reference data is missing are skipped (pre-gap-0006 behaviour). Never use live.",
+            "type": "string",
+            "enum": [
+              "permissive"
+            ]
           }
         ]
       },
@@ -16359,6 +16640,104 @@
           }
         ]
       },
+      "SuitabilityReason": {
+        "description": "A reason with human-readable detail.",
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "description": "Machine-readable code.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SuitabilityReasonCode"
+              }
+            ]
+          },
+          "detail": {
+            "description": "Human-readable detail.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SuitabilityReasonCode": {
+        "description": "Machine-readable reason a candidate is conditional or refused.",
+        "oneOf": [
+          {
+            "description": "Available capital is too small for any position.",
+            "type": "string",
+            "enum": [
+              "insufficient_capital"
+            ]
+          },
+          {
+            "description": "Required margin exceeds available capital.",
+            "type": "string",
+            "enum": [
+              "margin_exceeds_capital"
+            ]
+          },
+          {
+            "description": "One lot's premium exceeds available capital.",
+            "type": "string",
+            "enum": [
+              "lot_cost_exceeds_capital"
+            ]
+          },
+          {
+            "description": "Round-trip fees consume an excessive share of notional.",
+            "type": "string",
+            "enum": [
+              "fee_drag_excessive"
+            ]
+          },
+          {
+            "description": "Maximum loss exceeds the loss budget.",
+            "type": "string",
+            "enum": [
+              "max_loss_exceeds_budget"
+            ]
+          },
+          {
+            "description": "Breakeven is further than the IV-implied expected move.",
+            "type": "string",
+            "enum": [
+              "breakeven_beyond_expected_move"
+            ]
+          },
+          {
+            "description": "Time decay per day is excessive relative to premium.",
+            "type": "string",
+            "enum": [
+              "theta_decay_excessive"
+            ]
+          },
+          {
+            "description": "Contract liquidity is insufficient.",
+            "type": "string",
+            "enum": [
+              "illiquid_contract"
+            ]
+          },
+          {
+            "description": "Payoff has undefined (unbounded) downside.",
+            "type": "string",
+            "enum": [
+              "undefined_risk"
+            ]
+          },
+          {
+            "description": "Required reference data was unavailable (fail-closed).",
+            "type": "string",
+            "enum": [
+              "reference_data_unavailable"
+            ]
+          }
+        ]
+      },
       "SweepCandidateResultDto": {
         "description": "One candidate parameter configuration scored on IS (70%), OOS (30%), Full, WFE & DSR.",
         "type": "object",
@@ -16511,6 +16890,45 @@
             ]
           }
         ]
+      },
+      "TraceContext": {
+        "description": "Zero-dependency W3C trace context carrier.\n\nImplements the W3C Trace Context Level 1 specification (`traceparent` header). Enables end-to-end distributed tracing across microservices, asynchronous actor hops, audit logs, and external bridges with zero external crate dependencies.",
+        "type": "object",
+        "required": [
+          "span_id",
+          "trace_flags",
+          "trace_id"
+        ],
+        "properties": {
+          "span_id": {
+            "description": "8-byte parent or current span identifier.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0.0
+            },
+            "maxItems": 8,
+            "minItems": 8
+          },
+          "trace_flags": {
+            "description": "8-bit trace options flags (bit 0 = recorded/sampled).",
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          },
+          "trace_id": {
+            "description": "16-byte distributed trace identifier.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0.0
+            },
+            "maxItems": 16,
+            "minItems": 16
+          }
+        }
       },
       "Trade": {
         "title": "Trade",
@@ -16747,6 +17165,27 @@
             ]
           }
         ]
+      },
+      "Watchlist": {
+        "description": "One named watchlist, keyed by its own stable id in `Profile.watchlists`.",
+        "type": "object",
+        "required": [
+          "instrument_ids",
+          "name"
+        ],
+        "properties": {
+          "instrument_ids": {
+            "description": "The instrument symbols the watchlist holds.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "description": "Display name of the watchlist (may differ from its map key / stable id).",
+            "type": "string"
+          }
+        }
       },
       "ZoneBandDto": {
         "description": "Shaded price-band zone spanning `x0..=x1` bar indices.",
