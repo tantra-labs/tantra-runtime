@@ -15,7 +15,7 @@ async fn setup() -> Database {
         .await
         .expect("connect sqlite::memory:");
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     db
 }
 

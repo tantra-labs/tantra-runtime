@@ -8,6 +8,7 @@
 //! never reads a clock implicitly in domain arithmetic.
 
 pub mod audit;
+pub mod correlation;
 pub mod decisions;
 pub mod domain_stores;
 pub mod dossiers;
@@ -22,6 +23,9 @@ pub mod sessions;
 pub mod traders;
 
 pub use audit::{AuditError, AuditLedgerRecord, SqliteAuditLedger};
+pub use correlation::{
+    CorrelationClock, CorrelationStoreError, CorrelationWriter, SqlxOrderCorrelationStore,
+};
 pub use decisions::{DecisionStore, DecisionStoreError, PersistedDecision, sha256_hex};
 pub use domain_stores::{SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore};
 pub use dossiers::{
