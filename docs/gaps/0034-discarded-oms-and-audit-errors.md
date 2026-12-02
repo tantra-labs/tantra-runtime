@@ -1,6 +1,6 @@
 # 0034 — Execution actor discards OMS transitions and audit-write errors
 
-**Status**: open
+**Status**: open (item 1 done 2026-12-02 in `fd712a3`: acks/rejects now call `OrderStateMachine::acknowledge_order` / `reject_order`, tantra-ledger `84e3f74`; audit-write items 2–3 remain)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0013](../plans/0013-engine-design-review-2026-11.md)
 
