@@ -69,10 +69,11 @@ pub use market::{
     instrument_json, parse_instrument_id, parse_timeframe,
 };
 pub use options_chain::{
-    OptionChainRowDto, OptionChainSource, OptionExpiryDto, OptionLegSnapshotDto, OptionsChainQuery,
-    OptionsChainResponse, ResolvedOptionsChainQuery, build_tuesday_expiry_schedule,
-    compute_atm_strike, compute_max_pain_strike, compute_pcr, format_contract_symbol,
-    format_expiry_entry, iv_regime_label, resolve_underlying_symbol, strike_step_for,
+    AtmIvSource, LegValueProvenance, OptionChainRowDto, OptionChainSource, OptionExpiryDto,
+    OptionLegSnapshotDto, OptionsChainQuery, OptionsChainResponse, ResolvedOptionsChainQuery,
+    SpotSource, build_tuesday_expiry_schedule, compute_atm_strike, compute_max_pain_strike,
+    compute_pcr, format_contract_symbol, format_expiry_entry, iv_regime_label,
+    resolve_underlying_symbol, strike_step_for,
 };
 pub use profile::{
     LayoutDocument, LayoutsResponse, Module, ModulesResponse, Profile, ProfileRevision, Source,

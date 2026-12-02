@@ -52,6 +52,41 @@ pub enum OptionChainSource {
     TheoreticalBs,
 }
 
+/// Provenance of a leg's price or implied-volatility value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LegValueProvenance {
+    /// Observed market print or quote (last trade, or bid/ask mid).
+    Quoted,
+    /// Computed from observed market data (e.g. IV solved from an observed price).
+    Derived,
+    /// Model output with no market input (Black-Scholes fair value or skew/fallback IV).
+    Modelled,
+}
+
+/// Provenance of the chain-level `atm_iv_pct` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AtmIvSource {
+    /// Annualised realised volatility computed from underlying bar history.
+    RealizedVolatility,
+    /// Assumed default used because the bar history is insufficient.
+    AssumedDefault,
+}
+
+/// Provenance of the chain-level `spot_price`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotSource {
+    /// Latest quote of the underlying: a live-feed quote when one has arrived, otherwise the
+    /// dataset quote store (which may serve the most recent bar as its quote).
+    LatestQuote,
+    /// Close of the most recent underlying bar.
+    LastBarClose,
+    /// No underlying price available; anchored to the median listed strike.
+    MedianStrikeAnchor,
+}
+
 /// One expiry entry in the option chain's expiry selector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OptionExpiryDto {
@@ -72,30 +107,36 @@ pub struct OptionExpiryDto {
 pub struct OptionLegSnapshotDto {
     /// Exchange contract symbol (e.g. `NFO:NIFTY24NOV25800CE`).
     pub contract_symbol: String,
-    /// Last traded price, bid/ask mid, or theoretical Black-Scholes fair value when offline.
+    /// Last traded price, bid/ask mid (or the one available side of the quote), or theoretical
+    /// Black-Scholes fair value. See `ltp_source` for which one.
     pub ltp: Decimal,
-    /// Session LTP percent change (`0` when unavailable).
-    pub ltp_change_pct: Decimal,
+    /// Provenance of `ltp`: `quoted` for an observed trade or bid/ask mid, `modelled` for fair value.
+    pub ltp_source: LegValueProvenance,
+    /// Session LTP percent change (`null` when unavailable).
+    pub ltp_change_pct: Option<Decimal>,
     /// Live top-of-book bid price (`null` when the live feed is offline).
     pub bid: Option<Decimal>,
     /// Live top-of-book ask price (`null` when the live feed is offline).
     pub ask: Option<Decimal>,
-    /// Open interest in contracts (`0` when no OI snapshot is available).
-    pub oi: Decimal,
-    /// Open interest percent change (`0` when no prior OI snapshot exists).
-    pub oi_change_pct: Decimal,
-    /// Session traded volume (`0` when no trade volume exists).
-    pub volume: Decimal,
+    /// Open interest in contracts (`null` when no OI snapshot is available).
+    pub oi: Option<Decimal>,
+    /// Open interest percent change (`null` when no prior OI snapshot exists).
+    pub oi_change_pct: Option<Decimal>,
+    /// Session traded volume (`null` when no trade volume exists).
+    pub volume: Option<Decimal>,
     /// Implied volatility percentage (e.g. `14.25` for 14.25%).
     pub iv_pct: Decimal,
+    /// Provenance of `iv_pct`: `derived` when solved from an observed price, `modelled` when it is
+    /// the skew/fallback model. The Greeks follow `iv_source`.
+    pub iv_source: LegValueProvenance,
     /// Black-Scholes `∂price/∂spot`.
-    pub delta: Decimal,
+    pub delta: Option<Decimal>,
     /// Black-Scholes `∂²price/∂spot²`.
-    pub gamma: Decimal,
+    pub gamma: Option<Decimal>,
     /// Black-Scholes per-calendar-day time decay (`∂price/∂time / 365`).
-    pub theta: Decimal,
+    pub theta: Option<Decimal>,
     /// Black-Scholes sensitivity per 1% volatility (`∂price/∂vol / 100`).
-    pub vega: Decimal,
+    pub vega: Option<Decimal>,
     /// `true` when this leg reflects a live market quote rather than pure Black-Scholes fair value.
     pub live_quoted: bool,
 }
@@ -126,28 +167,32 @@ pub struct OptionsChainResponse {
     pub currency: String,
     /// Spot reference price of the underlying.
     pub spot_price: Decimal,
-    /// Absolute session change in underlying spot (`0` when prior close is unavailable).
-    pub spot_change: Decimal,
-    /// Percentage session change in underlying spot (`0` when prior close is unavailable).
-    pub spot_change_pct: Decimal,
+    /// Provenance of `spot_price`.
+    pub spot_source: SpotSource,
+    /// Absolute session change in underlying spot (`null` when prior close is unavailable).
+    pub spot_change: Option<Decimal>,
+    /// Percentage session change in underlying spot (`null` when prior close is unavailable).
+    pub spot_change_pct: Option<Decimal>,
     /// Standard F&O contract lot size.
     pub lot_size: Decimal,
     /// Available expiry entries ordered ascending.
     pub expiries: Vec<OptionExpiryDto>,
     /// Active expiry ISO date (`YYYY-MM-DD`) represented by `rows`.
     pub active_expiry: String,
-    /// Put-Call OI ratio (`0` when Call OI sum is zero).
-    pub pcr: Decimal,
-    /// Strike minimizing total option-writer expiry payout.
-    pub max_pain_strike: Decimal,
+    /// Put-Call OI ratio (`null` when no call OI is available).
+    pub pcr: Option<Decimal>,
+    /// Strike minimizing total option-writer expiry payout (`null` when no OI is available).
+    pub max_pain_strike: Option<Decimal>,
     /// Nearest at-the-money strike.
     pub atm_strike: Decimal,
-    /// Implied volatility proxy at ATM in percentage points.
+    /// Volatility proxy at ATM in percentage points; see `atm_iv_source`.
     pub atm_iv_pct: Decimal,
-    /// Historical volatility / IV percentile in `[0, 100]`.
-    pub iv_percentile: Decimal,
-    /// Human-readable regime classification (`"Low"`, `"Mid"`, or `"High"`).
-    pub iv_percentile_regime: String,
+    /// Whether `atm_iv_pct` is realised volatility or an assumed default.
+    pub atm_iv_source: AtmIvSource,
+    /// Historical volatility percentile in `[0, 100]` (`null` when history is insufficient).
+    pub iv_percentile: Option<Decimal>,
+    /// Regime classification (`"Low"`, `"Mid"`, or `"High"`; `null` when no percentile).
+    pub iv_percentile_regime: Option<String>,
     /// Whether rows come from live chain contracts or theoretical Black-Scholes fallback.
     pub source: OptionChainSource,
     /// Count of live option contracts fetched from `InstrumentChainReader`.
@@ -389,41 +434,54 @@ pub fn compute_atm_strike(rows: &[OptionChainRowDto], spot: Decimal) -> Decimal 
     best
 }
 
-/// Computes Put-Call OI ratio (`put_oi_sum / call_oi_sum`), returning `0` when Call OI is zero.
-pub fn compute_pcr(rows: &[OptionChainRowDto]) -> Decimal {
-    let put_sum: Decimal = rows.iter().map(|r| r.put.oi).sum();
-    let call_sum: Decimal = rows.iter().map(|r| r.call.oi).sum();
-    if call_sum <= Decimal::ZERO {
-        Decimal::ZERO
+/// Computes Put-Call OI ratio (`put_oi_sum / call_oi_sum`).
+///
+/// Only rows where BOTH the call and put OI are known contribute, so both sums cover the same
+/// strikes. Returns `None` when no such row exists or the call OI sum is not positive.
+pub fn compute_pcr(rows: &[OptionChainRowDto]) -> Option<Decimal> {
+    let mut put_sum = Decimal::ZERO;
+    let mut call_sum = Decimal::ZERO;
+    let mut any = false;
+    for (c, p) in rows.iter().filter_map(|r| Some((r.call.oi?, r.put.oi?))) {
+        any = true;
+        call_sum += c;
+        put_sum += p;
+    }
+    if !any || call_sum <= Decimal::ZERO {
+        None
     } else {
-        (put_sum / call_sum).round_dp(2)
+        Some((put_sum / call_sum).round_dp(2))
     }
 }
 
 /// Computes the Max Pain strike minimizing cumulative option-writer intrinsic payout at expiry.
-pub fn compute_max_pain_strike(rows: &[OptionChainRowDto]) -> Decimal {
-    let Some(first) = rows.first() else {
-        return Decimal::ZERO;
-    };
-    let mut best_strike = first.strike;
+///
+/// Only rows where BOTH the call and put OI are known contribute to the payout; returns `None`
+/// when no such row exists. The result is always one of the strikes of those complete rows.
+pub fn compute_max_pain_strike(rows: &[OptionChainRowDto]) -> Option<Decimal> {
+    let complete: Vec<(Decimal, Decimal, Decimal)> = rows
+        .iter()
+        .filter_map(|r| Some((r.strike, r.call.oi?, r.put.oi?)))
+        .collect();
+    let first = complete.first()?;
+    let mut best_strike = first.0;
     let mut min_payout: Option<Decimal> = None;
-    for candidate in rows {
-        let settle = candidate.strike;
+    for (settle, _, _) in &complete {
         let mut payout = Decimal::ZERO;
-        for row in rows {
-            if settle > row.strike {
-                payout += (settle - row.strike) * row.call.oi;
+        for (strike, call_oi, put_oi) in &complete {
+            if settle > strike {
+                payout += (*settle - *strike) * *call_oi;
             }
-            if settle < row.strike {
-                payout += (row.strike - settle) * row.put.oi;
+            if settle < strike {
+                payout += (*strike - *settle) * *put_oi;
             }
         }
         if min_payout.is_none_or(|best| payout < best) {
             min_payout = Some(payout);
-            best_strike = settle;
+            best_strike = *settle;
         }
     }
-    best_strike
+    Some(best_strike)
 }
 
 /// Classifies an IV percentile `[0, 100]` into `"Low"`, `"Mid"`, or `"High"`.

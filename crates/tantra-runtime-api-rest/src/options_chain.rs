@@ -18,10 +18,10 @@ use tantra_core::{Exchange, InstrumentId, OptionType, Price};
 use tantra_market_finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
 use tantra_market_store::{ChainContract, ChainReader as _, InstrumentChainReader};
 use tantra_runtime_api::options_chain::{
-    OptionChainRowDto, OptionChainSource, OptionExpiryDto, OptionLegSnapshotDto, OptionsChainQuery,
-    OptionsChainResponse, build_tuesday_expiry_schedule, compute_atm_strike,
-    compute_max_pain_strike, compute_pcr, format_contract_symbol, format_expiry_entry,
-    iv_regime_label, strike_step_for,
+    AtmIvSource, LegValueProvenance, OptionChainRowDto, OptionChainSource, OptionExpiryDto,
+    OptionLegSnapshotDto, OptionsChainQuery, OptionsChainResponse, SpotSource,
+    build_tuesday_expiry_schedule, compute_atm_strike, compute_max_pain_strike, compute_pcr,
+    format_contract_symbol, format_expiry_entry, iv_regime_label, strike_step_for,
 };
 
 use crate::AppState;
@@ -139,9 +139,13 @@ async fn load_underlying_bars(
     Ok(Vec::new())
 }
 
-fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, Decimal) {
+/// Annualised realised vol (percent), its provenance, and the rolling-vol percentile (`None` when
+/// the history is too short to compute one).
+fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, AtmIvSource, Option<Decimal>) {
+    // Reported to clients as `atm_iv_source = assumed_default`, never as a measured value.
+    let assumed = || (Decimal::new(1400, 2), AtmIvSource::AssumedDefault, None);
     if bars.len() < 3 {
-        return (Decimal::new(1400, 2), Decimal::new(5000, 2));
+        return assumed();
     }
     let closes: Vec<f64> = bars
         .iter()
@@ -149,7 +153,7 @@ fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, Decimal) {
         .filter(|c| c.is_finite() && *c > 0.0)
         .collect();
     if closes.len() < 3 {
-        return (Decimal::new(1400, 2), Decimal::new(5000, 2));
+        return assumed();
     }
     let returns: Vec<f64> = closes
         .windows(2)
@@ -157,7 +161,7 @@ fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, Decimal) {
         .filter(|r| r.is_finite())
         .collect();
     if returns.len() < 2 {
-        return (Decimal::new(1400, 2), Decimal::new(5000, 2));
+        return assumed();
     }
 
     let mean = returns.iter().sum::<f64>() / (returns.len() as f64);
@@ -177,18 +181,28 @@ fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, Decimal) {
     }
     let percentile = if rolling_vols.len() >= 2 {
         let below = rolling_vols.iter().filter(|v| **v <= ann_vol_pct).count();
-        ((below as f64) / (rolling_vols.len() as f64) * 100.0).clamp(0.0, 100.0)
+        let p = ((below as f64) / (rolling_vols.len() as f64) * 100.0).clamp(0.0, 100.0);
+        Decimal::from_f64(p).map(|d| d.round_dp(2))
     } else {
-        50.0
+        None
     };
 
-    let iv = Decimal::from_f64(ann_vol_pct)
-        .unwrap_or_else(|| Decimal::new(1400, 2))
-        .round_dp(2);
-    let pct = Decimal::from_f64(percentile)
-        .unwrap_or_else(|| Decimal::new(5000, 2))
-        .round_dp(2);
-    (iv, pct)
+    let Some(iv) = Decimal::from_f64(ann_vol_pct).map(|d| d.round_dp(2)) else {
+        return assumed();
+    };
+    (iv, AtmIvSource::RealizedVolatility, percentile)
+}
+
+/// Price, IV, Greeks and provenance for one leg.
+struct LegGreeks {
+    ltp: Decimal,
+    ltp_source: LegValueProvenance,
+    iv_pct: Decimal,
+    iv_source: LegValueProvenance,
+    delta: Option<Decimal>,
+    gamma: Option<Decimal>,
+    theta: Option<Decimal>,
+    vega: Option<Decimal>,
 }
 
 fn bs_greeks_for_leg(
@@ -198,7 +212,7 @@ fn bs_greeks_for_leg(
     fallback_iv_pct: Decimal,
     option_type: OptionType,
     observed_ltp: Option<Decimal>,
-) -> (Decimal, Decimal, Decimal, Decimal, Decimal, Decimal) {
+) -> LegGreeks {
     let model = BlackScholesModel;
     let time_to_expiry = Decimal::from(dte.max(1)) / Decimal::from(365);
     let fallback_vol = (fallback_iv_pct / Decimal::from(100)).max(Decimal::new(4, 2));
@@ -213,21 +227,38 @@ fn bs_greeks_for_leg(
         option_type,
     };
 
-    let (eff_vol, eff_ltp) = match observed_ltp {
+    let (eff_vol, eff_ltp, ltp_source, iv_source) = match observed_ltp {
         Some(target) if target > Decimal::ZERO => {
-            let solved = model
+            match model
                 .implied_volatility(&base_params, target)
                 .ok()
                 .filter(|v| *v > Decimal::ZERO)
-                .unwrap_or(fallback_vol);
-            (solved, target)
+            {
+                Some(solved) => (
+                    solved,
+                    target,
+                    LegValueProvenance::Quoted,
+                    LegValueProvenance::Derived,
+                ),
+                None => (
+                    fallback_vol,
+                    target,
+                    LegValueProvenance::Quoted,
+                    LegValueProvenance::Modelled,
+                ),
+            }
         }
         _ => {
             let fair = model
                 .price(&base_params)
                 .unwrap_or_else(|_| Decimal::new(5, 2))
                 .max(Decimal::new(5, 2));
-            (fallback_vol, fair)
+            (
+                fallback_vol,
+                fair,
+                LegValueProvenance::Modelled,
+                LegValueProvenance::Modelled,
+            )
         }
     };
 
@@ -237,22 +268,24 @@ fn bs_greeks_for_leg(
     };
     let (delta, gamma, theta, vega) = match model.greeks(&greek_params) {
         Ok(g) => (
-            g.delta.round_dp(3),
-            g.gamma.round_dp(5),
-            (g.theta / Decimal::from(365)).round_dp(2),
-            (g.vega / Decimal::from(100)).round_dp(2),
+            Some(g.delta.round_dp(3)),
+            Some(g.gamma.round_dp(5)),
+            Some((g.theta / Decimal::from(365)).round_dp(2)),
+            Some((g.vega / Decimal::from(100)).round_dp(2)),
         ),
-        Err(_) => (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO),
+        Err(_) => (None, None, None, None),
     };
 
-    (
-        eff_ltp.round_dp(2),
-        (eff_vol * Decimal::from(100)).round_dp(2),
+    LegGreeks {
+        ltp: eff_ltp.round_dp(2),
+        ltp_source,
+        iv_pct: (eff_vol * Decimal::from(100)).round_dp(2),
+        iv_source,
         delta,
         gamma,
         theta,
         vega,
-    )
+    }
 }
 
 fn skew_iv_pct(atm_iv_pct: Decimal, strike: Decimal, spot: Decimal, step: Decimal) -> Decimal {
@@ -278,31 +311,28 @@ async fn resolve_oi_with_change(
     contract_id: &InstrumentId,
     direct_oi: Option<Decimal>,
     as_of: NaiveDate,
-) -> (Decimal, Decimal) {
+) -> (Option<Decimal>, Option<Decimal>) {
     let Some(store) = state.oi_store() else {
-        return (direct_oi.unwrap_or(Decimal::ZERO), Decimal::ZERO);
+        return (direct_oi, None);
     };
     let from = as_of - Duration::days(14);
     match store.history(contract_id, from, Some(as_of)).await {
         Ok(snaps) if !snaps.is_empty() => {
-            let latest = snaps
-                .last()
-                .map(|s| s.open_interest.value())
-                .or(direct_oi)
-                .unwrap_or(Decimal::ZERO);
-            let change_pct = if snaps.len() >= 2 {
-                let prev = snaps[snaps.len() - 2].open_interest.value();
-                if prev > Decimal::ZERO {
-                    (((latest - prev) / prev) * Decimal::from(100)).round_dp(2)
-                } else {
-                    Decimal::ZERO
+            let latest = snaps.last().map(|s| s.open_interest.value()).or(direct_oi);
+            let change_pct = match (latest, snaps.len() >= 2) {
+                (Some(latest), true) => {
+                    let prev = snaps[snaps.len() - 2].open_interest.value();
+                    if prev > Decimal::ZERO {
+                        Some((((latest - prev) / prev) * Decimal::from(100)).round_dp(2))
+                    } else {
+                        None
+                    }
                 }
-            } else {
-                Decimal::ZERO
+                _ => None,
             };
             (latest, change_pct)
         }
-        _ => (direct_oi.unwrap_or(Decimal::ZERO), Decimal::ZERO),
+        _ => (direct_oi, None),
     }
 }
 
@@ -318,8 +348,8 @@ async fn build_live_leg(
     let ask = contract.ask.map(|p| p.value().round_dp(2));
 
     let mut observed_trade_ltp = contract.last_price.map(|p| p.value());
-    let mut volume = Decimal::ZERO;
-    let mut ltp_change_pct = Decimal::ZERO;
+    let mut volume: Option<Decimal> = None;
+    let mut ltp_change_pct: Option<Decimal> = None;
 
     if let Some(live) = state.live_quotes() {
         if let Ok(Some(trade)) = live.read_trade_snapshot(&contract.instrument).await {
@@ -329,7 +359,7 @@ async fn build_live_leg(
             }
             let day_vol = to_dec(trade.day_volume);
             if day_vol > Decimal::ZERO {
-                volume = day_vol.round_dp(0);
+                volume = Some(day_vol.round_dp(0));
             }
         }
         if let Some(ltp_val) = observed_trade_ltp
@@ -337,7 +367,8 @@ async fn build_live_leg(
         {
             let prev_px = to_dec(prev.bid_price());
             if prev_px > Decimal::ZERO {
-                ltp_change_pct = (((ltp_val - prev_px) / prev_px) * Decimal::from(100)).round_dp(2);
+                ltp_change_pct =
+                    Some((((ltp_val - prev_px) / prev_px) * Decimal::from(100)).round_dp(2));
             }
         }
     }
@@ -354,7 +385,7 @@ async fn build_live_leg(
     let observed_ltp = observed_trade_ltp.or(quote_mid);
     let live_quoted = observed_trade_ltp.is_some() || bid.is_some() || ask.is_some();
 
-    let (ltp, iv_pct, delta, gamma, theta, vega) = bs_greeks_for_leg(
+    let g = bs_greeks_for_leg(
         spot,
         contract.strike.value(),
         dte,
@@ -373,18 +404,20 @@ async fn build_live_leg(
 
     OptionLegSnapshotDto {
         contract_symbol: contract.instrument.to_string(),
-        ltp,
+        ltp: g.ltp,
+        ltp_source: g.ltp_source,
         ltp_change_pct,
         bid,
         ask,
         oi,
         oi_change_pct,
         volume,
-        iv_pct,
-        delta,
-        gamma,
-        theta,
-        vega,
+        iv_pct: g.iv_pct,
+        iv_source: g.iv_source,
+        delta: g.delta,
+        gamma: g.gamma,
+        theta: g.theta,
+        vega: g.vega,
         live_quoted,
     }
 }
@@ -399,23 +432,24 @@ fn build_theoretical_leg(
     option_type: OptionType,
 ) -> OptionLegSnapshotDto {
     let is_call = option_type == OptionType::Call;
-    let (ltp, iv_pct, delta, gamma, theta, vega) =
-        bs_greeks_for_leg(spot, strike, dte, leg_iv_pct, option_type, None);
+    let g = bs_greeks_for_leg(spot, strike, dte, leg_iv_pct, option_type, None);
 
     OptionLegSnapshotDto {
         contract_symbol: format_contract_symbol(fno_root, expiry, strike, is_call),
-        ltp,
-        ltp_change_pct: Decimal::ZERO,
+        ltp: g.ltp,
+        ltp_source: g.ltp_source,
+        ltp_change_pct: None,
         bid: None,
         ask: None,
-        oi: Decimal::ZERO,
-        oi_change_pct: Decimal::ZERO,
-        volume: Decimal::ZERO,
-        iv_pct,
-        delta,
-        gamma,
-        theta,
-        vega,
+        oi: None,
+        oi_change_pct: None,
+        volume: None,
+        iv_pct: g.iv_pct,
+        iv_source: g.iv_source,
+        delta: g.delta,
+        gamma: g.gamma,
+        theta: g.theta,
+        vega: g.vega,
         live_quoted: false,
     }
 }
@@ -491,6 +525,7 @@ pub(crate) async fn get_options_chain(
 
     // Determine spot price & session delta without fabricating values.
     let mut spot_price: Option<Decimal> = None;
+    let mut spot_source = SpotSource::LatestQuote;
     for cand in &bar_candidates {
         if let Some(s) = read_live_spot(&state, cand).await {
             spot_price = Some(s);
@@ -503,25 +538,29 @@ pub(crate) async fn get_options_chain(
         let c = to_dec(last_bar.close()).round_dp(2);
         if c > Decimal::ZERO {
             spot_price = Some(c);
+            spot_source = SpotSource::LastBarClose;
         }
     }
 
-    // If we have neither an underlying record, bars, live quote, nor any option contracts -> 404.
-    if underlying_meta.is_none() && spot_price.is_none() && contracts.is_empty() {
+    // Without any underlying price and without listed contracts there is nothing honest to price.
+    if spot_price.is_none() && contracts.is_empty() {
         return instrument_not_found(&resolved.instrument_id);
     }
 
-    // If contracts exist without a spot bar/quote, anchor spot to the median listed strike so
-    // Black-Scholes never runs on a zero/invalid spot.
-    let spot_price = spot_price.unwrap_or_else(|| {
-        if !contracts.is_empty() {
+    // Contracts exist without a spot quote/bar: anchor spot to the median listed strike so
+    // Black-Scholes never runs on a zero/invalid spot, and report that via `spot_source`.
+    let spot_price = match spot_price {
+        Some(s) => s,
+        None => {
+            spot_source = SpotSource::MedianStrikeAnchor;
             let mut strikes: Vec<Decimal> = contracts.iter().map(|c| c.strike.value()).collect();
             strikes.sort();
-            strikes[strikes.len() / 2]
-        } else {
-            Decimal::from(1000)
+            strikes
+                .get(strikes.len() / 2)
+                .copied()
+                .unwrap_or(Decimal::ONE)
         }
-    });
+    };
 
     let mut prev_close: Option<Decimal> = None;
     if let Some(live) = state.live_quotes() {
@@ -546,13 +585,13 @@ pub(crate) async fn get_options_chain(
         Some(prev) if prev > Decimal::ZERO => {
             let chg = (spot_price - prev).round_dp(2);
             let pct = ((chg / prev) * Decimal::from(100)).round_dp(2);
-            (chg, pct)
+            (Some(chg), Some(pct))
         }
-        _ => (Decimal::ZERO, Decimal::ZERO),
+        _ => (None, None),
     };
 
-    let (atm_iv_pct, iv_percentile) = estimate_realized_vol_pct(&bars);
-    let iv_percentile_regime = iv_regime_label(iv_percentile);
+    let (atm_iv_pct, atm_iv_source, iv_percentile) = estimate_realized_vol_pct(&bars);
+    let iv_percentile_regime = iv_percentile.map(iv_regime_label);
 
     let currency = underlying_meta
         .as_ref()
@@ -621,7 +660,7 @@ pub(crate) async fn get_options_chain(
                             any_live_quote_or_oi = true;
                             quoted_leg_count += 1;
                         }
-                        if c.open_interest.is_some() || leg.oi > Decimal::ZERO {
+                        if c.open_interest.is_some() || leg.oi.is_some_and(|o| o > Decimal::ZERO) {
                             any_live_quote_or_oi = true;
                         }
                         leg
@@ -644,7 +683,7 @@ pub(crate) async fn get_options_chain(
                             any_live_quote_or_oi = true;
                             quoted_leg_count += 1;
                         }
-                        if p.open_interest.is_some() || leg.oi > Decimal::ZERO {
+                        if p.open_interest.is_some() || leg.oi.is_some_and(|o| o > Decimal::ZERO) {
                             any_live_quote_or_oi = true;
                         }
                         leg
@@ -777,6 +816,7 @@ pub(crate) async fn get_options_chain(
         instrument_id: canonical_id.to_string(),
         currency,
         spot_price: spot_price.round_dp(2),
+        spot_source,
         spot_change,
         spot_change_pct,
         lot_size,
@@ -786,6 +826,7 @@ pub(crate) async fn get_options_chain(
         max_pain_strike,
         atm_strike,
         atm_iv_pct,
+        atm_iv_source,
         iv_percentile,
         iv_percentile_regime,
         source,

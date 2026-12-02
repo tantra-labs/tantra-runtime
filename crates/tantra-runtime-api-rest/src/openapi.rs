@@ -2527,8 +2527,8 @@ impl OpenApiDocument {
     /// Registers the v2-only `/options/chain` route and component schemas (`gap 0016`).
     fn add_v2_options_chain_paths(&mut self) {
         use tantra_runtime_api::options_chain::{
-            OptionChainRowDto, OptionChainSource, OptionExpiryDto, OptionLegSnapshotDto,
-            OptionsChainResponse,
+            AtmIvSource, LegValueProvenance, OptionChainRowDto, OptionChainSource, OptionExpiryDto,
+            OptionLegSnapshotDto, OptionsChainResponse, SpotSource,
         };
         let bearer = || {
             vec![SecurityRequirement {
@@ -2571,6 +2571,12 @@ impl OpenApiDocument {
                 "OptionChainSource",
                 schema_for!(OptionChainSource).schema.into(),
             ),
+            (
+                "LegValueProvenance",
+                schema_for!(LegValueProvenance).schema.into(),
+            ),
+            ("AtmIvSource", schema_for!(AtmIvSource).schema.into()),
+            ("SpotSource", schema_for!(SpotSource).schema.into()),
         ] {
             self.components.schemas.insert(name.to_string(), schema);
         }

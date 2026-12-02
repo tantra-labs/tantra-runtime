@@ -3,31 +3,33 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_runtime_api::{
-    OptionChainRowDto, OptionLegSnapshotDto, OptionsChainQuery, build_tuesday_expiry_schedule,
-    compute_atm_strike, compute_max_pain_strike, compute_pcr, format_contract_symbol,
-    iv_regime_label, resolve_underlying_symbol, strike_step_for,
+    LegValueProvenance, OptionChainRowDto, OptionLegSnapshotDto, OptionsChainQuery,
+    build_tuesday_expiry_schedule, compute_atm_strike, compute_max_pain_strike, compute_pcr,
+    format_contract_symbol, iv_regime_label, resolve_underlying_symbol, strike_step_for,
 };
 
-fn leg(oi: Decimal, contract_symbol: &str) -> OptionLegSnapshotDto {
+fn leg(oi: Option<Decimal>, contract_symbol: &str) -> OptionLegSnapshotDto {
     OptionLegSnapshotDto {
         contract_symbol: contract_symbol.to_string(),
         ltp: dec!(100),
-        ltp_change_pct: Decimal::ZERO,
+        ltp_source: LegValueProvenance::Modelled,
+        ltp_change_pct: None,
         bid: None,
         ask: None,
         oi,
-        oi_change_pct: Decimal::ZERO,
-        volume: Decimal::ZERO,
+        oi_change_pct: None,
+        volume: None,
         iv_pct: dec!(14.00),
-        delta: dec!(0.50),
-        gamma: dec!(0.001),
-        theta: dec!(-10.0),
-        vega: dec!(12.0),
+        iv_source: LegValueProvenance::Modelled,
+        delta: Some(dec!(0.50)),
+        gamma: Some(dec!(0.001)),
+        theta: Some(dec!(-10.0)),
+        vega: Some(dec!(12.0)),
         live_quoted: false,
     }
 }
 
-fn row(strike: Decimal, call_oi: Decimal, put_oi: Decimal) -> OptionChainRowDto {
+fn row(strike: Decimal, call_oi: Option<Decimal>, put_oi: Option<Decimal>) -> OptionChainRowDto {
     OptionChainRowDto {
         strike,
         is_atm: false,
@@ -125,17 +127,17 @@ fn builds_deterministic_tuesday_expiry_schedule_matching_ui() {
 #[test]
 fn computes_pcr_atm_max_pain_and_contract_symbols() {
     let rows = vec![
-        row(dec!(25700), dec!(1000), dec!(9000)),
-        row(dec!(25800), dec!(5000), dec!(5000)),
-        row(dec!(25900), dec!(9000), dec!(1000)),
+        row(dec!(25700), Some(dec!(1000)), Some(dec!(9000))),
+        row(dec!(25800), Some(dec!(5000)), Some(dec!(5000))),
+        row(dec!(25900), Some(dec!(9000)), Some(dec!(1000))),
     ];
     assert_eq!(compute_atm_strike(&rows, dec!(25812)), dec!(25800));
     // (9000+5000+1000) / (1000+5000+9000) = 1.00
-    assert_eq!(compute_pcr(&rows), dec!(1.00));
+    assert_eq!(compute_pcr(&rows), Some(dec!(1.00)));
     // Settle at 25700 -> calls payout = 0, puts payout = (25800-25700)*5000 + (25900-25700)*1000 = 700_000
     // Settle at 25800 -> calls payout = 100*1000 = 100_000, puts payout = 100*1000 = 100_000 => total 200_000 (minimum)
     // Settle at 25900 -> calls payout = 200*1000 + 100*5000 = 700_000
-    assert_eq!(compute_max_pain_strike(&rows), dec!(25800));
+    assert_eq!(compute_max_pain_strike(&rows), Some(dec!(25800)));
 
     let exp = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
     assert_eq!(
@@ -147,4 +149,50 @@ fn computes_pcr_atm_max_pain_and_contract_symbols() {
     assert_eq!(iv_regime_label(dec!(50)), "High");
     assert_eq!(iv_regime_label(dec!(30)), "Mid");
     assert_eq!(iv_regime_label(dec!(15)), "Low");
+}
+
+#[test]
+fn pcr_and_max_pain_are_none_when_no_leg_has_oi() {
+    let rows = vec![row(dec!(25700), None, None), row(dec!(25800), None, None)];
+    assert_eq!(compute_pcr(&rows), None);
+    assert_eq!(compute_max_pain_strike(&rows), None);
+    assert_eq!(compute_pcr(&[]), None);
+    assert_eq!(compute_max_pain_strike(&[]), None);
+}
+
+#[test]
+fn pcr_and_max_pain_exclude_rows_with_a_missing_leg() {
+    let rows = vec![
+        row(dec!(25700), Some(dec!(1000)), None),
+        row(dec!(25800), None, Some(dec!(500))),
+        row(dec!(25900), Some(dec!(1000)), Some(dec!(500))),
+        row(dec!(26000), Some(dec!(1000)), Some(dec!(1500))),
+    ];
+    // Only 25900 and 26000 are complete: puts 2000 / calls 2000.
+    assert_eq!(compute_pcr(&rows), Some(dec!(1.00)));
+    // Settle 25900: puts payout (26000-25900)*1500 = 150_000; settle 26000: calls payout 100*1000.
+    assert_eq!(compute_max_pain_strike(&rows), Some(dec!(26000)));
+}
+
+#[test]
+fn pcr_and_max_pain_are_none_when_every_row_has_a_missing_leg() {
+    let rows = vec![
+        row(dec!(25700), Some(dec!(1000)), None),
+        row(dec!(25800), None, Some(dec!(500))),
+    ];
+    assert_eq!(compute_pcr(&rows), None);
+    assert_eq!(compute_max_pain_strike(&rows), None);
+}
+
+#[test]
+fn unavailable_leg_serializes_null_oi_and_modelled_provenance() {
+    let json = serde_json::to_value(leg(None, "NFO:NIFTY24NOV25800CE")).unwrap();
+    assert!(json["oi"].is_null());
+    assert!(json["oi_change_pct"].is_null());
+    assert!(json["volume"].is_null());
+    assert!(json["ltp_change_pct"].is_null());
+    assert_eq!(json["iv_source"], "modelled");
+    assert_eq!(json["ltp_source"], "modelled");
+    let back: OptionLegSnapshotDto = serde_json::from_value(json).unwrap();
+    assert_eq!(back.oi, None);
 }

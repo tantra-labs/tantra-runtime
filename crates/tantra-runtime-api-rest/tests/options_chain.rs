@@ -177,6 +177,12 @@ async fn offline_underlying_returns_theoretical_bs_with_null_bid_ask() {
     assert_eq!(data["live_contract_count"], json!(0));
     assert_eq!(data["spot_price"], json!("1382.40"));
     assert_eq!(data["spot_change"], json!("14.20"));
+    assert_eq!(data["atm_iv_source"], json!("realized_volatility"));
+    assert_eq!(data["spot_source"], json!("latest_quote"));
+    assert!(data["iv_percentile"].is_null());
+    assert!(data["iv_percentile_regime"].is_null());
+    assert!(data["pcr"].is_null());
+    assert!(data["max_pain_strike"].is_null());
     assert_eq!(data["lot_size"], json!("500"));
     assert_eq!(data["atm_strike"], json!("1380"));
 
@@ -194,6 +200,11 @@ async fn offline_underlying_returns_theoretical_bs_with_null_bid_ask() {
                 "theoretical ask must stay null: {leg}"
             );
             assert_eq!(leg["live_quoted"], json!(false));
+            for field in ["oi", "oi_change_pct", "ltp_change_pct", "volume"] {
+                assert!(leg[field].is_null(), "{field} must be null: {leg}");
+            }
+            assert_eq!(leg["ltp_source"], json!("modelled"));
+            assert_eq!(leg["iv_source"], json!("modelled"));
             let ltp = Decimal::from_str(leg["ltp"].as_str().unwrap()).unwrap();
             assert!(ltp > Decimal::ZERO);
         }
@@ -339,6 +350,7 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     assert_eq!(data["source"], json!("live_chain"));
     assert_eq!(data["active_expiry"], json!("2026-11-24"));
     assert_eq!(data["live_contract_count"], json!(6));
+    assert_eq!(data["spot_source"], json!("latest_quote"));
     assert_eq!(data["atm_strike"], json!("25800"));
     assert_eq!(data["expiries"].as_array().unwrap().len(), 2);
 
@@ -369,6 +381,8 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     assert_eq!(atm["call"]["oi"], json!("500000"));
     assert_eq!(atm["call"]["oi_change_pct"], json!("25.00"));
     assert_eq!(atm["call"]["live_quoted"], json!(true));
+    assert_eq!(atm["call"]["ltp_source"], json!("quoted"));
+    assert_eq!(atm["call"]["iv_source"], json!("derived"));
     assert_eq!(
         Decimal::from_str(atm["put"]["bid"].as_str().unwrap()).unwrap(),
         dec!(148)
@@ -387,6 +401,10 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     assert!(otm_put["call"]["ask"].is_null());
     assert_eq!(otm_put["call"]["live_quoted"], json!(false));
     assert_eq!(otm_put["call"]["oi"], json!("120000"));
+    assert_eq!(otm_put["call"]["ltp_source"], json!("modelled"));
+    assert_eq!(otm_put["call"]["iv_source"], json!("modelled"));
+    assert!(otm_put["call"]["volume"].is_null());
+    assert!(otm_put["call"]["ltp_change_pct"].is_null());
 
     // Filtering by second expiry returns December contracts cleanly.
     let (status2, body2) = get(
@@ -397,4 +415,62 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     assert_eq!(status2, StatusCode::OK, "{body2}");
     assert_eq!(body2["data"]["active_expiry"], json!("2026-12-01"));
     assert_eq!(body2["data"]["rows"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn live_chain_without_oi_reports_null_oi_pcr_and_max_pain() {
+    let nifty_id = InstrumentId::try_new(Exchange::Nse, "NIFTY50-INDEX").unwrap();
+    let slice = build_daily_spot_slice(
+        nifty_id.clone(),
+        &[25300.0, 25410.0, 25480.0, 25514.3, 25800.6],
+    );
+    let dataset = Dataset::from_slices(vec![slice]).unwrap();
+    let exp1 = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+
+    let mut instruments = vec![Instrument::new(
+        nifty_id,
+        InstrumentKind::Index,
+        Currency::Inr,
+        75.0,
+        0.05,
+    )];
+    for (sym, kind) in [
+        ("NIFTY24NOV25800CE", OptionType::Call),
+        ("NIFTY24NOV25800PE", OptionType::Put),
+    ] {
+        instruments.push(
+            Instrument::new(
+                InstrumentId::try_new(Exchange::Nfo, sym).unwrap(),
+                InstrumentKind::Option,
+                Currency::Inr,
+                75.0,
+                0.05,
+            )
+            .with_derivative(
+                Some(exp1),
+                Some(25800.0),
+                Some(kind),
+                Some("NIFTY".to_string()),
+            ),
+        );
+    }
+
+    let state = AppState::from_reader(DatasetReader::new(dataset, instruments));
+    let (status, body) = get(
+        api_router_with(state),
+        "/api/v2/options/chain?symbol=NIFTY&expiry=2026-11-24&as_of=2026-11-22",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["live_contract_count"], json!(2));
+    assert!(data["pcr"].is_null());
+    assert!(data["max_pain_strike"].is_null());
+    for row in data["rows"].as_array().unwrap() {
+        for side in ["call", "put"] {
+            assert!(row[side]["oi"].is_null(), "{}", row[side]);
+            assert!(row[side]["oi_change_pct"].is_null());
+            assert_eq!(row[side]["ltp_source"], json!("modelled"));
+        }
+    }
 }
