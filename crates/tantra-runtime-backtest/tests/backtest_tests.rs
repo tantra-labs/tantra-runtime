@@ -7,7 +7,7 @@ use tantra_runtime_backtest::*;
 // `tantra_core::*` also exports a (different, live-trading) `MarketEvent`;
 // this explicit import resolves the glob ambiguity in favor of the
 // backtest-engine's own event type.
-use tantra_agent::{LlmRecord, PromptReplayer};
+use tantra_agent_replay::{AuditChainLedger, LlmAuditRecord, PromptReplayer};
 use tantra_core::*;
 use tantra_ledger::journal::{ProductType, TaxBreakdown, TaxCalculator};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
@@ -199,7 +199,7 @@ fn test_deterministic_llm_prompt_replay_backtest() {
     let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let algo_id = "SEBI_AI_REPLAY_01";
 
-    // 1. Create recorded LLM decision trail with SHA256 checksums
+    // 1. Create recorded LLM decision trail with SHA256 hash chain
     let prompt1 = "Tick 1: RELIANCE at 2500, RSI 28 (oversold). Recommendation?";
     let raw1 = r#"{"action": "place_order", "symbol": "RELIANCE", "side": "BUY", "qty": "50", "price_limit": "2500.00", "algo_id": "SEBI_AI_REPLAY_01", "rationale": "Oversold bounce entry"}"#;
     let d1: Decision = serde_json::from_str(raw1).unwrap();
@@ -208,24 +208,29 @@ fn test_deterministic_llm_prompt_replay_backtest() {
     let raw2 = r#"{"action": "place_order", "symbol": "RELIANCE", "side": "SELL", "qty": "50", "price_limit": "2550.00", "algo_id": "SEBI_AI_REPLAY_01", "rationale": "Overbought profit take"}"#;
     let d2: Decision = serde_json::from_str(raw2).unwrap();
 
-    let r1 = LlmRecord::new(
+    let mut ledger = AuditChainLedger::new();
+    ledger.append(LlmAuditRecord::new(
+        Utc::now(),
+        "gpt-4o-2024-08-06",
+        Decimal::ZERO,
+        100,
+        "{}",
         prompt1,
         raw1,
+        d1,
+    ));
+    ledger.append(LlmAuditRecord::new(
+        Utc::now(),
         "gpt-4o-2024-08-06",
-        Some(100),
-        Some(0.0),
-        Some(d1),
-    );
-    let r2 = LlmRecord::new(
+        Decimal::ZERO,
+        100,
+        "{}",
         prompt2,
         raw2,
-        "gpt-4o-2024-08-06",
-        Some(100),
-        Some(0.0),
-        Some(d2),
-    );
+        d2,
+    ));
 
-    let replayer = PromptReplayer::new(algo_id, vec![r1, r2]).unwrap();
+    let replayer = PromptReplayer::new(algo_id, ledger.records().to_vec()).unwrap();
     let strategy = PromptReplayStrategy {
         replayer,
         algo_id: algo_id.to_string(),

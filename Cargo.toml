@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/tantra-runtime",
   "crates/tantra-runtime-actors",
   "crates/tantra-runtime-api",
   "crates/tantra-runtime-api-rest",
@@ -23,7 +22,6 @@ repository = "https://github.com/tantra-labs/tantra-runtime"
 # Tantra internal crates
 tantra-core = { path = "../tantra-core" }
 tantra-risk = { path = "../tantra-risk" }
-tantra-runtime = { path = "crates/tantra-runtime" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
 tantra-runtime-actors = { path = "crates/tantra-runtime-actors" }
 tantra-runtime-api = { path = "crates/tantra-runtime-api" }
@@ -46,7 +44,6 @@ tantra-exec-zerodha = { path = "../tantra-exec/crates/tantra-exec-zerodha" }
 tantra-exec-upstox = { path = "../tantra-exec/crates/tantra-exec-upstox" }
 tantra-exec-angelone = { path = "../tantra-exec/crates/tantra-exec-angelone" }
 tantra-agent-core = { path = "../tantra-agent/crates/tantra-agent-core" }
-tantra-agent = { path = "../tantra-agent/crates/tantra-agent" }
 tantra-agent-chat = { path = "../tantra-agent/crates/tantra-agent-chat" }
 tantra-agent-acp = { path = "../tantra-agent/crates/tantra-agent-acp" }
 tantra-agent-chat-tools = { path = "../tantra-agent/crates/tantra-agent-chat-tools" }

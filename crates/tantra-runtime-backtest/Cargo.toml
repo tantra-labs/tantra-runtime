@@ -37,6 +37,6 @@ statrs.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"
-tantra-agent.workspace = true
+tantra-agent-replay.workspace = true
 sha2.workspace = true
 hex.workspace = true

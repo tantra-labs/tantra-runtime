@@ -4,9 +4,8 @@
 
 Core orchestration engine uniting data feeds, risk gates, strategies, and execution.
 
-## Subcrates (9 crates)
+## Subcrates (8 crates)
 
-- `tantra-runtime` — Facade re-exporting the member crates (until Plan `0025` Phase 6)
 - `tantra-runtime-actors` — Tokio actor engine and message router
 - `tantra-runtime-backtest` — Event-driven historical backtester + `enhancer` (GA, Bayesian TPE, WFO, Odysseus)
 - `tantra-runtime-strategy` — Strategy lifecycle manager, signal pipeline, and `config` (TOML schema + presets)
