@@ -13,6 +13,7 @@
 //! - [`MetricsCollector`]: Prometheus real-time metrics exporter for OTR, latencies, PnL, turnover, mailbox depths, and refusals.
 //! - Tracing spans: OpenTelemetry structured tracing spans for distributed order lifecycle and mailbox turnaround.
 
+pub mod broker_events;
 pub mod execution;
 pub mod market_data;
 pub mod messages;
@@ -26,6 +27,10 @@ pub mod strategy;
 pub mod supervisor;
 pub mod tracing_spans;
 
+pub use broker_events::{
+    BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY, seed_stream,
+    spawn_execution_pump,
+};
 pub use execution::ExecutionActor;
 pub use market_data::{BackpressurePolicy, MarketDataActor};
 pub use messages::{

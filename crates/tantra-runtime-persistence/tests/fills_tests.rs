@@ -271,3 +271,53 @@ async fn completed_single_fill_promotes_market_order_to_filled() {
     assert_eq!(order.avg_fill_price(), Some(dec!(3900)));
     assert_eq!(order.status(), Some(OrderStatus::Filled));
 }
+
+/// Regression (gap 0052 review): a fill that lands before the broker ack
+/// still promotes the order, so a late ack cannot leave a filled order open.
+#[tokio::test]
+async fn fill_before_ack_promotes_pending_new_to_filled() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(3),
+        InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
+        OrderSide::Buy,
+        OrderType::Market,
+        Quantity::from_u64(5),
+        "algo-fill-05",
+    );
+    let cid = req.client_order_id.to_string();
+    orders.upsert(&req, ts(1000)).await.expect("upsert");
+
+    fills
+        .insert(
+            &FillReport::new(
+                "T-200",
+                "BRK-3",
+                req.client_order_id,
+                InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
+                OrderSide::Buy,
+                Price::from_rupees("3900.00").unwrap(),
+                Quantity::from_u64(5),
+                "algo-fill-05",
+                ts(1001),
+                "default",
+            ),
+            "{}",
+            ts(1001),
+        )
+        .await
+        .expect("fill before ack");
+
+    let order = orders.get_by_client_order_id(&cid).await.unwrap().unwrap();
+    assert_eq!(order.status(), Some(OrderStatus::Filled));
+    // The late ack's PendingNew -> New CAS now fails instead of reopening it.
+    assert!(
+        orders
+            .update_status(&cid, OrderStatus::PendingNew, OrderStatus::New, ts(1002))
+            .await
+            .is_err()
+    );
+}

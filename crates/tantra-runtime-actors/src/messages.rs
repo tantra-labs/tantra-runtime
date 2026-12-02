@@ -176,6 +176,24 @@ pub enum ExecutionMsg {
     },
     /// Risk breach event emitted from RiskActor for audit stream persistence.
     RiskBreachEvent(RiskBreachEvent),
+    /// Broker execution event pumped from one account's `ReconcilingStream`.
+    BrokerEvent {
+        /// Account of the stream the event came from (== `OrderRequest::client_id_str()`).
+        account: String,
+        /// The broker event.
+        event: Box<tantra_exec_core::BrokerExecutionEvent>,
+        /// Whether the event is live or reconciled.
+        source: tantra_exec_core::EventSource,
+        /// Optional reply with the outcome (the pump passes `None`).
+        reply_to: Option<oneshot::Sender<crate::broker_events::BrokerEventOutcome>>,
+    },
+    /// Read the OMS entry for one order (`None` when unknown or no OMS).
+    GetOrder {
+        /// Client order id to look up.
+        client_order_id: tantra_core::ClientOrderId,
+        /// Reply channel.
+        reply_to: oneshot::Sender<Option<tantra_ledger::oms::OrderEntry>>,
+    },
     /// Request actor shutdown.
     Shutdown,
 }

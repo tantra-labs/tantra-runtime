@@ -227,8 +227,9 @@ impl FillStore {
                     .parse()
                     .unwrap_or(Decimal::ZERO);
                 let status: String = order.try_get("status")?;
-                let promote =
-                    total_qty >= order_qty && (status == "new" || status == "partially_filled");
+                // A fill can land before the ack, so `pending_new` promotes too.
+                let promote = total_qty >= order_qty
+                    && matches!(status.as_str(), "pending_new" | "new" | "partially_filled");
                 let new_status: &str = if promote { "filled" } else { &status };
                 sqlx::query(
                     "UPDATE orders
