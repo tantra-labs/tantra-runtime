@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use tantra_runtime_client::{ClientError, RuntimeClient};
+use tantra_runtime_api::client::{ClientError, RuntimeClient};
 
 async fn list(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     let question = format!("limit={}", q.get("limit").map_or("none", String::as_str));

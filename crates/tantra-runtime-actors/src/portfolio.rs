@@ -5,8 +5,8 @@ use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
-use tantra_ledger_journal::{Transaction, post_transaction};
-use tantra_ledger_portfolio::{
+use tantra_ledger::journal::{Transaction, post_transaction};
+use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
     PositionSide as PortfolioPositionSide, TaxSummary, apply_fill_to_account,
     compute_capital_gains,

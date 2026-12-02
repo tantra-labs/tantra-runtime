@@ -6,8 +6,8 @@ use tantra_core::{
     Bar, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderStatus, Price, Quantity,
     Tick,
 };
-use tantra_ledger_portfolio::CorporateAction;
-use tantra_ledger_portfolio::TaxSummary;
+use tantra_ledger::portfolio::CorporateAction;
+use tantra_ledger::portfolio::TaxSummary;
 use tokio::sync::oneshot;
 
 /// Re-export tantra_exec_core::BrokerError for actor communication.
@@ -216,7 +216,7 @@ pub enum PortfolioMsg {
 #[derive(Debug, Clone)]
 pub struct PortfolioUpdate {
     /// Updated positions after the fill
-    pub positions: std::collections::BTreeMap<String, Vec<tantra_ledger_portfolio::HeldPosition>>,
+    pub positions: std::collections::BTreeMap<String, Vec<tantra_ledger::portfolio::HeldPosition>>,
     /// Realized PnL from this fill
     pub realized_pnl: Money,
     /// Updated cash balance
@@ -256,7 +256,7 @@ pub struct PortfolioSnapshot {
     pub cash: Money,
     pub unrealized_pnl: Money,
     pub realized_pnl: Money,
-    pub positions: std::collections::BTreeMap<String, Vec<tantra_ledger_portfolio::HeldPosition>>,
+    pub positions: std::collections::BTreeMap<String, Vec<tantra_ledger::portfolio::HeldPosition>>,
 }
 
 /// Errors from the PortfolioActor.

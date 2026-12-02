@@ -5,7 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use sha2::{Digest, Sha256};
-use tantra_ledger_performance::store::JournalStore;
+use tantra_ledger::performance::store::JournalStore;
 use tantra_runtime_api_rest::{
     ApiConfig, AppState, DEFAULT_USER_ID, api_router_with, api_router_with_config, chat_scope_name,
 };

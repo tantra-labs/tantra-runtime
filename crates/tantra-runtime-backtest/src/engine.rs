@@ -8,11 +8,11 @@
 //! inline.
 //!
 //! # Research-live parity cost & settlement (Phase 4.2: kokoro canonicalization)
-//! Statutory fee computation (`tantra_ledger_journal::TaxCalculator`),
-//! double-entry journal posting (`tantra_ledger_journal::{Transaction, post_transaction}`),
-//! position/PnL tracking (`tantra_ledger_portfolio::{AccountState, apply_fill_to_account}`),
+//! Statutory fee computation (`tantra_ledger::journal::TaxCalculator`),
+//! double-entry journal posting (`tantra_ledger::journal::{Transaction, post_transaction}`),
+//! position/PnL tracking (`tantra_ledger::portfolio::{AccountState, apply_fill_to_account}`),
 //! and ICCL T+1 Demat settlement timing & margin holdbacks
-//! (`tantra_ledger_portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
+//! (`tantra_ledger::portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
 //! delegated to the kokoro crates the live-trading actor path also uses.
 //!
 //! # L2 Order Book Simulation (Phase 4.1, plan 0005 D4 / T14.8)
@@ -41,11 +41,11 @@ use tantra_core::{
     FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, Price, Quantity, Tick,
     TradingCalendar,
 };
-use tantra_ledger_journal::{
+use tantra_ledger::journal::{
     ProductType, TaxBreakdown, TaxCalculator, Transaction, post_transaction,
 };
 
-use tantra_ledger_portfolio::{
+use tantra_ledger::portfolio::{
     AccountState, ClearingCalendar, DematHoldings, Fill, PositionSide, Product, SettlementEngine,
     SettlementInstruction, apply_fill_to_account,
 };
@@ -63,7 +63,7 @@ use tantra_exec_paper::PaperExchange;
 use uuid::Uuid;
 
 /// Convert a `Decimal` share quantity into the `u64` that
-/// `tantra_ledger_portfolio::apply_fill`/`apply_fill_to_account` require.
+/// `tantra_ledger::portfolio::apply_fill`/`apply_fill_to_account` require.
 ///
 /// Indian equities trade in whole shares, so in practice this conversion is
 /// always exact, but the boundary is explicit about what happens otherwise:
@@ -78,7 +78,7 @@ pub fn decimal_qty_to_u64(qty: Decimal) -> u64 {
 }
 
 /// Map this crate's `ProductType` (used for statutory tax rates) onto
-/// `tantra_ledger_portfolio::Product` (used for T+1 demat-settlement eligibility).
+/// `tantra_ledger::portfolio::Product` (used for T+1 demat-settlement eligibility).
 /// Futures/Options never settle via physical demat delivery either way, so
 /// both map to `Product::Intraday` (`requires_settlement() == false`),
 /// same as a plain intraday equity trade.
@@ -106,7 +106,7 @@ fn tax_exchange_for_country(country: CountryCode) -> Exchange {
 }
 
 /// Apply a fill to the trading account, additionally handling the one case
-/// `tantra_ledger_portfolio::apply_fill` does not cover: a fill in the SAME
+/// `tantra_ledger::portfolio::apply_fill` does not cover: a fill in the SAME
 /// direction as an already-open position (pyramiding/adding), which
 /// `apply_fill` would otherwise misinterpret as a closing/reducing fill.
 /// Opening a brand-new position, or reducing/closing/reversing an existing
@@ -228,7 +228,7 @@ pub struct BacktestResult {
     /// Net PnL after all Indian statutory taxes and transaction fees
     pub net_pnl: Decimal,
     /// Gross trading PnL before fees (FIFO realized PnL from
-    /// `tantra_ledger_portfolio::apply_fill`, summed across every fill)
+    /// `tantra_ledger::portfolio::apply_fill`, summed across every fill)
     pub gross_pnl: Decimal,
     /// Detailed itemized Indian statutory fee breakdown
     pub total_fees: TaxBreakdown,
@@ -287,7 +287,7 @@ pub struct BacktestEngine<S: Strategy> {
     clearing_calendar: ClearingCalendar,
     settlement_engine: SettlementEngine,
     /// Live (T+0) trading position & FIFO-realized-PnL state, per
-    /// `tantra_ledger_portfolio::apply_fill_to_account`.
+    /// `tantra_ledger::portfolio::apply_fill_to_account`.
     account: AccountState,
     /// ICCL T+1 Demat holdings state (free vs blocked pending settlement).
     demat_holdings: DematHoldings,
@@ -381,7 +381,7 @@ impl<S: Strategy> BacktestEngine<S> {
     /// `config.warmup_bars` as its warm-up-bar suppression window.
     ///
     /// `calendar`'s real NSE holiday data (seeded, including Muhurat
-    /// sessions) is injected into a `tantra_ledger_portfolio::ClearingCalendar`
+    /// sessions) is injected into a `tantra_ledger::portfolio::ClearingCalendar`
     /// (which otherwise has no hardcoded holiday table of its own) via
     /// `ClearingCalendar::with_holidays`, so T+1 settlement dates respect
     /// the real exchange calendar.
@@ -557,12 +557,12 @@ impl<S: Strategy> BacktestEngine<S> {
         let amt = event.amount.amount();
         let mut debits = BTreeMap::new();
         debits.insert(
-            tantra_ledger_journal::AccountCode::new("Assets:Cash:BrokerAccount"),
+            tantra_ledger::journal::AccountCode::new("Assets:Cash:BrokerAccount"),
             amt,
         );
         let mut credits = BTreeMap::new();
         credits.insert(
-            tantra_ledger_journal::AccountCode::new("Equity:Contributions"),
+            tantra_ledger::journal::AccountCode::new("Equity:Contributions"),
             amt,
         );
         let tx = Transaction {
@@ -590,7 +590,7 @@ impl<S: Strategy> BacktestEngine<S> {
         let xirr = if flows.is_empty() {
             None
         } else {
-            tantra_ledger_performance::xirr(&flows, (ist_date(last_ts), Money::inr(final_equity)))
+            tantra_ledger::performance::xirr(&flows, (ist_date(last_ts), Money::inr(final_equity)))
                 .ok()
         };
 
@@ -602,10 +602,10 @@ impl<S: Strategy> BacktestEngine<S> {
         for (d, a) in &self.contributions {
             *flow_by_date.entry(*d).or_insert(Decimal::ZERO) += *a;
         }
-        let points: Vec<tantra_ledger_performance::ValuationPoint> = by_date
+        let points: Vec<tantra_ledger::performance::ValuationPoint> = by_date
             .into_iter()
             .skip_while(|(_, v)| v.is_zero())
-            .map(|(date, v)| tantra_ledger_performance::ValuationPoint {
+            .map(|(date, v)| tantra_ledger::performance::ValuationPoint {
                 date,
                 market_value: Money::inr(v),
                 external_flow: Money::inr(
@@ -616,7 +616,7 @@ impl<S: Strategy> BacktestEngine<S> {
         let twrr = if points.len() < 2 {
             None
         } else {
-            tantra_ledger_performance::twrr_series(&points)
+            tantra_ledger::performance::twrr_series(&points)
                 .ok()
                 .and_then(|s| s.last().map(|(_, r)| *r))
         };
@@ -1342,42 +1342,42 @@ impl<S: Strategy> BacktestEngine<S> {
         match side {
             OrderSide::Buy => {
                 debits.insert(
-                    tantra_ledger_journal::AccountCode::new("Assets:Holdings:EquityDelivery"),
+                    tantra_ledger::journal::AccountCode::new("Assets:Holdings:EquityDelivery"),
                     notional,
                 );
                 if fees.brokerage > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Brokerage"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Brokerage"),
                         fees.brokerage,
                     );
                 }
                 if fees.stt > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:STT"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:STT"),
                         fees.stt,
                     );
                 }
                 if fees.stamp_duty > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:StampDuty"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:StampDuty"),
                         fees.stamp_duty,
                     );
                 }
                 let exch_and_sebi = fees.exchange_turnover + fees.sebi_turnover + fees.dp_charge;
                 if exch_and_sebi > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:ExchangeFees"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:ExchangeFees"),
                         exch_and_sebi,
                     );
                 }
                 if fees.gst > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:GST"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:GST"),
                         fees.gst,
                     );
                 }
                 credits.insert(
-                    tantra_ledger_journal::AccountCode::new("Assets:Cash:BrokerAccount"),
+                    tantra_ledger::journal::AccountCode::new("Assets:Cash:BrokerAccount"),
                     notional + total_fees,
                 );
             }
@@ -1385,47 +1385,47 @@ impl<S: Strategy> BacktestEngine<S> {
                 // Gross sale proceeds + fee expense debits balanced against
                 // holdings credit + fee outflow credit
                 debits.insert(
-                    tantra_ledger_journal::AccountCode::new("Assets:Cash:BrokerAccount"),
+                    tantra_ledger::journal::AccountCode::new("Assets:Cash:BrokerAccount"),
                     notional,
                 );
                 if fees.brokerage > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Brokerage"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Brokerage"),
                         fees.brokerage,
                     );
                 }
                 if fees.stt > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:STT"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:STT"),
                         fees.stt,
                     );
                 }
                 if fees.stamp_duty > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:StampDuty"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:StampDuty"),
                         fees.stamp_duty,
                     );
                 }
                 let exch_and_sebi = fees.exchange_turnover + fees.sebi_turnover + fees.dp_charge;
                 if exch_and_sebi > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:ExchangeFees"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:ExchangeFees"),
                         exch_and_sebi,
                     );
                 }
                 if fees.gst > Decimal::ZERO {
                     debits.insert(
-                        tantra_ledger_journal::AccountCode::new("Expenses:Taxes:GST"),
+                        tantra_ledger::journal::AccountCode::new("Expenses:Taxes:GST"),
                         fees.gst,
                     );
                 }
                 credits.insert(
-                    tantra_ledger_journal::AccountCode::new("Assets:Holdings:EquityDelivery"),
+                    tantra_ledger::journal::AccountCode::new("Assets:Holdings:EquityDelivery"),
                     notional,
                 );
                 if total_fees > Decimal::ZERO {
                     credits.insert(
-                        tantra_ledger_journal::AccountCode::new("Liabilities:MarginPayable"),
+                        tantra_ledger::journal::AccountCode::new("Liabilities:MarginPayable"),
                         total_fees,
                     );
                 }

@@ -14,7 +14,7 @@ use crate::market_feed::wire::UnixNanos;
 use crate::market_feed::{DatasetReader, LiveQuoteStore, ReaderError};
 use tantra_core::Currency;
 use tantra_core::rust_decimal::Decimal;
-use tantra_ledger_performance::store::JournalStore;
+use tantra_ledger::performance::store::JournalStore;
 use tantra_market_store::{
     BlockDealsProjectionReader, ClassificationsProjectionReader, ManifestCommit, ManifestResolver,
     OpenInterestStore, ParquetOpenInterestStore,

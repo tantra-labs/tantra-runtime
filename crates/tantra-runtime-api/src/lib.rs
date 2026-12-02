@@ -17,6 +17,8 @@
 pub mod cache;
 pub mod capabilities;
 pub mod chat_adapters;
+#[cfg(feature = "client")]
+pub mod client;
 pub mod experimental_analysis;
 pub mod ingest;
 pub mod market;

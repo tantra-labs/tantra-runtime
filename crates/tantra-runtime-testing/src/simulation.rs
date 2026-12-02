@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId, PositionSide, Price, Quantity};
-use tantra_ledger_portfolio::{Fill, Product};
+use tantra_ledger::portfolio::{Fill, Product};
 
 /// Create a simulated fill for testing.
 pub fn simulated_fill(

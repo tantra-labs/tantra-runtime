@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use tantra_core::{Currency, InstrumentId, Money};
-use tantra_ledger_allocation::concentration::BookValuation;
+use tantra_ledger::allocation::concentration::BookValuation;
 use tantra_runtime_api::PortfolioSummaryResponse;
 
 /// The signed, live-marked book of a valued portfolio (base-currency accounts only).

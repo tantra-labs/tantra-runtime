@@ -30,9 +30,6 @@ serde_json.workspace = true
 uuid.workspace = true
 prometheus.workspace = true
 axum.workspace = true
-tantra-ledger-portfolio.workspace = true
-tantra-ledger-oms.workspace = true
-tantra-ledger-journal.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

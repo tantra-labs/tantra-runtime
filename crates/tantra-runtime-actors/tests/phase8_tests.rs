@@ -19,8 +19,8 @@ use tantra_core::{
     Bar, Currency, Exchange, FillReport, InstrumentId, OrderAck, OrderRequest, OrderSide,
     OrderStatus, OrderType, Price, Quantity, Tick, TimeInForce,
 };
+use tantra_ledger::portfolio::PortfolioState;
 use tantra_ledger::sizing::Portfolio;
-use tantra_ledger_portfolio::PortfolioState;
 use tantra_runtime_actors::slo::{
     SLO_END_TO_END_TICK_TO_WIRE_MAX, SLO_PRE_TRADE_RISK_GATE_MAX, SLO_STRATEGY_SIGNAL_TO_ORDER_MAX,
     SLO_TICK_TO_QUOTE_WS_BROADCAST_MAX, verify_risk_gate_slo, verify_strategy_signal_slo,

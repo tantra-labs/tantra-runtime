@@ -7,7 +7,7 @@ use rust_decimal_macros::dec;
 
 use std::sync::Arc;
 use tantra_core::{Bar, Exchange, InstrumentId, Price, Quantity};
-use tantra_ledger_journal::ProductType;
+use tantra_ledger::journal::ProductType;
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_backtest::MarketEvent;
 use tantra_runtime_backtest::NseTradingCalendar;

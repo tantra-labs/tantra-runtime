@@ -9,7 +9,7 @@
 //! Normalization (plan 0005 R5): `fill_id`, `order_id`, `algo_id`,
 //! `account_id`, and `fee` legitimately differ between the two engines —
 //! the backtester mints `{client_order_id}-{seq}` fill ids and books
-//! statutory fees through `tantra_ledger_journal::TaxCalculator`, while the
+//! statutory fees through `tantra_ledger::journal::TaxCalculator`, while the
 //! paper venue stamps `F000001`-style ids and charges its own cost model.
 //! The venue economics — `(instrument, side, price, quantity, timestamp)` —
 //! must match exactly.
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tantra_core::{
     Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderType, Price, Quantity, Tick,
 };
-use tantra_ledger_journal::ProductType;
+use tantra_ledger::journal::ProductType;
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_backtest::{
     BacktestConfig, BacktestEngine, MarketEvent, NseTradingCalendar, sim::latency::NetworkLatency,

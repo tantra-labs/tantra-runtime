@@ -2,7 +2,7 @@
 //!
 //! Research-live parity event-driven backtesting engine. Indian statutory
 //! cost modeling, T+1 settlement timing, and position/PnL tracking are all
-//! delegated to `tantra_ledger`/`tantra_ledger_portfolio` — the same canonical
+//! delegated to `tantra_ledger`/`tantra_ledger::portfolio` — the same canonical
 //! implementations the live-trading actor path uses — so a backtest and a live run
 //! agree byte-for-byte on cost and settlement math.
 //! This crate owns the real NSE trading/holiday calendar
@@ -29,8 +29,8 @@ pub use catalog::{
 pub use engine::{BacktestConfig, BacktestEngine, BacktestResult, decimal_qty_to_u64};
 pub use events::{FillEvent, MarketEvent, OrderEvent, SignalEvent};
 pub use tantra_core::TradingCalendar;
-pub use tantra_ledger_journal::Transaction as LedgerTransaction;
-pub use tantra_ledger_portfolio::{
+pub use tantra_ledger::journal::Transaction as LedgerTransaction;
+pub use tantra_ledger::portfolio::{
     ClearingCalendar, DematHoldings, FillSettlementResult, SettlementEngine, SettlementInstruction,
 };
 pub use tantra_market_store::{ManifestCommit, ManifestError, ManifestResolver};

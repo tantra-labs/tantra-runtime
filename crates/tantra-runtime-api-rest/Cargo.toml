@@ -29,10 +29,6 @@ tantra-agent-chat-tools.workspace = true
 tantra-agent-mcp.workspace = true
 tantra-ledger.workspace = true
 tantra-runtime-backtest.workspace = true
-tantra-ledger-journal.workspace = true
-tantra-ledger-portfolio.workspace = true
-tantra-ledger-allocation.workspace = true
-tantra-ledger-performance.workspace = true
 tantra-runtime-persistence.workspace = true
 tantra-runtime-jobs.workspace = true
 serde.workspace = true
@@ -67,6 +63,7 @@ uuid.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+tantra-runtime-api = { workspace = true, features = ["client"] }
 arrow.workspace = true
 tantra-exec-paper.workspace = true
 tantra-runtime-testing.workspace = true

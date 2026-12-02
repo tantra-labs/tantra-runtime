@@ -16,8 +16,8 @@ use tantra_core::{
     PortfolioSource, PositionSide, Price, Quantity,
 };
 use tantra_ledger::TaxLot;
+use tantra_ledger::portfolio::Product;
 use tantra_ledger::repository::{OrderRecord, PositionRecord};
-use tantra_ledger_portfolio::Product;
 use tantra_runtime_api_rest::{
     CallerPortfolioReader, DEFAULT_USER_ID, FilePortfolioStore, PortfolioAccountRecord,
     PortfolioDocument, PortfolioHeldPosition, PortfolioRepository, SessionCallers,

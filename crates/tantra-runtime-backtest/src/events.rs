@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use tantra_core::{Bar, FillReport, OrderRequest, Tick};
-use tantra_ledger_journal::TaxBreakdown;
+use tantra_ledger::journal::TaxBreakdown;
 use tantra_risk::RiskRefusal;
 
 /// Market event entering the event loop (ticks or historical bars).

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use tantra_core::{InstrumentId, PositionSide};
-use tantra_ledger_portfolio::Product;
+use tantra_ledger::portfolio::Product;
 use tantra_runtime_api::PortfolioSummaryResponse;
 use tantra_runtime_api::wire::{PortfolioAccount, PortfolioHolding, PortfolioPosition};
 

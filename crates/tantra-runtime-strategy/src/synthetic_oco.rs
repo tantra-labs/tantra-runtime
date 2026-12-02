@@ -39,7 +39,7 @@ use tantra_core::{OrderRequest, OrderSide, OrderType, PlannedTarget, Price, Quan
 use tantra_exec_core::bracket::{
     BracketError, BracketEvent, BracketOrderSpec, BracketTracker, stop_client_order_id,
 };
-use tantra_ledger_oms::TradeSnapshot;
+use tantra_ledger::oms::TradeSnapshot;
 
 use crate::dispatch::BrokerAdapter;
 

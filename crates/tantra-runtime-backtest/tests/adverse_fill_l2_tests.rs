@@ -10,7 +10,7 @@ use std::sync::Arc;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Price, Quantity, Tick};
-use tantra_ledger_journal::ProductType;
+use tantra_ledger::journal::ProductType;
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_backtest::{
     BacktestConfig, BacktestEngine, MarketEvent, NseTradingCalendar,

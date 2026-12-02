@@ -9,7 +9,7 @@ use tantra_core::{
     Currency, Exchange, InstrumentId, Money, PortfolioMode, PortfolioPosition, PortfolioSource,
     PositionSide, Price, Quantity,
 };
-use tantra_ledger_portfolio::Product;
+use tantra_ledger::portfolio::Product;
 use tantra_runtime_api_rest::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, QuoteTick, UnixNanos,
 };

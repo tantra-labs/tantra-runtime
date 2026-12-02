@@ -6,7 +6,6 @@ members = [
   "crates/tantra-runtime-api",
   "crates/tantra-runtime-api-rest",
   "crates/tantra-runtime-backtest",
-  "crates/tantra-runtime-client",
   "crates/tantra-runtime-jobs",
   "crates/tantra-runtime-persistence",
   "crates/tantra-runtime-strategy",
@@ -26,16 +25,10 @@ tantra-core = { path = "../tantra-core" }
 tantra-risk = { path = "../tantra-risk" }
 tantra-runtime = { path = "crates/tantra-runtime" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
-tantra-ledger-portfolio = { path = "../tantra-ledger/crates/tantra-ledger-portfolio" }
-tantra-ledger-allocation = { path = "../tantra-ledger/crates/tantra-ledger-allocation" }
-tantra-ledger-oms = { path = "../tantra-ledger/crates/tantra-ledger-oms" }
-tantra-ledger-journal = { path = "../tantra-ledger/crates/tantra-ledger-journal" }
-tantra-ledger-performance = { path = "../tantra-ledger/crates/tantra-ledger-performance" }
 tantra-runtime-actors = { path = "crates/tantra-runtime-actors" }
 tantra-runtime-api = { path = "crates/tantra-runtime-api" }
 tantra-runtime-api-rest = { path = "crates/tantra-runtime-api-rest" }
 tantra-runtime-backtest = { path = "crates/tantra-runtime-backtest" }
-tantra-runtime-client = { path = "crates/tantra-runtime-client" }
 tantra-runtime-persistence = { path = "crates/tantra-runtime-persistence" }
 tantra-runtime-jobs = { path = "crates/tantra-runtime-jobs" }
 tantra-runtime-strategy = { path = "crates/tantra-runtime-strategy" }
@@ -48,7 +41,6 @@ tantra-exec-core = { path = "../tantra-exec/crates/tantra-exec-core" }
 tantra-exec-paper = { path = "../tantra-exec/crates/tantra-exec-paper" }
 tantra-exec-auth = { path = "../tantra-exec/crates/tantra-exec-auth" }
 tantra-exec-router = { path = "../tantra-exec/crates/tantra-exec-router" }
-tantra-exec-slicer = { path = "../tantra-exec/crates/tantra-exec-slicer" }
 tantra-exec-audit = { path = "../tantra-exec/crates/tantra-exec-audit" }
 tantra-exec-zerodha = { path = "../tantra-exec/crates/tantra-exec-zerodha" }
 tantra-exec-upstox = { path = "../tantra-exec/crates/tantra-exec-upstox" }

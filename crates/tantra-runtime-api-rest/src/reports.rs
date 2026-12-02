@@ -643,7 +643,7 @@ pub async fn get_concentration_risk(
 fn concentration_response(
     held: &crate::HeldBook,
     classes: &crate::portfolio::Classes,
-    snapshot: &tantra_ledger_allocation::concentration::ConcentrationSnapshot,
+    snapshot: &tantra_ledger::allocation::concentration::ConcentrationSnapshot,
     summary: &tantra_runtime_api::PortfolioSummaryResponse,
     marks: &std::collections::BTreeMap<tantra_core::InstrumentId, Decimal>,
     realized: &HashMap<&tantra_core::InstrumentId, Decimal>,

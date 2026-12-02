@@ -9,7 +9,7 @@ use tantra_runtime_backtest::*;
 // backtest-engine's own event type.
 use tantra_agent::{LlmRecord, PromptReplayer};
 use tantra_core::*;
-use tantra_ledger_journal::{ProductType, TaxBreakdown, TaxCalculator};
+use tantra_ledger::journal::{ProductType, TaxBreakdown, TaxCalculator};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_backtest::MarketEvent;
 use tantra_runtime_strategy::{OrderIntent, Strategy, StrategyContext};
@@ -154,7 +154,7 @@ fn test_historical_day_backtest_with_indian_cost_and_settlement() {
     assert!(result.total_fees.gst > dec!(10.00));
 
     // Gross PnL is now real FIFO-realized PnL (via the fixed
-    // tantra_ledger_portfolio::apply_fill), not a notional-sum approximation:
+    // tantra_ledger::portfolio::apply_fill), not a notional-sum approximation:
     // close a 100-share long bought @1500 with a sell @1550 = 100*(1550-1500).
     assert_eq!(result.gross_pnl, dec!(5000.00));
 
@@ -396,7 +396,7 @@ fn test_backtest_fees_match_kokoro_tax_calculator() {
 
 /// `decimal_qty_to_u64` is the explicit, tested boundary conversion between
 /// `Decimal` share quantities and the `u64` that
-/// `tantra_ledger_portfolio::apply_fill`/`apply_fill_to_account` require.
+/// `tantra_ledger::portfolio::apply_fill`/`apply_fill_to_account` require.
 #[test]
 fn test_decimal_qty_to_u64_truncates_fractional_part() {
     assert_eq!(decimal_qty_to_u64(dec!(10.75)), 10);

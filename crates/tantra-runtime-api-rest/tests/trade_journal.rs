@@ -6,10 +6,10 @@ use axum::http::{Request, StatusCode};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde_json::Value;
-use tantra_ledger_performance::model::{
+use tantra_ledger::performance::model::{
     AccountProvenance, ClosedTrade, JournalAccountId, TradeAnnotation,
 };
-use tantra_ledger_performance::store::{JournalStore, StoreError};
+use tantra_ledger::performance::store::{JournalStore, StoreError};
 use tantra_runtime_api_rest::{AppState, api_router_with};
 use tower::util::ServiceExt;
 

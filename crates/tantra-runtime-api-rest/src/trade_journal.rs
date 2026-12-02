@@ -1,6 +1,6 @@
 //! `/trade-journal/*` routes: trade-performance journal.
 //!
-//! These wrap the pure [`tantra_ledger_performance`] crate — trade
+//! These wrap the pure [`tantra_ledger::performance`] crate — trade
 //! annotations, performance metrics, edge score, daily P&L calendar and
 //! account comparison — behind HTTP.
 //!
@@ -24,12 +24,12 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::caller::Caller;
 use crate::market::{ApiQuery, error, failure, success};
-use tantra_ledger_performance::calendar::build_calendar;
-use tantra_ledger_performance::metrics::{
+use tantra_ledger::performance::calendar::build_calendar;
+use tantra_ledger::performance::metrics::{
     MetricsError, MetricsInput, compute_edge_score, compute_metrics,
 };
-use tantra_ledger_performance::store::StoreError;
-use tantra_ledger_performance::{
+use tantra_ledger::performance::store::StoreError;
+use tantra_ledger::performance::{
     model::{AccountProvenance, ClosedTrade, JournalAccountId, TradeAnnotation},
     store::JournalStore,
 };
@@ -392,14 +392,14 @@ fn journal_store(state: &AppState, caller: &str) -> Result<Arc<Mutex<JournalStor
     journals.for_caller(caller).map_err(error)
 }
 
-fn money_dto(money: &tantra_ledger_performance::Money) -> MoneyDto {
+fn money_dto(money: &tantra_ledger::performance::Money) -> MoneyDto {
     MoneyDto {
         amount: money.amount().to_string(),
         currency: money.currency().code().to_string(),
     }
 }
 
-fn optional_money_dto(money: &Option<tantra_ledger_performance::Money>) -> Option<MoneyDto> {
+fn optional_money_dto(money: &Option<tantra_ledger::performance::Money>) -> Option<MoneyDto> {
     money.as_ref().map(money_dto)
 }
 
@@ -443,7 +443,7 @@ fn parse_provenance(s: &str) -> Result<AccountProvenance, Response> {
 }
 
 fn metrics_dto(
-    m: &tantra_ledger_performance::metrics::PerformanceMetrics,
+    m: &tantra_ledger::performance::metrics::PerformanceMetrics,
 ) -> PerformanceMetricsDto {
     PerformanceMetricsDto {
         total_trades: m.total_trades,
@@ -480,7 +480,7 @@ fn metrics_dto(
     }
 }
 
-fn edge_score_dto(e: &tantra_ledger_performance::metrics::EdgeScore) -> EdgeScoreDto {
+fn edge_score_dto(e: &tantra_ledger::performance::metrics::EdgeScore) -> EdgeScoreDto {
     EdgeScoreDto {
         version: e.version,
         score: e.score.map(|d| d.to_string()),
@@ -570,7 +570,7 @@ pub async fn post_trade_journal_account(
         .starting_balance
         .as_deref()
         .and_then(|s| s.parse::<Decimal>().ok())
-        .map(tantra_ledger_performance::Money::inr);
+        .map(tantra_ledger::performance::Money::inr);
     match starting_balance {
         Some(bal) => match store.create_account_with_balance(
             id,
@@ -729,7 +729,7 @@ pub async fn patch_trade_journal_trade(
         review: request.review.or(existing.review),
         planned_risk: request
             .planned_risk
-            .map(tantra_ledger_performance::Money::inr)
+            .map(tantra_ledger::performance::Money::inr)
             .or(existing.planned_risk),
     };
     if store.set_annotation(&trade_id, annotation.clone()).is_err() {
@@ -1015,7 +1015,7 @@ fn parse_month(s: &str) -> Result<(i32, u32), Response> {
 /// currencies with a 422 rather than silently reporting zeros.
 fn metrics_or_default(
     input: &MetricsInput,
-) -> Result<tantra_ledger_performance::metrics::PerformanceMetrics, Box<Response>> {
+) -> Result<tantra_ledger::performance::metrics::PerformanceMetrics, Box<Response>> {
     match compute_metrics(input) {
         Ok(m) => Ok(m),
         Err(e @ MetricsError::CurrencyMismatch { .. }) => Err(Box::new(failure(
@@ -1026,17 +1026,17 @@ fn metrics_or_default(
     }
 }
 
-fn default_metrics() -> tantra_ledger_performance::metrics::PerformanceMetrics {
-    tantra_ledger_performance::metrics::PerformanceMetrics {
+fn default_metrics() -> tantra_ledger::performance::metrics::PerformanceMetrics {
+    tantra_ledger::performance::metrics::PerformanceMetrics {
         total_trades: 0,
         closed_trades: 0,
         open_trades: 0,
         wins: 0,
         losses: 0,
         breakevens: 0,
-        net_pnl: tantra_ledger_performance::Money::zero_inr(),
-        gross_pnl: tantra_ledger_performance::Money::zero_inr(),
-        fees: tantra_ledger_performance::Money::zero_inr(),
+        net_pnl: tantra_ledger::performance::Money::zero_inr(),
+        gross_pnl: tantra_ledger::performance::Money::zero_inr(),
+        fees: tantra_ledger::performance::Money::zero_inr(),
         win_rate: None,
         day_win_rate: None,
         trading_days: 0,
@@ -1046,14 +1046,14 @@ fn default_metrics() -> tantra_ledger_performance::metrics::PerformanceMetrics {
         avg_loss: None,
         avg_win_loss_ratio: None,
         expectancy: None,
-        largest_win: tantra_ledger_performance::Money::zero_inr(),
-        largest_loss: tantra_ledger_performance::Money::zero_inr(),
+        largest_win: tantra_ledger::performance::Money::zero_inr(),
+        largest_loss: tantra_ledger::performance::Money::zero_inr(),
         max_win_streak: 0,
         max_loss_streak: 0,
         current_streak: 0,
-        total_volume: tantra_ledger_performance::Money::zero_inr(),
+        total_volume: tantra_ledger::performance::Money::zero_inr(),
         avg_duration_ms: None,
-        max_drawdown: tantra_ledger_performance::Money::zero_inr(),
+        max_drawdown: tantra_ledger::performance::Money::zero_inr(),
         max_drawdown_pct: None,
         recovery_factor: None,
         profit_concentration: None,

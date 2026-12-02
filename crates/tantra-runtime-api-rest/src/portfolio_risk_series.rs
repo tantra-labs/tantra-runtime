@@ -13,7 +13,7 @@ use tantra_core::{
     InstrumentId, QuantError, QuantSeries, beta, correlation, historical_cvar, historical_var,
     max_drawdown, realized_volatility, sharpe_ratio, simple_returns, tracking_error,
 };
-use tantra_ledger_allocation::{Covariance, euler_risk_shares};
+use tantra_ledger::allocation::{Covariance, euler_risk_shares};
 use tantra_runtime_api::{
     CorrelationMatrixDto, ExcludedInstrumentDto, HoldingRiskAttributionDto, MetricUnavailableDto,
     RiskRangeDto, TimeSeriesRiskDto,

@@ -24,8 +24,8 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
 use tantra_core::{InstrumentId, Money, Price};
-use tantra_ledger_allocation::AllocationError;
-use tantra_ledger_allocation::concentration::{
+use tantra_ledger::allocation::AllocationError;
+use tantra_ledger::allocation::concentration::{
     self as conc, BookValuation, ConcentrationSnapshot, InstrumentClassification, ProposedTrade,
 };
 use tantra_risk::{ConcentrationInput, ProposedExposure, evaluate_concentration};

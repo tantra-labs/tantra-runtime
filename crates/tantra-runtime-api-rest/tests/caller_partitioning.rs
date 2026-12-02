@@ -13,7 +13,7 @@ use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
-use tantra_ledger_performance::store::JournalStore;
+use tantra_ledger::performance::store::JournalStore;
 use tantra_runtime_api::TradingState;
 use tantra_runtime_api_rest::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,

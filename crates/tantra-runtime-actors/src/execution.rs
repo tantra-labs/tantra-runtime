@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tantra_core::ClientOrderId;
 use tantra_exec_core::{BrokerError, BrokerExecutor, RateLimitedBroker, RiskGatedExecutor};
-use tantra_ledger_oms::{OrderEntry, OrderStateMachine, OrderStatus};
+use tantra_ledger::oms::{OrderEntry, OrderStateMachine, OrderStatus};
 use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::SqliteAuditLedger;
 use tokio::sync::{Mutex, mpsc};
@@ -155,7 +155,7 @@ impl ExecutionActor {
                         return;
                     }
                     // Register the order in the OMS
-                    let order_id = tantra_ledger_oms::platform_order_id(request.client_order_id);
+                    let order_id = tantra_ledger::oms::platform_order_id(request.client_order_id);
                     let entry = OrderEntry::new(
                         client_order_id,
                         request.client_order_id,

@@ -24,7 +24,7 @@ use tantra_core::{
     Bar, BarReader, BarRequest, DepthLevel, Exchange, InstrumentId, OrderSide, Price, Quantity,
     Tick, Timeframe,
 };
-use tantra_ledger_journal::{ProductType, post_transaction};
+use tantra_ledger::journal::{ProductType, post_transaction};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_backtest::sim::{
     l2_book::OrderBook,

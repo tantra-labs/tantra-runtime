@@ -19,7 +19,7 @@ use tantra_core::{
     TradePlan, TrailRule, TrailSpec, uuid::Uuid,
 };
 use tantra_exec_paper::OrderState;
-use tantra_ledger_oms::TradeSnapshot;
+use tantra_ledger::oms::TradeSnapshot;
 use tantra_risk::RiskEngine;
 use tantra_runtime_strategy::{
     DispatchError, Dispatcher, OcoAction, PaperAdapter, SyntheticOco, child_client_id,

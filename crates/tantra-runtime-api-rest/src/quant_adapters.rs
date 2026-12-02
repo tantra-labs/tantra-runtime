@@ -10,7 +10,7 @@ use tantra_agent_core::quant_ports::{
     QuantPortError,
 };
 use tantra_core::InstrumentId;
-use tantra_ledger_allocation::{
+use tantra_ledger::allocation::{
     AllocationError, AllocationObjective, Constraint, MpoConfig, PortfolioState,
 };
 use tantra_market_finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
@@ -81,7 +81,7 @@ impl AllocationEnginePort for LedgerAllocationEngine {
         &self,
         problem: &AllocationProblem,
     ) -> Result<BTreeMap<InstrumentId, Decimal>, QuantPortError> {
-        tantra_ledger_allocation::optimize(
+        tantra_ledger::allocation::optimize(
             objective(&problem.objective),
             &constraints(problem),
             &state(problem),
@@ -102,7 +102,7 @@ impl AllocationEnginePort for LedgerAllocationEngine {
             max_turnover_per_period: config.max_turnover_per_period,
             ..Default::default()
         };
-        let r = tantra_ledger_allocation::multi_period_optimize(
+        let r = tantra_ledger::allocation::multi_period_optimize(
             objective(&problem.objective),
             &constraints(problem),
             &state(problem),

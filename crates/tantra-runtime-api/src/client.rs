@@ -1,7 +1,7 @@
 //! Typed client for the runtime's canonical `/api/v2` REST surface.
 //!
 //! Every method unwraps the v2 response envelope (`data`) and maps failures to
-//! [`ClientError`]. [`ROUTES`] lists each path the client calls; `tests/contract.rs`
+//! [`ClientError`]. [`ROUTES`] lists each path the client calls; `tests/client_contract.rs`
 //! checks them against the checked-in `openapi.v2.json`.
 
 use std::fmt;
@@ -10,13 +10,12 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tantra_runtime_api::strategy_loop::{
+
+use crate::strategy_loop::{
     ExpiryHedgeRequest, ExpiryHedgeResponse, StrategyLoopRequest, StrategyLoopResponse,
     StrategySweepRequest, StrategySweepResponse,
 };
-use tantra_runtime_api::{
-    ErrorCode, ResearchDossierResponse, ResearchDossiersListResponse, ScreenerQuery,
-};
+use crate::{ErrorCode, ResearchDossierResponse, ResearchDossiersListResponse, ScreenerQuery};
 
 /// Version prefix of every path the client calls.
 pub const API_PREFIX: &str = "/api/v2";
@@ -47,8 +46,11 @@ pub enum ClientError {
     /// The server answered non-2xx; fields come from the v2 error envelope.
     #[error("HTTP {status}{}: {message}", fmt_code(.code))]
     Http {
+        /// HTTP status code returned by the server.
         status: u16,
+        /// Structured v2 envelope error code, when present.
         code: Option<ErrorCode>,
+        /// Human-readable error message from the envelope or response body.
         message: String,
         /// `error.context.reason`, when present.
         reason: Option<String>,
@@ -334,10 +336,10 @@ fn dossier_list_query(limit: Option<u32>) -> Vec<(&'static str, String)> {
         .unwrap_or_default()
 }
 
-#[cfg(feature = "blocking")]
+#[cfg(feature = "client-blocking")]
 pub use blocking::BlockingRuntimeClient;
 
-#[cfg(feature = "blocking")]
+#[cfg(feature = "client-blocking")]
 mod blocking {
     use super::*;
 

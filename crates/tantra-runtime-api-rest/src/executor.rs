@@ -9,7 +9,7 @@
 //! engine drives the same [`tantra_runtime_strategy::StrategyRunner`] the live
 //! and paper paths use, so a backtest gets the identical pre-trade risk
 //! gating, warm-up-bar suppression, statutory fee computation
-//! (`tantra_ledger_journal::TaxCalculator`), T+1 settlement timing and
+//! (`tantra_ledger::journal::TaxCalculator`), T+1 settlement timing and
 //! position/PnL tracking as every other execution mode.
 //!
 //! A `fill_model = l2` run additionally reads the configured tick source
@@ -47,7 +47,7 @@ use tantra_core::rust_decimal::Decimal;
 use tantra_core::{
     BarReader, Currency, InstrumentId, PortError, Quantity, TickReader, Timeframe, TradingCalendar,
 };
-use tantra_ledger_journal::ProductType;
+use tantra_ledger::journal::ProductType;
 use tantra_market_store::{ManifestCommit, ManifestError};
 use tantra_risk::{RiskEngine, RiskStrictness};
 use tantra_runtime_api::wire::BarAggregation;
