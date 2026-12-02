@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0052](0052-durable-order-correlation-and-reconcile-wiring.md) | No durable `OrderCorrelationStore` and no live-execution wiring of `ReconcilingStream` / `ResilientRouter::rehydrate` / persisted OMS fill ids (follow-up to tantra-exec gap 0005) | `tantra-runtime-persistence`, live-execution composition root | Open (2026-12-02), medium; root gap 0010 |
 | [0051](0051-dossier-reverify-route.md) | No `POST /research/dossiers/{id}/verify` to re-run the server check on a stored dossier | `tantra-runtime-api-rest` | Open (2026-12-01), low; consumer `tantra-ui-web` gap 0088 |
 | [0018](0018-caller-scoping-runs-and-catalog.md) | Backtest/sweep/journal runs and the global strategy catalog are not Caller-scoped | `tantra-runtime-api-rest` (`runs.rs`, `run_store.rs`, `state.rs`), `tantra-runtime-api` | Open (2026-11-23), high, plan [0012](../plans/0012-api-design-review-2026-11.md) |
 | [0019](0019-bounded-compute-and-request-limits.md) | CPU study/sweep work runs inline on Tokio workers; no request timeout or concurrency limit | `tantra-runtime-api-rest` (`strategy_loop.rs`, `experimental_analysis.rs`, `lib.rs`) | Open (2026-11-23), high, plan [0012](../plans/0012-api-design-review-2026-11.md) |
