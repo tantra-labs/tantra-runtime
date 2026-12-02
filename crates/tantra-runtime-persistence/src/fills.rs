@@ -181,7 +181,7 @@ impl FillStore {
             .bind(fill.quantity.value().to_string())
             .bind(fill.price.value().to_string())
             .bind(fee_breakdown_json)
-            .bind(&fill.algo_id)
+            .bind(fill.algo_id.as_str())
             .bind(fill.client_id_str())
             .bind(ts)
             .bind(ts)

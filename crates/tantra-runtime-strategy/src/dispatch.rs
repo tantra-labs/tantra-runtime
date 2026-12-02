@@ -103,6 +103,8 @@ pub struct Dispatcher {
     risk_engine: RiskEngine,
     broker: Box<dyn BrokerAdapter>,
     algo_id: String,
+    order_seq: u64,
+    id_seed: Uuid,
 }
 
 impl Dispatcher {
@@ -117,6 +119,8 @@ impl Dispatcher {
             risk_engine,
             broker,
             algo_id,
+            order_seq: 0,
+            id_seed: Uuid::nil(),
         }
     }
 
@@ -124,6 +128,18 @@ impl Dispatcher {
     pub fn with_algo_id(mut self, algo_id: impl Into<String>) -> Self {
         self.algo_id = algo_id.into();
         self.risk_engine.register_algo(&self.algo_id);
+        self
+    }
+
+    /// Sets the session seed mixed into ids minted by [`Dispatcher::dispatch_intent`].
+    ///
+    /// The per-dispatcher sequence restarts at zero with every new dispatcher, so a
+    /// live composition root must pass a seed unique to the trading session (for
+    /// example the run id); otherwise ids repeat across restarts. Backtests and
+    /// replays pass a fixed seed to stay reproducible. Defaults to the nil UUID.
+    #[must_use]
+    pub fn with_id_seed(mut self, seed: Uuid) -> Self {
+        self.id_seed = seed;
         self
     }
 
@@ -150,16 +166,22 @@ impl Dispatcher {
     /// Validates an [`OrderIntent`], passes it through the synchronous SEBI pre-trade
     /// risk engine (<15 µs evaluation SLO), and dispatches it to the broker adapter.
     ///
-    /// Mints a fresh random [`OrderRequest::client_order_id`]; this is the
-    /// interactive convenience path. Journal replays, seeded backtests, and
-    /// restored sessions must use [`Dispatcher::dispatch_intent_with_id`] so
-    /// the run is byte-for-byte reproducible.
+    /// Derives a deterministic name-based [`OrderRequest::client_order_id`] from
+    /// the session seed ([`Dispatcher::with_id_seed`]), the dispatcher's algo id
+    /// and a per-dispatcher sequence, so replays are reproducible. Callers owning id generation use
+    /// [`Dispatcher::dispatch_intent_with_id`].
     pub fn dispatch_intent(
         &mut self,
         intent: &OrderIntent,
         now: DateTime<Utc>,
     ) -> Result<String, DispatchError> {
-        let order = intent.to_order_request_with_algo(&self.algo_id)?;
+        let seq = self.order_seq;
+        self.order_seq += 1;
+        let client_order_id = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{}|{}-{seq}", self.id_seed, self.algo_id).as_bytes(),
+        );
+        let order = intent.to_order_request_with_id(client_order_id, self.algo_id.as_str())?;
         self.dispatch_order(&order, now)
     }
 
@@ -177,7 +199,7 @@ impl Dispatcher {
         client_order_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<String, DispatchError> {
-        let order = intent.to_order_request_with_id(client_order_id, &self.algo_id)?;
+        let order = intent.to_order_request_with_id(client_order_id, self.algo_id.as_str())?;
         self.dispatch_order(&order, now)
     }
 
@@ -239,12 +261,12 @@ impl Dispatcher {
         mut spec: BracketOrderSpec,
         now: DateTime<Utc>,
     ) -> Result<String, DispatchError> {
-        spec.entry.algo_id = self.algo_id.clone();
+        spec.entry.algo_id = self.algo_id.as_str().into();
         self.risk_engine
             .check_order(&spec.entry, now)
             .map_err(DispatchError::from)?;
 
-        let seed = spec.entry.client_order_id.as_u128();
+        let seed = spec.entry.client_order_id.as_uuid().as_u128();
         let mut oco = SyntheticOco::new(spec, self.broker.as_ref(), seed, now)
             .map_err(DispatchError::Bracket)?;
         oco.submit_entry(now)

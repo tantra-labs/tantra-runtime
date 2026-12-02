@@ -776,7 +776,9 @@ async fn check_risk(
     };
     let valid_qty = Quantity::try_new(quantity)
         .map_err(|e| ErrorDetail::new(ErrorCode::ValidationInvalidRequest, e.to_string()))?;
-    let request = tantra_core::OrderRequest::new(
+    // Evaluation-only request (never placed or persisted): a throwaway unique id.
+    let request = tantra_core::OrderRequest::with_id(
+        uuid::Uuid::new_v4(),
         instrument_id.clone(),
         side,
         order_type,
@@ -1094,7 +1096,10 @@ fn record_into_shared(state: &AppState, account_id: &AccountId, order: &Order) {
         });
     }
     state.shared_ledger.record_order(LedgerOrderRecord {
-        client_order_id: ClientOrderId::from(order.order_id().to_string()),
+        client_order_id: ClientOrderId::new(uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            order.order_id().as_bytes(),
+        )),
         broker_order_id: None,
         algo_id: Some(AlgoId::from(REST_ALGO_ID)),
         account_id: account_id.clone(),

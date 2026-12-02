@@ -128,7 +128,10 @@ impl Strategy for ParityTrader {
 }
 
 fn market_order(inst: InstrumentId, side: OrderSide, qty: u64) -> OrderRequest {
-    OrderRequest::new(
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    OrderRequest::with_id(
+        uuid::Uuid::from_u128(u128::from(id)),
         inst,
         side,
         OrderType::Market,
@@ -152,7 +155,8 @@ fn paper_fills() -> Vec<FillReport> {
         .unwrap();
     paper
         .submit_order(
-            &OrderRequest::new(
+            &OrderRequest::with_id(
+                uuid::Uuid::from_u128(1000),
                 reliance(),
                 OrderSide::Buy,
                 OrderType::Limit(Price::from_rupees("990.00").unwrap()),

@@ -375,7 +375,7 @@ fn lifecycle_client_id_sequence(seed: u128) -> Vec<Uuid> {
     let orders = paper.orders();
     broker_ids
         .into_iter()
-        .map(|id| orders[&id].client_order_id)
+        .map(|id| orders[&id].client_order_id.as_uuid())
         .collect()
 }
 

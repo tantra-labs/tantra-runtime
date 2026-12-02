@@ -105,7 +105,7 @@ fn test_sebi_risk_gate_latency_slo() {
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let intent = OrderIntent::market_buy(instrument, Quantity::from_u64(10));
     let order = intent
-        .to_order_request_with_algo(algo_id)
+        .to_order_request_with_id(tantra_core::uuid::Uuid::from_u128(1), algo_id)
         .expect("order request valid");
 
     let now = Utc::now();

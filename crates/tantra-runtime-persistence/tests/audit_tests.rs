@@ -14,7 +14,8 @@ async fn test_sqlite_sebi_audit_ledger_lifecycle() {
     let algo_id = "algo-sebi-test-01";
     let client_id = "client-retail-99";
     let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2850.50").unwrap()),
@@ -89,7 +90,7 @@ async fn test_sqlite_sebi_audit_ledger_lifecycle() {
         side: OrderSide::Buy,
         price: Price::from_rupees("2850.50").unwrap(),
         quantity: Quantity::from_u64(100),
-        algo_id: algo_id.to_string(),
+        algo_id: algo_id.into(),
         timestamp: Utc::now(),
         correlation_id: Some(correlation_id),
         client_id: Some(client_id.to_string()),

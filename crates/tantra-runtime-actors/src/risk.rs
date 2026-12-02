@@ -122,7 +122,7 @@ impl RiskActor {
                         // Emit structured RiskBreachEvent for persistence audit stream
                         let breach_event = RiskBreachEvent {
                             ts: now,
-                            algo_id: request.algo_id.clone(),
+                            algo_id: request.algo_id.to_string(),
                             instrument: request.instrument.clone(),
                             refusal_reason: refusal.to_string(),
                             rule_code: refusal.rule(),
@@ -171,9 +171,13 @@ impl RiskActor {
 
                     if let Some(ref m) = self.metrics {
                         m.record_risk_evaluation(&request, eval_duration, true, None);
-                        if let Some(otr) = self.risk_engine.otr_for_algo(&request.algo_id) {
+                        if let Some(otr) = self.risk_engine.otr_for_algo(request.algo_id.as_str()) {
                             if let Some(val) = otr.to_f64() {
-                                m.update_otr(&request.algo_id, request.instrument.symbol(), val);
+                                m.update_otr(
+                                    request.algo_id.as_str(),
+                                    request.instrument.symbol(),
+                                    val,
+                                );
                             }
                         }
                     }
@@ -229,9 +233,9 @@ impl RiskActor {
 
                     if let Some(ref m) = self.metrics {
                         m.record_fill(&fill);
-                        if let Some(otr) = self.risk_engine.otr_for_algo(&fill.algo_id) {
+                        if let Some(otr) = self.risk_engine.otr_for_algo(fill.algo_id.as_str()) {
                             if let Some(val) = otr.to_f64() {
-                                m.update_otr(&fill.algo_id, fill.instrument.symbol(), val);
+                                m.update_otr(fill.algo_id.as_str(), fill.instrument.symbol(), val);
                             }
                         }
                     }

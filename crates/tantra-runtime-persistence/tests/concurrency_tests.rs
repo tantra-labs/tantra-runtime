@@ -71,12 +71,13 @@ async fn test_concurrent_persistence_transactions_under_load() {
 
             // 3. Upsert order
             let inst = InstrumentId::try_new(Exchange::Nse, format!("LOADSYM{}", i)).unwrap();
-            let req = OrderRequest::new(
+            let req = OrderRequest::with_id(
+                tantra_core::uuid::Uuid::from_u128(i as u128 + 1),
                 inst.clone(),
                 OrderSide::Buy,
                 OrderType::Limit(Price::from_rupees("100.00").unwrap()),
                 Quantity::from_u64(10),
-                &algo_id,
+                algo_id.as_str(),
             )
             .with_client_id(&client_id);
 
@@ -91,7 +92,7 @@ async fn test_concurrent_persistence_transactions_under_load() {
                 side: OrderSide::Buy,
                 price: Price::from_rupees("100.00").unwrap(),
                 quantity: Quantity::from_u64(10),
-                algo_id: algo_id.clone(),
+                algo_id: algo_id.as_str().into(),
                 timestamp: now,
                 correlation_id: Some(req.correlation_id()),
                 client_id: Some(client_id.clone()),

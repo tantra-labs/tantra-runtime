@@ -414,7 +414,11 @@ impl<S: Strategy> StrategyRunner<S> {
             let order_id = format!("{name}-{}", self.order_seq);
             self.order_seq += 1;
 
-            let mut request = match intent.clone().into_order(name) {
+            // Deterministic client order id: a name-based UUID over the run's stable order
+            // id, so identical runs replay byte-identical orders and journals (ADR 0017
+            // decision 6). The correlation id follows it, like `OrderRequest::with_id` sets.
+            let client_order_id = Uuid::new_v5(&Uuid::NAMESPACE_OID, order_id.as_bytes());
+            let mut request = match intent.clone().into_order_with_id(client_order_id, name) {
                 Ok(request) => request,
                 Err(e) => {
                     self.adapter.parts_mut().1.release(&intent);
@@ -425,13 +429,6 @@ impl<S: Strategy> StrategyRunner<S> {
                 }
             };
             request.tag = Some(order_id.clone());
-            // Deterministic client order id: a name-based UUID over the run's stable order
-            // id, so identical runs replay byte-identical orders and journals (ADR 0017
-            // decision 6) instead of minting a fresh random v4 per run. The correlation id
-            // follows it, like `OrderRequest::with_id` sets.
-            request.client_order_id = Uuid::new_v5(&Uuid::NAMESPACE_OID, order_id.as_bytes());
-            request.correlation_id = Some(request.client_order_id);
-
             if let Some(refusal) = self
                 .risk
                 .as_mut()

@@ -59,7 +59,12 @@ impl SqlxOrderStore {
             .unwrap_or("default");
         let client_id = record.account_id.as_str();
 
-        let mut req = tantra_core::OrderRequest::new(
+        // Rebuild from the stored id column; never mint a new id here.
+        let client_order_id = uuid::Uuid::parse_str(&cid).map_err(|e| {
+            OrderStoreError::NotFound(format!("invalid client_order_id {cid}: {e}"))
+        })?;
+        let mut req = tantra_core::OrderRequest::with_id(
+            client_order_id,
             record.instrument.clone(),
             record.side,
             record.order_type,
@@ -67,7 +72,6 @@ impl SqlxOrderStore {
             algo_id,
         )
         .with_client_id(client_id);
-        req.client_order_id = uuid::Uuid::parse_str(&cid).unwrap_or_else(|_| uuid::Uuid::new_v4());
         req.tif = record.time_in_force;
 
         let _ = store.upsert(&req, record.created_at).await?;
@@ -104,7 +108,7 @@ impl OrderRepository for SqlxOrderStore {
             .cache
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        guard.insert(record.client_order_id.clone(), record.clone());
+        guard.insert(record.client_order_id, record.clone());
         Ok(())
     }
 

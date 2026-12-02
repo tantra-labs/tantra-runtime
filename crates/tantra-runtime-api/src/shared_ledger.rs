@@ -218,13 +218,18 @@ impl SharedLedger {
     /// the chat `orders` tool sees the same fills `GET /orders` does). No-op for an unknown id.
     pub fn update_order_fill(
         &self,
+        // The REST ledger key; mapped to a name-based UUID (NAMESPACE_URL), matching the
+        // `OrderRequest` id the exec path derives from the same key.
         client_order_id: &str,
         filled_quantity: tantra_core::Quantity,
         avg_fill_price: tantra_core::Price,
         status: tantra_core::OrderStatus,
         updated_at: DateTime<Utc>,
     ) {
-        let id = ClientOrderId::from(client_order_id.to_string());
+        let id = ClientOrderId::new(tantra_core::uuid::Uuid::new_v5(
+            &tantra_core::uuid::Uuid::NAMESPACE_URL,
+            client_order_id.as_bytes(),
+        ));
         let mut orders = self.orders.lock().unwrap_or_else(PoisonError::into_inner);
         if let Ok(Some(mut record)) = orders.get_order(&id) {
             record.filled_quantity = filled_quantity;

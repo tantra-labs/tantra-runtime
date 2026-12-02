@@ -34,7 +34,8 @@ impl Strategy for SimpleBreakoutStrategy {
         if let Some(price) = tick.last_price() {
             if price >= self.threshold {
                 self.placed = true;
-                return vec![OrderRequest::new(
+                return vec![OrderRequest::with_id(
+                    tantra_core::uuid::Uuid::from_u128(1),
                     self.symbol.clone(),
                     OrderSide::Buy,
                     OrderType::Limit(price),
@@ -144,7 +145,8 @@ async fn test_risk_actor_blocks_out_of_band_orders() {
     let exec_handle = tokio::spawn(async move { exec_actor.run().await });
 
     // Order with empty algo_id should be refused by SEBI algo-id check
-    let bad_req = OrderRequest::new(
+    let bad_req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(2),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("3500.00").unwrap()),
@@ -176,7 +178,8 @@ async fn test_risk_actor_blocks_out_of_band_orders() {
         .await
         .unwrap();
 
-    let valid_req = OrderRequest::new(
+    let valid_req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(3),
         inst,
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("3500.00").unwrap()),
@@ -301,7 +304,8 @@ async fn test_execution_actor_clean_shutdown_drain_loop() {
     let handle = tokio::spawn(async move { exec_actor.run().await });
 
     let inst = InstrumentId::try_new(Exchange::Nse, "TATAMOTORS").unwrap();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(4),
         inst,
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("950.00").unwrap()),
@@ -355,7 +359,8 @@ async fn test_execution_actor_composes_exec_stack() {
     let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
 
     // 1. Valid order passes the risk gate and reaches the (accepting) broker.
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(5),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2500.00").unwrap()),

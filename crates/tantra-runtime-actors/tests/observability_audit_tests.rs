@@ -37,12 +37,13 @@ impl Strategy for TestObservabilityStrategy {
         if !self.placed {
             self.placed = true;
             vec![
-                OrderRequest::new(
+                OrderRequest::with_id(
+                    tantra_core::uuid::Uuid::from_u128(1),
                     tick.instrument().clone(),
                     OrderSide::Buy,
                     OrderType::Limit(tick.last_price().unwrap()),
                     Quantity::from_u64(50),
-                    &self.algo_id,
+                    self.algo_id.as_str(),
                 )
                 .with_client_id("client-vip-1"),
             ]
@@ -59,7 +60,8 @@ async fn test_observability_tracing_and_prometheus_export() {
     let algo_id = "algo-obs-999";
     let client_id = "client-vip-1";
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(2),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("3800.00").unwrap()),
@@ -108,7 +110,7 @@ async fn test_observability_tracing_and_prometheus_export() {
         side: OrderSide::Buy,
         price: Price::from_rupees("3800.00").unwrap(),
         quantity: Quantity::from_u64(50),
-        algo_id: algo_id.to_string(),
+        algo_id: algo_id.into(),
         timestamp: Utc::now(),
         correlation_id: Some(correlation_id),
         client_id: Some(client_id.to_string()),
@@ -251,7 +253,8 @@ async fn test_actor_runtime_with_observability_and_audit() {
     assert!(cancel_res.is_ok(), "Cancellation should succeed");
 
     // Send an out-of-band order directly to risk to test refusal recording
-    let bad_req = OrderRequest::new(
+    let bad_req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(3),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("4500.00").unwrap()), // Out of band (>4000)
@@ -275,12 +278,12 @@ async fn test_actor_runtime_with_observability_and_audit() {
     let fill = FillReport {
         fill_id: "FILL-999".to_string(),
         order_id: placed_order_id,
-        client_order_id: Uuid::new_v4(),
+        client_order_id: Uuid::from_u128(281).into(),
         instrument: inst.clone(),
         side: OrderSide::Buy,
         price: Price::from_rupees("3750.00").unwrap(),
         quantity: Quantity::from_u64(50),
-        algo_id: "algo-obs-runtime".to_string(),
+        algo_id: "algo-obs-runtime".into(),
         timestamp: Utc::now(),
         correlation_id: Some(Uuid::new_v4()),
         client_id: Some("default".to_string()),

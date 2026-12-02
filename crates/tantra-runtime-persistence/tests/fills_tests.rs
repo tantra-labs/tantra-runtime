@@ -24,7 +24,10 @@ fn ts(secs: i64) -> DateTime<Utc> {
 }
 
 fn sample_request(algo_id: &str) -> OrderRequest {
-    OrderRequest::new(
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(u128::from(id)),
         InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2850.50").unwrap()),
@@ -72,7 +75,13 @@ async fn partial_then_full_fill_aggregation_and_auto_promotion() {
     // Partial fill: 40 @ 100.50.
     let f1 = fills
         .insert(
-            &fill_report("T-1", req.client_order_id, 40, "100.50", "algo-fill-01"),
+            &fill_report(
+                "T-1",
+                req.client_order_id.as_uuid(),
+                40,
+                "100.50",
+                "algo-fill-01",
+            ),
             r#"{"stt":"0.60","exchange":"0.05"}"#,
             ts(1002),
         )
@@ -94,7 +103,13 @@ async fn partial_then_full_fill_aggregation_and_auto_promotion() {
     // not double-count aggregates (even with a different caller timestamp).
     let f1_again = fills
         .insert(
-            &fill_report("T-1", req.client_order_id, 40, "100.50", "algo-fill-01"),
+            &fill_report(
+                "T-1",
+                req.client_order_id.as_uuid(),
+                40,
+                "100.50",
+                "algo-fill-01",
+            ),
             "{}",
             ts(9999),
         )
@@ -120,7 +135,13 @@ async fn partial_then_full_fill_aggregation_and_auto_promotion() {
     // (40 * 100.50 + 60 * 333.33) / 100 = (4020 + 19999.80) / 100 = 240.198.
     let f2 = fills
         .insert(
-            &fill_report("T-2", req.client_order_id, 60, "333.33", "algo-fill-01"),
+            &fill_report(
+                "T-2",
+                req.client_order_id.as_uuid(),
+                60,
+                "333.33",
+                "algo-fill-01",
+            ),
             r#"{"stt":"4.00"}"#,
             ts(1004),
         )
@@ -152,7 +173,13 @@ async fn fills_for_order_returns_inserted_fills_in_order() {
 
     let f1 = fills
         .insert(
-            &fill_report("T-10", req.client_order_id, 25, "100.00", "algo-fill-02"),
+            &fill_report(
+                "T-10",
+                req.client_order_id.as_uuid(),
+                25,
+                "100.00",
+                "algo-fill-02",
+            ),
             "{}",
             ts(1002),
         )
@@ -160,7 +187,13 @@ async fn fills_for_order_returns_inserted_fills_in_order() {
         .expect("T-10");
     let f2 = fills
         .insert(
-            &fill_report("T-11", req.client_order_id, 75, "101.25", "algo-fill-02"),
+            &fill_report(
+                "T-11",
+                req.client_order_id.as_uuid(),
+                75,
+                "101.25",
+                "algo-fill-02",
+            ),
             "{}",
             ts(1003),
         )
@@ -197,7 +230,8 @@ async fn completed_single_fill_promotes_market_order_to_filled() {
     let orders = OrderStore::new(&db);
     let fills = FillStore::new(&db);
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(2),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Sell,
         OrderType::Market,

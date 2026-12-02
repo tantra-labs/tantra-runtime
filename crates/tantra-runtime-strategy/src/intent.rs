@@ -203,25 +203,6 @@ impl OrderIntent {
     }
 
     /// Validates the intent and converts it into a concrete
-    /// [`OrderRequest`], stamped with the given `algo_id` (SEBI-mandated).
-    ///
-    /// This is the only way from an intent to an [`OrderRequest`], so an
-    /// intent that breaks its invariants (for example `market_buy(id,
-    /// Quantity::ZERO)`) never becomes one.
-    pub fn into_order(self, algo_id: impl Into<String>) -> Result<OrderRequest, IntentError> {
-        self.validate()?;
-        let mut request = OrderRequest::new(
-            self.instrument_id,
-            self.side,
-            self.order_type,
-            self.quantity,
-            algo_id,
-        );
-        request.tif = self.time_in_force;
-        Ok(request)
-    }
-
-    /// Validates the intent and converts it into a concrete
     /// [`OrderRequest`] with an explicit, deterministic `client_order_id`.
     ///
     /// Callers that own ID generation — journal replays, seeded backtests,
@@ -231,7 +212,7 @@ impl OrderIntent {
     pub fn into_order_with_id(
         self,
         client_order_id: tantra_core::uuid::Uuid,
-        algo_id: impl Into<String>,
+        algo_id: impl Into<tantra_core::AlgoId>,
     ) -> Result<OrderRequest, IntentError> {
         self.validate()?;
         let mut request = OrderRequest::with_id(
@@ -246,28 +227,13 @@ impl OrderIntent {
         Ok(request)
     }
 
-    /// Converts this intent reference into a concrete [`OrderRequest`],
-    /// using the default algorithmic identifier `"STRATEGY_DISPATCH"`.
-    pub fn to_order_request(&self) -> Result<OrderRequest, IntentError> {
-        self.to_order_request_with_algo("STRATEGY_DISPATCH")
-    }
-
-    /// Converts this intent reference into a concrete [`OrderRequest`],
-    /// stamped with the specified `algo_id` (SEBI-mandated).
-    pub fn to_order_request_with_algo(
-        &self,
-        algo_id: impl Into<String>,
-    ) -> Result<OrderRequest, IntentError> {
-        self.clone().into_order(algo_id)
-    }
-
     /// Converts this intent reference into a concrete [`OrderRequest`] with
     /// an explicit, deterministic `client_order_id`, stamped with the
     /// specified `algo_id` (SEBI-mandated).
     pub fn to_order_request_with_id(
         &self,
         client_order_id: tantra_core::uuid::Uuid,
-        algo_id: impl Into<String>,
+        algo_id: impl Into<tantra_core::AlgoId>,
     ) -> Result<OrderRequest, IntentError> {
         self.clone().into_order_with_id(client_order_id, algo_id)
     }

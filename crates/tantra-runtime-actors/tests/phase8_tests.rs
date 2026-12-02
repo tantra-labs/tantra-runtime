@@ -87,10 +87,10 @@ async fn test_phase8_w3c_trace_context_propagation() {
     let trace_ctx = TraceContext::from_traceparent(traceparent).expect("Valid traceparent parse");
 
     let mut order_req = OrderRequest {
-        client_order_id: Uuid::new_v4(),
+        client_order_id: Uuid::from_u128(90).into(),
         client_id: Some("client_default".to_string()),
         correlation_id: Some(Uuid::new_v4()),
-        algo_id: "test_algo".to_string(),
+        algo_id: "test_algo".into(),
         instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         order_type: OrderType::Limit(Price::try_new(dec!(2500.00)).unwrap()),
@@ -126,10 +126,10 @@ async fn test_phase8_position_sizing_actor_chaining() {
 
     // Send order to position sizing actor
     let order_req = OrderRequest {
-        client_order_id: Uuid::new_v4(),
+        client_order_id: Uuid::from_u128(129).into(),
         client_id: Some("client_default".to_string()),
         correlation_id: Some(Uuid::new_v4()),
-        algo_id: "test_sizing_algo".to_string(),
+        algo_id: "test_sizing_algo".into(),
         instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         order_type: OrderType::Limit(Price::try_new(dec!(2500.00)).unwrap()),

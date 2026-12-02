@@ -304,7 +304,7 @@ impl OrderStore {
         let order_type = order_type_encode(req.order_type);
         let tif = tif_str(req.tif).to_string();
         let quantity = req.quantity.value().to_string();
-        let algo_id = req.algo_id.clone();
+        let algo_id = req.algo_id.as_str().to_string();
         let client_id = req.client_id_str().to_string();
         with_executor!(&self.db, |ex| {
             sqlx::query(

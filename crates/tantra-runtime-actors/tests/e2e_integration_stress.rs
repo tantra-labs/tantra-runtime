@@ -36,7 +36,8 @@ impl Strategy for IntegrationStrategy {
         if let Some(price) = tick.last_price() {
             if price >= self.trigger_price && self.orders_sent < 5 {
                 self.orders_sent += 1;
-                return vec![OrderRequest::new(
+                return vec![OrderRequest::with_id(
+                    tantra_core::uuid::Uuid::from_u128(self.orders_sent as u128),
                     self.instrument.clone(),
                     OrderSide::Buy,
                     OrderType::Limit(price),

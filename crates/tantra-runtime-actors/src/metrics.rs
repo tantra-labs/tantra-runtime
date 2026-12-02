@@ -191,7 +191,7 @@ impl MetricsCollector {
     /// Record a newly generated candidate order from strategy.
     pub fn record_order_generation(&self, req: &OrderRequest) {
         self.order_ops_counter
-            .with_label_values(&[&req.algo_id, req.instrument.symbol(), "generation"])
+            .with_label_values(&[req.algo_id.as_str(), req.instrument.symbol(), "generation"])
             .inc();
     }
 
@@ -205,12 +205,12 @@ impl MetricsCollector {
     ) {
         let status = if approved { "approved" } else { "refused" };
         self.risk_eval_histogram
-            .with_label_values(&[&req.algo_id, status])
+            .with_label_values(&[req.algo_id.as_str(), status])
             .observe(duration.as_secs_f64());
 
         if let Some(rule) = refusal_rule {
             self.refusal_counter
-                .with_label_values(&[&req.algo_id, rule])
+                .with_label_values(&[req.algo_id.as_str(), rule])
                 .inc();
         }
     }
@@ -225,12 +225,12 @@ impl MetricsCollector {
     ) {
         let status = if success { "success" } else { "failure" };
         self.dispatch_latency_histogram
-            .with_label_values(&[&req.algo_id, broker, status])
+            .with_label_values(&[req.algo_id.as_str(), broker, status])
             .observe(duration.as_secs_f64());
 
         if success {
             self.order_ops_counter
-                .with_label_values(&[&req.algo_id, req.instrument.symbol(), "placement"])
+                .with_label_values(&[req.algo_id.as_str(), req.instrument.symbol(), "placement"])
                 .inc();
         }
     }
@@ -247,7 +247,7 @@ impl MetricsCollector {
         let notional = fill.price.value() * fill.quantity.value();
         if let Some(val) = notional.to_f64() {
             self.turnover_counter
-                .with_label_values(&[&fill.algo_id, fill.instrument.symbol()])
+                .with_label_values(&[fill.algo_id.as_str(), fill.instrument.symbol()])
                 .inc_by(val);
         }
     }

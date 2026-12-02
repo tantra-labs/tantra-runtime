@@ -1047,7 +1047,8 @@ impl<S: Strategy> BacktestEngine<S> {
                 // Remember the order so a LATER fill of a resting/partial
                 // order (drained from `exchange.fills()`) is accounted with
                 // its original order context.
-                self.exchange_orders.insert(order.client_order_id, order);
+                self.exchange_orders
+                    .insert(order.client_order_id.as_uuid(), order);
                 self.drain_exchange_fills(ts);
             }
             None => {
@@ -1069,7 +1070,11 @@ impl<S: Strategy> BacktestEngine<S> {
         let new_fills: Vec<FillReport> = ex.fills()[self.exchange_fills_seen..total].to_vec();
         self.exchange_fills_seen = total;
         for fill in new_fills {
-            let Some(order) = self.exchange_orders.get(&fill.client_order_id).cloned() else {
+            let Some(order) = self
+                .exchange_orders
+                .get(&fill.client_order_id.as_uuid())
+                .cloned()
+            else {
                 // Not every exchange order is routed through
                 // `exchange_orders`; skip defensively rather than guessing.
                 continue;
@@ -1479,7 +1484,18 @@ impl<S: Strategy> BacktestEngine<S> {
             } else {
                 OrderSide::Buy
             };
-            let closing_order = OrderRequest::new(
+            // Deterministic id: name-based over the forced-close context
+            // (instrument + simulated timestamp), so replays are identical.
+            let closing_id = uuid::Uuid::new_v5(
+                &uuid::Uuid::NAMESPACE_OID,
+                format!(
+                    "mis_square_off-{instrument}-{}",
+                    timestamp.timestamp_nanos_opt().unwrap_or_default()
+                )
+                .as_bytes(),
+            );
+            let closing_order = OrderRequest::with_id(
+                closing_id,
                 instrument,
                 side,
                 OrderType::Market,

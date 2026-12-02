@@ -3,7 +3,6 @@
 use chrono::Utc;
 use std::sync::Arc;
 use std::time::Instant;
-use tantra_core::ClientOrderId;
 use tantra_exec_core::{BrokerError, BrokerExecutor, RateLimitedBroker, RiskGatedExecutor};
 use tantra_ledger::oms::{OrderEntry, OrderStateMachine, OrderStatus};
 use tantra_risk::RiskEngine;
@@ -146,7 +145,7 @@ impl ExecutionActor {
 
                 // 0. OMS: Check idempotency and register order
                 if let Some(ref mut oms) = self.oms {
-                    let client_order_id = ClientOrderId::from(request.client_order_id);
+                    let client_order_id = request.client_order_id;
                     // Check if client_order_id is already registered
                     if let Err(e) = oms.check_idempotency(&client_order_id) {
                         let _ = reply_to.send(Err(crate::messages::BrokerError::InvalidRequest(
@@ -155,10 +154,11 @@ impl ExecutionActor {
                         return;
                     }
                     // Register the order in the OMS
-                    let order_id = tantra_ledger::oms::platform_order_id(request.client_order_id);
+                    let order_id =
+                        tantra_ledger::oms::platform_order_id(request.client_order_id.as_uuid());
                     let entry = OrderEntry::new(
                         client_order_id,
-                        request.client_order_id,
+                        request.client_order_id.as_uuid(),
                         order_id,
                         OrderStatus::PendingNew,
                         request.quantity,
@@ -205,8 +205,7 @@ impl ExecutionActor {
 
                         // OMS: Process the successful ack as a fill (for now, just mark as New)
                         if let Some(ref mut oms) = self.oms {
-                            let client_order_id =
-                                ClientOrderId::new(request.client_order_id.to_string());
+                            let client_order_id = request.client_order_id;
                             // When broker acks, order transitions to New
                             if let Some(state) = oms.get_state(&client_order_id) {
                                 let _ = OrderStateMachine::transition(state, OrderStatus::New);
@@ -226,7 +225,7 @@ impl ExecutionActor {
 
                         // OMS: Mark order as rejected on broker error
                         if let Some(ref mut oms) = self.oms {
-                            let client_order_id = ClientOrderId::new(request.client_order_id);
+                            let client_order_id = request.client_order_id;
                             if let Some(state) = oms.get_state(&client_order_id) {
                                 let _ = OrderStateMachine::transition(state, OrderStatus::Rejected);
                             }

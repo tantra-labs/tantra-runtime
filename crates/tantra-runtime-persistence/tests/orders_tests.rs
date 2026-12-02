@@ -25,7 +25,8 @@ fn ts(secs: i64) -> DateTime<Utc> {
 }
 
 fn sample_request(algo_id: &str) -> OrderRequest {
-    OrderRequest::new(
+    OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2850.50").unwrap()),
@@ -76,7 +77,10 @@ async fn upsert_is_idempotent_on_client_order_id() {
         first.instrument(),
         Some(InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap())
     );
-    assert_eq!(first.client_order_id_uuid(), Some(req.client_order_id));
+    assert_eq!(
+        first.client_order_id_uuid(),
+        Some(req.client_order_id.as_uuid())
+    );
     assert_eq!(first.created_at, ts(1000));
     assert_eq!(first.algo_id, "algo-order-01");
     assert_eq!(first.client_id, "client-retail-01");

@@ -37,9 +37,16 @@ fn account_record() -> AccountRecord {
     }
 }
 
+fn cid(key: &str) -> ClientOrderId {
+    ClientOrderId::new(uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        key.as_bytes(),
+    ))
+}
+
 fn order_record(id: &str) -> OrderRecord {
     OrderRecord {
-        client_order_id: ClientOrderId::from(id.to_string()),
+        client_order_id: cid(id),
         broker_order_id: None,
         algo_id: Some(AlgoId::from("rest-api")),
         account_id: acct(),
@@ -91,10 +98,7 @@ fn starts_empty_and_reads_back_recorded_accounts_and_orders() {
         .list_active_orders(&AlgoId::from("rest-api"))
         .unwrap();
     assert_eq!(active.len(), 1);
-    assert_eq!(
-        active[0].client_order_id,
-        ClientOrderId::from("o1".to_string())
-    );
+    assert_eq!(active[0].client_order_id, cid("o1"));
 }
 
 #[test]
@@ -167,10 +171,7 @@ fn update_order_fill_advances_the_order_row() {
         Utc::now(),
     );
     let orders: Arc<dyn OrderRepository> = Arc::new(ledger.clone());
-    let row = orders
-        .get_order(&ClientOrderId::from("o1".to_string()))
-        .unwrap()
-        .unwrap();
+    let row = orders.get_order(&cid("o1")).unwrap().unwrap();
     assert_eq!(row.status, OrderStatus::Filled);
     assert_eq!(row.filled_quantity, Quantity::try_new(dec!(25)).unwrap());
     assert_eq!(row.avg_fill_price, Some(Price::try_new(dec!(101)).unwrap()));

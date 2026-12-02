@@ -21,13 +21,13 @@ async fn test_sqlx_order_repository_ddd() {
     migrate(&db).await.unwrap();
 
     let mut store = SqlxOrderStore::new(&db);
-    let cid = ClientOrderId::new(uuid::Uuid::new_v4().to_string());
+    let cid = ClientOrderId::new(uuid::Uuid::from_u128(1));
     let algo = AlgoId::new("algo_momentum");
     let acc = AccountId::new("ACC_123");
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
 
     let record = OrderRecord {
-        client_order_id: cid.clone(),
+        client_order_id: cid,
         broker_order_id: Some("BROKER_999".to_string()),
         algo_id: Some(algo.clone()),
         account_id: acc.clone(),
@@ -89,14 +89,14 @@ async fn test_sqlx_position_repository_ddd() {
     let fill = FillReport {
         fill_id: "TRADE_1".to_string(),
         order_id: "ORD_1".to_string(),
-        client_order_id: uuid::Uuid::new_v4(),
+        client_order_id: uuid::Uuid::from_u128(2).into(),
         client_id: Some(acc.to_string()),
         account_id: Some(acc.to_string()),
         instrument: instrument.clone(),
         side: OrderSide::Sell,
         price: Price::try_new(dec!(3600.00)).unwrap(),
         quantity: Quantity::from_u64(10),
-        algo_id: "algo_hft".to_string(),
+        algo_id: "algo_hft".into(),
         fee: Money::inr(dec!(15.00)),
         timestamp: Utc::now(),
         correlation_id: None,

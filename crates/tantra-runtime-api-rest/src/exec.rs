@@ -653,7 +653,7 @@ impl ExecGateway {
             let mut mirrored = fill.clone();
             mirrored.order_id = ledger_id.clone();
             mirrored.account_id = Some(account_id.to_string());
-            mirrored.algo_id = REST_ALGO_ID.to_string();
+            mirrored.algo_id = REST_ALGO_ID.into();
             shared.record_fill(&mirrored);
             shared.update_order_fill(
                 &ledger_id,

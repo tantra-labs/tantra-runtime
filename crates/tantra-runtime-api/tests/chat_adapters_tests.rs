@@ -70,7 +70,7 @@ async fn test_ledger_portfolio_reader() {
 
     // 3. Setup orders
     let ord1 = OrderRecord {
-        client_order_id: ClientOrderId::new("ORD-1"),
+        client_order_id: ClientOrderId::new(uuid::Uuid::from_u128(1)),
         broker_order_id: None,
         algo_id: Some(algo_id.clone()),
         account_id: account_id.clone(),
@@ -87,7 +87,7 @@ async fn test_ledger_portfolio_reader() {
         updated_at: now,
     };
     let ord2 = OrderRecord {
-        client_order_id: ClientOrderId::new("ORD-2"),
+        client_order_id: ClientOrderId::new(uuid::Uuid::from_u128(2)),
         broker_order_id: None,
         algo_id: Some(algo_id.clone()),
         account_id: account_id.clone(),
@@ -149,7 +149,7 @@ async fn test_ledger_portfolio_reader() {
         .await
         .unwrap();
     assert_eq!(active_orders.len(), 1);
-    assert_eq!(active_orders[0].client_order_id.as_str(), "ORD-2");
+    assert_eq!(active_orders[0].client_order_id, uuid::Uuid::from_u128(2));
 
     // Test realized PnL
     let pnl = reader
