@@ -16,6 +16,7 @@ pub mod fills;
 pub mod messages;
 pub mod migrations;
 pub mod monitor;
+pub mod oms_restore;
 pub mod orders;
 pub mod portfolios;
 pub mod positions;
@@ -39,6 +40,9 @@ pub use migrations::{
 };
 pub use monitor::{
     MonitorBridgeError, MonitorRun, MonitorRunOutcome, MonitorRunner, MonitorSchedulerBridge,
+};
+pub use oms_restore::{
+    DEFAULT_MAX_RESTORED_ORDERS, KnownOrderSeed, OmsRestoreError, RestoredOms, restore_oms,
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
 pub use portfolios::{

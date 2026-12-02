@@ -34,7 +34,7 @@ pub enum OrderStoreError {
 
 /// Canonical SELECT projecting DECIMAL columns as TEXT so decoding is
 /// identical on PostgreSQL (`CAST(numeric AS TEXT)`) and SQLite (no-op).
-const SELECT_ORDERS: &str = "SELECT id, client_order_id, broker_order_id, instrument, side, \
+pub(crate) const SELECT_ORDERS: &str = "SELECT id, client_order_id, broker_order_id, instrument, side, \
      order_type, tif, quantity, status, algo_id, client_id, \
      CAST(filled_quantity AS TEXT) AS filled_quantity, \
      CAST(avg_fill_price AS TEXT) AS avg_fill_price, \
