@@ -46,5 +46,10 @@ for line in sys.stdin:
             sys.stdout.write("x" * 5000 + "\n")
             sys.stdout.flush()
             continue
+        if mode == "markdown":
+            eid = params.get("arguments", {}).get("id", "unknown")
+            md = f"# {eid}\n\nAdaptive concept page."
+            send({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": md}], "isError": False}})
+            continue
         body = json.dumps({"tool": params["name"], "arguments": params["arguments"]})
         send({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": body}], "isError": False}})

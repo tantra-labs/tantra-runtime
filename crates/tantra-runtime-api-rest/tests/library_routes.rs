@@ -82,6 +82,37 @@ async fn search_and_describe_forward_args() {
 }
 
 #[tokio::test]
+async fn describe_markdown_returns_raw_markdown_envelope() {
+    let (s, _, b) = send(
+        app("markdown"),
+        "GET",
+        "/api/v2/studies/library/entries/concept.adaptive-ma?format=markdown",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["data"]["id"], "concept.adaptive-ma");
+    assert_eq!(
+        b["data"]["markdown"],
+        "# concept.adaptive-ma\n\nAdaptive concept page."
+    );
+
+    let (s, _, b) = send(
+        app("markdown"),
+        "GET",
+        "/api/v2/studies/library/entries/concept.adaptive-ma",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["data"]["id"], "concept.adaptive-ma");
+    assert_eq!(
+        b["data"]["markdown"],
+        "# concept.adaptive-ma\n\nAdaptive concept page."
+    );
+}
+
+#[tokio::test]
 async fn compute_and_study_echo_with_overlay_scene() {
     let (s, _, b) = send(
         app("echo"),

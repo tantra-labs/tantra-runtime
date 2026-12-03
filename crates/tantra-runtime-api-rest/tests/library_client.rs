@@ -42,6 +42,25 @@ async fn happy_path_round_trips_each_tool() {
 }
 
 #[tokio::test]
+async fn call_tool_text_returns_raw_markdown_while_call_tool_rejects_non_json() {
+    let c = LibraryMcpClient::spawn(cfg("markdown", &[]));
+    let md = c
+        .call_tool_text(
+            "tantra_library_describe",
+            json!({"id": "concept.adaptive-ma", "format": "markdown"}),
+        )
+        .await
+        .expect("markdown text");
+    assert_eq!(md, "# concept.adaptive-ma\n\nAdaptive concept page.");
+
+    let err = c
+        .call_tool("tantra_library_search", json!({}))
+        .await
+        .expect_err("non-json must fail call_tool");
+    assert!(matches!(err, LibraryError::Protocol(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn times_out_when_server_never_answers() {
     let mut config = cfg("sleep", &[]);
     config.request_timeout = Duration::from_millis(150);

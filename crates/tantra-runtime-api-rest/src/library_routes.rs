@@ -272,6 +272,14 @@ async fn call(state: &AppState, tool: &str, args: Value) -> Result<Value, Respon
         .map_err(map_library_error)
 }
 
+async fn call_text(state: &AppState, tool: &str, args: Value) -> Result<String, Response> {
+    let client = state.library().ok_or_else(unavailable)?;
+    client
+        .call_tool_text(tool, args)
+        .await
+        .map_err(map_library_error)
+}
+
 /// `GET /studies/library/entries`.
 pub(crate) async fn get_entries(
     _caller: Caller,
@@ -311,13 +319,14 @@ pub(crate) async fn get_entry(
     if format != "markdown" && format != "json" {
         return invalid("format must be 'markdown' or 'json'");
     }
-    match call(
-        &state,
-        "tantra_library_describe",
-        json!({"id": id, "format": format}),
-    )
-    .await
-    {
+    let args = json!({"id": id, "format": format});
+    if format == "markdown" {
+        return match call_text(&state, "tantra_library_describe", args).await {
+            Ok(md) => success(json!({"id": id, "markdown": md})),
+            Err(r) => r,
+        };
+    }
+    match call(&state, "tantra_library_describe", args).await {
         Ok(Value::String(md)) => success(json!({"id": id, "markdown": md})),
         Ok(v) => success(v),
         Err(r) => r,

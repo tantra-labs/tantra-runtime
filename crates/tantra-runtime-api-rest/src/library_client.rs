@@ -173,11 +173,7 @@ impl LibraryMcpClient {
         }
     }
 
-    /// Call an MCP tool and return the parsed JSON of `content[0].text`.
-    ///
-    /// # Errors
-    /// See [`LibraryError`].
-    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, LibraryError> {
+    async fn call_tool_raw(&self, name: &str, arguments: Value) -> Result<String, LibraryError> {
         let result = self
             .request("tools/call", json!({"name": name, "arguments": arguments}))
             .await?;
@@ -187,13 +183,13 @@ impl LibraryMcpClient {
             .and_then(|c| c.get("text"))
             .and_then(Value::as_str)
             .ok_or_else(|| LibraryError::Protocol("missing content[0].text".into()))?;
-        let body: Value = serde_json::from_str(text)
-            .map_err(|e| LibraryError::Protocol(format!("invalid tool JSON: {e}")))?;
         if result
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
+            let body: Value = serde_json::from_str(text)
+                .map_err(|e| LibraryError::Protocol(format!("invalid tool JSON: {e}")))?;
             let field =
                 |k: &str, d: &str| body.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
             return Err(LibraryError::Tool {
@@ -201,7 +197,30 @@ impl LibraryMcpClient {
                 message: field("message", ""),
             });
         }
-        Ok(body)
+        Ok(text.to_owned())
+    }
+
+    /// Call an MCP tool and return the parsed JSON of `content[0].text`.
+    ///
+    /// # Errors
+    /// See [`LibraryError`].
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, LibraryError> {
+        let text = self.call_tool_raw(name, arguments).await?;
+        serde_json::from_str(&text)
+            .map_err(|e| LibraryError::Protocol(format!("invalid tool JSON: {e}")))
+    }
+
+    /// Call an MCP tool whose successful `content[0].text` payload is plain text
+    /// (for example Markdown from `tantra_library_describe`).
+    ///
+    /// # Errors
+    /// See [`LibraryError`].
+    pub async fn call_tool_text(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<String, LibraryError> {
+        self.call_tool_raw(name, arguments).await
     }
 
     /// Send a JSON-RPC `ping`.
