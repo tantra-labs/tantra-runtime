@@ -14,6 +14,7 @@ sqlx.workspace = true
 tantra-core.workspace = true
 tantra-exec-core.workspace = true
 tantra-ledger.workspace = true
+tantra-risk.workspace = true
 tantra-agent-core.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

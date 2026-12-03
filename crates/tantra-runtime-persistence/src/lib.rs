@@ -20,6 +20,7 @@ pub mod oms_restore;
 pub mod orders;
 pub mod portfolios;
 pub mod positions;
+pub mod risk_snapshots;
 pub mod sessions;
 pub mod traders;
 
@@ -53,6 +54,7 @@ pub use portfolios::{
     check_counts,
 };
 pub use positions::{PersistedPosition, PersistedPositionLot, PositionStore, PositionStoreError};
+pub use risk_snapshots::{DEFAULT_GATE_ID, RiskSnapshotStore, RiskSnapshotStoreError};
 pub use sessions::SqlxSessionStore;
 pub use traders::{PersistedTrader, TraderStore, TraderStoreError};
 

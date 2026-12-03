@@ -107,6 +107,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/011_order_correlation.up.sql"),
         down: include_str!("../migrations/postgres/011_order_correlation.down.sql"),
     },
+    EmbeddedMigration {
+        version: 12,
+        name: "012_risk_snapshots",
+        up: include_str!("../migrations/postgres/012_risk_snapshots.up.sql"),
+        down: include_str!("../migrations/postgres/012_risk_snapshots.down.sql"),
+    },
 ];
 
 /// SQLite migration set. The audit ledger is intentionally absent: on SQLite
@@ -172,6 +178,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "010_order_correlation",
         up: include_str!("../migrations/sqlite/010_order_correlation.up.sql"),
         down: include_str!("../migrations/sqlite/010_order_correlation.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 11,
+        name: "011_risk_snapshots",
+        up: include_str!("../migrations/sqlite/011_risk_snapshots.up.sql"),
+        down: include_str!("../migrations/sqlite/011_risk_snapshots.down.sql"),
     },
 ];
 
