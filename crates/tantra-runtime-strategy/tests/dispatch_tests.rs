@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::to_string;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Price, Quantity};
-use tantra_risk::{GlobalState, RiskEngine};
+use tantra_risk::{GlobalState, RiskEngine, SharedRiskEngine};
 use tantra_runtime_strategy::{
     AngelOneAdapter, DispatchError, Dispatcher, IntentError, OrderIntent, PaperAdapter,
     ZerodhaAdapter,
@@ -59,7 +59,10 @@ fn replay_sequence(nse: Exchange) -> Vec<OrderIntent> {
 fn replay_fills_serialized(nse: Exchange) -> Result<Vec<String>, String> {
     let paper = PaperAdapter::new(Decimal::from(1_000_000));
     let paper_view = paper.clone();
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
 
     // Market orders in the replay sequence need preload prices; identical
     // prices are part of the replay input (identical dataset precondition).
@@ -181,9 +184,18 @@ fn test_identical_fills_and_equity_paper_vs_zerodha_vs_angelone() {
     angelone.set_market_price(tcs.clone(), Decimal::from(3500));
 
     // Construct dispatchers with fresh risk engines
-    let mut paper_dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
-    let mut zerodha_dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(zerodha));
-    let mut angelone_dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(angelone));
+    let mut paper_dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
+    let mut zerodha_dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(zerodha),
+    );
+    let mut angelone_dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(angelone),
+    );
 
     assert_eq!(paper_dispatcher.broker().broker_name(), "paper");
     assert_eq!(zerodha_dispatcher.broker().broker_name(), "zerodha");
@@ -406,7 +418,10 @@ fn test_identical_fills_and_equity_paper_vs_zerodha_vs_angelone() {
 #[test]
 fn test_order_cancellation_and_otr_recording() {
     let paper = PaperAdapter::new(Decimal::from(500_000));
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
     let algo_id = dispatcher.algo_id().to_string();
 
     let nse = Exchange::Nse;
@@ -428,7 +443,7 @@ fn test_order_cancellation_and_otr_recording() {
         .expect("cancel should succeed");
 
     // Verify cancellation was tracked in the SEBI RiskEngine OTR tracker
-    let otr = dispatcher.risk_engine().otr_for_algo(&algo_id);
+    let otr = dispatcher.risk_engine().read(|e| e.otr_for_algo(&algo_id));
     assert!(
         otr.is_some(),
         "OTR tracker must record order operations for registered algo"
@@ -449,7 +464,7 @@ fn test_risk_refusal_halts_and_protects_broker() {
         ..Default::default()
     };
 
-    let mut dispatcher = Dispatcher::new(risk_engine, Box::new(paper));
+    let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));
     let nse = Exchange::Nse;
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
@@ -473,7 +488,10 @@ fn test_risk_refusal_halts_and_protects_broker() {
 #[test]
 fn test_invalid_intent_rejected_before_risk_and_broker() {
     let paper = PaperAdapter::new(Decimal::from(500_000));
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
 
     // Zero quantity intent breaks invariant
     let invalid_intent = OrderIntent {
@@ -498,7 +516,10 @@ fn test_invalid_intent_rejected_before_risk_and_broker() {
 fn test_fill_timestamp_follows_dispatch_clock() {
     let paper = PaperAdapter::new(Decimal::from(500_000));
     let paper_view = paper.clone();
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
 
     let infy = InstrumentId::try_new(Exchange::Nse, "INFY").unwrap();
     paper_view.set_market_price(infy.clone(), Decimal::from(1500));

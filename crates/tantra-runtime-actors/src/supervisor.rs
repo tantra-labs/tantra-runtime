@@ -8,7 +8,7 @@ use tracing::{error, info, warn};
 
 use tantra_core::Tick;
 use tantra_exec_core::BrokerExecutor;
-use tantra_risk::RiskEngine;
+use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::SqliteAuditLedger;
 
 use crate::execution::ExecutionActor;
@@ -36,6 +36,8 @@ pub struct Supervisor {
     market_data_tx: mpsc::Sender<MarketDataMsg>,
     strategy_tx: mpsc::Sender<StrategyMsg>,
     risk_tx: mpsc::Sender<RiskMsg>,
+    /// Shared risk gate handle; survives RiskActor restarts and allows mailbox-free halts.
+    risk_control: SharedRiskEngine,
     execution_tx: mpsc::Sender<ExecutionMsg>,
     broadcast_rx: broadcast::Receiver<Tick>,
 
@@ -62,7 +64,7 @@ impl Supervisor {
     /// Spawn a complete 4-actor runtime supervision tree with the given restart strategy.
     pub fn spawn_with_strategy<S: Strategy + 'static>(
         strategy: S,
-        risk_engine: RiskEngine,
+        risk_engine: SharedRiskEngine,
         broker: Arc<dyn BrokerExecutor>,
         channel_capacity: usize,
         restart_strategy: RestartStrategy,
@@ -82,7 +84,7 @@ impl Supervisor {
         let strat_handle = tokio::spawn(async move { strat_actor.run().await });
 
         // 3. RiskActor
-        let risk_actor = RiskActor::new(risk_engine, risk_rx, exec_tx.clone());
+        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone());
         let risk_handle = tokio::spawn(async move { risk_actor.run().await });
 
         // 4. ExecutionActor
@@ -98,6 +100,7 @@ impl Supervisor {
             market_data_tx: md_tx,
             strategy_tx: strat_tx,
             risk_tx,
+            risk_control: risk_engine,
             execution_tx: exec_tx,
             broadcast_rx,
             md_handle,
@@ -118,7 +121,7 @@ impl Supervisor {
     /// Spawn a 5-actor supervision tree including dynamic `PositionSizingActor`.
     pub fn spawn_with_position_sizing<S: Strategy + 'static>(
         strategy: S,
-        risk_engine: RiskEngine,
+        risk_engine: SharedRiskEngine,
         portfolio: tantra_ledger::sizing::Portfolio,
         broker: Arc<dyn BrokerExecutor>,
         channel_capacity: usize,
@@ -145,7 +148,7 @@ impl Supervisor {
         let sizing_handle = tokio::spawn(async move { sizing_actor.run().await });
 
         // 4. RiskActor
-        let risk_actor = RiskActor::new(risk_engine, risk_rx, exec_tx.clone());
+        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone());
         let risk_handle = tokio::spawn(async move { risk_actor.run().await });
 
         // 5. ExecutionActor
@@ -161,6 +164,7 @@ impl Supervisor {
             market_data_tx: md_tx,
             strategy_tx: strat_tx,
             risk_tx,
+            risk_control: risk_engine,
             execution_tx: exec_tx,
             broadcast_rx,
             md_handle,
@@ -181,7 +185,7 @@ impl Supervisor {
     /// Spawn supervision tree equipped with Prometheus metrics and SEBI regulatory audit ledger.
     pub fn spawn_with_observability<S: Strategy + 'static>(
         strategy: S,
-        risk_engine: RiskEngine,
+        risk_engine: SharedRiskEngine,
         broker: Arc<dyn BrokerExecutor>,
         channel_capacity: usize,
         metrics: Arc<MetricsCollector>,
@@ -204,7 +208,7 @@ impl Supervisor {
         let strat_handle = tokio::spawn(async move { strat_actor.run().await });
 
         // 3. RiskActor
-        let risk_actor = RiskActor::new(risk_engine, risk_rx, exec_tx.clone())
+        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone())
             .with_metrics(Arc::clone(&metrics))
             .with_audit_ledger(Arc::clone(&audit_ledger));
         let risk_handle = tokio::spawn(async move { risk_actor.run().await });
@@ -224,6 +228,7 @@ impl Supervisor {
             market_data_tx: md_tx,
             strategy_tx: strat_tx,
             risk_tx,
+            risk_control: risk_engine,
             execution_tx: exec_tx,
             broadcast_rx,
             md_handle,
@@ -254,6 +259,11 @@ impl Supervisor {
     /// Access position sizing sender if present.
     pub fn sizing_sender(&self) -> Option<&mpsc::Sender<PositionSizingMsg>> {
         self.sizing_tx.as_ref()
+    }
+
+    /// Shared risk engine handle (clone). Halting through it bypasses the actor mailbox.
+    pub fn risk_control(&self) -> SharedRiskEngine {
+        self.risk_control.clone()
     }
 
     /// Access risk sender for administrative halt/kill controls.

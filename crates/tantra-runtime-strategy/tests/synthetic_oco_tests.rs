@@ -20,7 +20,7 @@ use tantra_core::{
 };
 use tantra_exec_paper::OrderState;
 use tantra_ledger::oms::TradeSnapshot;
-use tantra_risk::RiskEngine;
+use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_strategy::{
     DispatchError, Dispatcher, OcoAction, PaperAdapter, SyntheticOco, child_client_id,
     entry_client_id, plan_to_spec, plan_to_spec_with_id, stop_leg_client_id, target_leg_client_id,
@@ -473,7 +473,10 @@ fn dispatch_bracket_risk_gates_and_submits_entry() {
     let paper_view = paper.clone();
     paper.set_market_price(nifty(), dec("100.00"));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(paper));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(paper),
+    );
     let spec = plan_to_spec(&long_plan()).expect("translates");
 
     let entry_id = dispatcher
@@ -495,7 +498,7 @@ fn dispatch_bracket_halted_risk_gate_refuses_entry() {
         },
         ..Default::default()
     };
-    let mut dispatcher = Dispatcher::new(risk_engine, Box::new(paper));
+    let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));
     let spec = plan_to_spec(&long_plan()).expect("translates");
 
     let err = dispatcher

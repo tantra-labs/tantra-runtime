@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use tantra_core::*;
 use tantra_exec_core::{BrokerError, BrokerExecutor};
-use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, RiskRefusal};
+use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, RiskRefusal, SharedRiskEngine};
 use tantra_runtime_actors::{RestartStrategy, *};
 use tantra_runtime_testing::MockBrokerExecutor;
 
@@ -63,7 +63,7 @@ async fn test_actor_runtime_end_to_end_pipeline() {
         max_notional_per_order: Some(rust_decimal::Decimal::from(1_000_000)),
         ..Default::default()
     };
-    let risk_engine = RiskEngine::new(limits, OtrConfig::default());
+    let risk_engine = SharedRiskEngine::new(RiskEngine::new(limits, OtrConfig::default()));
     let broker = Arc::new(MockBrokerExecutor::accept_all());
 
     let supervisor = Supervisor::spawn_with_strategy(
@@ -132,7 +132,7 @@ async fn test_actor_runtime_end_to_end_pipeline() {
 async fn test_risk_actor_blocks_out_of_band_orders() {
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
     let limits = RiskLimits::default();
-    let risk_engine = RiskEngine::new(limits, OtrConfig::default());
+    let risk_engine = SharedRiskEngine::new(RiskEngine::new(limits, OtrConfig::default()));
     let broker = Arc::new(MockBrokerExecutor::reject_all());
 
     let (risk_tx, risk_rx) = mpsc::channel(16);
@@ -262,7 +262,7 @@ async fn test_supervisor_restart_strategies() {
         threshold: Price::from_rupees("500.00").unwrap(),
         placed: false,
     };
-    let risk_engine = RiskEngine::default();
+    let risk_engine = SharedRiskEngine::new(RiskEngine::default());
     let broker = Arc::new(MockBrokerExecutor::accept_all());
 
     let mut supervisor = Supervisor::spawn_with_strategy(

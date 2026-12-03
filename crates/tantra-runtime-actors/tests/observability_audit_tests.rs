@@ -9,7 +9,7 @@ use tantra_core::{
     Exchange, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderSide, OrderStatus,
     OrderType, Price, PriceBand, Quantity, Tick,
 };
-use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
+use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
 use tantra_runtime_actors::{
     ExecutionMsg, MarketDataMsg, MetricsCollector, RiskMsg, Strategy, Supervisor,
     span_broker_acked, span_broker_submitted, span_cancelled, span_filled, span_order_generated,
@@ -186,6 +186,7 @@ async fn test_actor_runtime_with_observability_and_audit() {
     // Register the algo_id so the risk engine accepts orders from it
     risk_engine.register_algo("algo-obs-runtime");
 
+    let risk_engine = SharedRiskEngine::new(risk_engine);
     let strategy = TestObservabilityStrategy {
         algo_id: "algo-obs-runtime".to_string(),
         placed: false,

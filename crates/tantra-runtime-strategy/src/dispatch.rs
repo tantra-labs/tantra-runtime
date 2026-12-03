@@ -16,7 +16,7 @@ use tantra_exec_core::{BrokerError, BrokerExecutor};
 use tantra_exec_paper::{FillCostFn, OrderState, PaperExchange};
 use tantra_market_finance::india::costs::NseCashEquitySchedule;
 use tantra_market_finance::{CostSchedule, MarketSegment};
-use tantra_risk::{RiskEngine, RiskRefusal};
+use tantra_risk::{RiskRefusal, SharedRiskEngine};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::intent::{IntentError, OrderIntent};
@@ -100,7 +100,7 @@ fn map_broker_error(err: BrokerError) -> String {
 /// High-throughput synchronous dispatcher connecting strategy intents to broker execution venues
 /// via the synchronous SEBI pre-trade risk gate.
 pub struct Dispatcher {
-    risk_engine: RiskEngine,
+    risk_engine: SharedRiskEngine,
     broker: Box<dyn BrokerAdapter>,
     algo_id: String,
     order_seq: u64,
@@ -111,10 +111,11 @@ impl Dispatcher {
     /// Creates a new [`Dispatcher`] with the given risk engine and broker adapter.
     ///
     /// Automatically registers the default `algo_id` (`"STRATEGY_DISPATCH"`) in the
-    /// risk engine's SEBI algorithm registry.
-    pub fn new(mut risk_engine: RiskEngine, broker: Box<dyn BrokerAdapter>) -> Self {
+    /// risk engine's SEBI algorithm registry. Compose with the process's single
+    /// shared gate (root ADR 0008) so halts and OTR counters are common to all paths.
+    pub fn new(risk_engine: SharedRiskEngine, broker: Box<dyn BrokerAdapter>) -> Self {
         let algo_id = "STRATEGY_DISPATCH".to_string();
-        risk_engine.register_algo(&algo_id);
+        risk_engine.with(|e| e.register_algo(&algo_id));
         Self {
             risk_engine,
             broker,
@@ -127,7 +128,7 @@ impl Dispatcher {
     /// Sets a custom SEBI algorithm identifier and registers it with the risk engine.
     pub fn with_algo_id(mut self, algo_id: impl Into<String>) -> Self {
         self.algo_id = algo_id.into();
-        self.risk_engine.register_algo(&self.algo_id);
+        self.risk_engine.with(|e| e.register_algo(&self.algo_id));
         self
     }
 
@@ -153,14 +154,9 @@ impl Dispatcher {
         &*self.broker
     }
 
-    /// Returns an immutable reference to the SEBI risk engine.
-    pub fn risk_engine(&self) -> &RiskEngine {
+    /// Returns the shared SEBI risk engine handle.
+    pub fn risk_engine(&self) -> &SharedRiskEngine {
         &self.risk_engine
-    }
-
-    /// Returns a mutable reference to the SEBI risk engine.
-    pub fn risk_engine_mut(&mut self) -> &mut RiskEngine {
-        &mut self.risk_engine
     }
 
     /// Validates an [`OrderIntent`], passes it through the synchronous SEBI pre-trade
@@ -211,8 +207,8 @@ impl Dispatcher {
         now: DateTime<Utc>,
     ) -> Result<String, DispatchError> {
         self.risk_engine
-            .check_order(order, now)
-            .map_err(DispatchError::from)?;
+            .with(|e| e.check_order(order, now).map_err(Box::new))
+            .map_err(|r| DispatchError::from(*r))?;
 
         self.broker
             .submit_order(order, now)
@@ -230,7 +226,8 @@ impl Dispatcher {
             .cancel_order(broker_order_id, now)
             .map_err(DispatchError::BrokerRejection)?;
 
-        self.risk_engine.record_cancellation(&self.algo_id, now);
+        self.risk_engine
+            .with(|e| e.record_cancellation(&self.algo_id, now));
         Ok(())
     }
 
@@ -263,8 +260,8 @@ impl Dispatcher {
     ) -> Result<String, DispatchError> {
         spec.entry.algo_id = self.algo_id.as_str().into();
         self.risk_engine
-            .check_order(&spec.entry, now)
-            .map_err(DispatchError::from)?;
+            .with(|e| e.check_order(&spec.entry, now).map_err(Box::new))
+            .map_err(|r| DispatchError::from(*r))?;
 
         let seed = spec.entry.client_order_id.as_uuid().as_u128();
         let mut oco = SyntheticOco::new(spec, self.broker.as_ref(), seed, now)

@@ -39,7 +39,7 @@ pub use messages::{
 pub use metrics::MetricsCollector;
 pub use portfolio::PortfolioActor;
 pub use python::{PythonExecutionError, PythonStrategyActor, PythonStrategyEngine};
-pub use risk::RiskActor;
+pub use risk::{DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, RiskActor};
 pub use sizing::PositionSizingActor;
 pub use strategy::{Strategy, StrategyActor};
 pub use supervisor::{RestartStrategy, Supervisor};

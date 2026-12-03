@@ -17,7 +17,7 @@ use std::thread;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId, Quantity};
-use tantra_risk::RiskEngine;
+use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_strategy::{
     AngelOneAdapter, BrokerAdapter, DispatchError, Dispatcher, OrderIntent, ZerodhaAdapter,
 };
@@ -146,7 +146,10 @@ async fn submit_from_async_multi_thread_context_does_not_panic() {
         tokio::runtime::Handle::current(),
         Decimal::from(1_000_000),
     );
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let id = dispatcher
         .dispatch_intent_with_id(
             &market_buy_intent(),
@@ -161,7 +164,10 @@ async fn submit_from_async_multi_thread_context_does_not_panic() {
 async fn submit_from_current_thread_runtime_errors_instead_of_panicking() {
     let port = spawn_mock(success_state());
     let (rt, adapter) = live_adapter(port);
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let res = dispatcher.dispatch_intent_with_id(
         &market_buy_intent(),
         tantra_core::uuid::Uuid::from_u128(0x000C_10EF_0003),
@@ -190,7 +196,10 @@ fn test_zerodha_wire_submit_order_delegates_to_kite_transport() {
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let order_id = dispatcher
         .dispatch_intent_with_id(
             &intent,
@@ -225,7 +234,10 @@ fn test_zerodha_wire_auth_error_maps_to_session_expired() {
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let err = dispatcher
         .dispatch_intent_with_id(
             &intent,
@@ -265,7 +277,10 @@ fn test_zerodha_wire_rate_limit_error_maps_to_rate_limited() {
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let err = dispatcher
         .dispatch_intent_with_id(
             &intent,
@@ -290,7 +305,10 @@ fn test_zerodha_wire_network_error_maps_to_network() {
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let err = dispatcher
         .dispatch_intent_with_id(
             &intent,
@@ -339,7 +357,10 @@ fn test_zerodha_wire_cancel_order_delegates_to_kite_transport() {
     let infy = InstrumentId::try_new(nse, "INFY").unwrap();
     let intent = OrderIntent::market_buy(infy, Quantity::from_u64(10));
 
-    let mut dispatcher = Dispatcher::new(RiskEngine::default(), Box::new(adapter));
+    let mut dispatcher = Dispatcher::new(
+        SharedRiskEngine::new(RiskEngine::default()),
+        Box::new(adapter),
+    );
     let order_id = dispatcher
         .dispatch_intent_with_id(
             &intent,
