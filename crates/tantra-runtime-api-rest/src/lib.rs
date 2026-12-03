@@ -76,6 +76,7 @@ mod registry;
 mod reports;
 mod retention;
 pub mod risk_persistence;
+pub mod risk_reference;
 mod route_table;
 pub mod routes;
 mod run_store;

@@ -478,9 +478,9 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
     let (execution, ticks) = config.fill.resolve()?;
     let risk_limits = match &config.risk.risk_config {
         Some(path) => load_risk_limits(path)?,
-        // No --risk-config: the paper gate keeps the pre-0006 skip-when-missing behaviour
-        // until reference data is loaded (stand-in for tantra-runtime/docs/gaps/0039). A risk
-        // file is honoured as written; omitting `strictness` there means `fail_closed`.
+        // No --risk-config: start Permissive; after the lakehouse reference data loads below,
+        // the gate is upgraded to fail-closed when price bands exist. A risk file is honoured
+        // as written; omitting `strictness` there means `fail_closed`.
         None => tantra_risk::RiskLimits {
             strictness: tantra_risk::RiskStrictness::Permissive,
             ..tantra_risk::RiskLimits::default()
@@ -542,6 +542,34 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         .with_trading_state(to_api_trading_state(config.trading_state.clone()))
         .with_risk_limits(risk_limits)
         .with_execution(execution);
+
+    // Live reference data (tantra-runtime gap 0039): fill price bands and freeze limits, and
+    // upgrade a defaulted gate to fail-closed when bands exist.
+    match state
+        .load_risk_reference(crate::risk_reference::trade_date_ist(chrono::Utc::now()))
+        .await
+    {
+        Ok(Some(report)) => {
+            tracing::info!(?report, "loaded risk reference data");
+            if config.risk.risk_config.is_none() {
+                if report.bands_loaded > 0 {
+                    state.risk_engine.with(|e| {
+                        e.limits.strictness = tantra_risk::RiskStrictness::FailClosed;
+                        e.limits.max_reference_age_ms =
+                            Some(crate::risk_reference::DEFAULT_MAX_REFERENCE_AGE_MS);
+                    });
+                } else {
+                    tracing::warn!(
+                        "no price-band data under the lakehouse root: the REST risk gate runs \
+                         Permissive; ingest bands with `tantra-data ingest-price-bands` \
+                         (tantra-runtime gap 0039)"
+                    );
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(err) => tracing::warn!(error = %err, "loading risk reference data failed"),
+    }
 
     if let Some(ticks) = ticks {
         let reader: Arc<dyn crate::market_feed::ports::TickReader> = match ticks {
@@ -732,12 +760,21 @@ impl PreparedServer {
                 crate::risk_persistence::RISK_SNAPSHOT_INTERVAL,
             )
         });
+        let refresher = state.lakehouse_root().is_some().then(|| {
+            crate::risk_reference::spawn_reference_refresher(
+                state.clone(),
+                crate::risk_reference::REFERENCE_REFRESH_INTERVAL,
+            )
+        });
         on_bound(bound_addr, warning.as_deref());
 
         let served = crate::serve_with_config(listener, state.clone(), &api_config, shutdown)
             .await
             .context("serving");
 
+        if let Some(refresher) = refresher {
+            refresher.stop().await;
+        }
         if let Some(snapshotter) = snapshotter {
             snapshotter.stop().await;
         }

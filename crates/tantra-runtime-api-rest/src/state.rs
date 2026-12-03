@@ -258,8 +258,8 @@ impl AppState {
         quotes: Arc<dyn QuoteReader>,
         depth: Arc<dyn DepthReader>,
     ) -> Self {
-        // Paper gate: no price-band / freeze-limit loader exists yet, so keep the pre-0006
-        // skip-when-missing behaviour explicitly (stand-in for tantra-runtime/docs/gaps/0039).
+        // No lakehouse here, so no reference data: start Permissive. Bootstrap loads bands and
+        // freeze limits from the lakehouse root and upgrades the gate to fail-closed.
         let mut engine = RiskEngine::default();
         engine.limits.strictness = RiskStrictness::Permissive;
         engine.register_algo(crate::orders::REST_ALGO_ID);
