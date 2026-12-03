@@ -15,7 +15,7 @@ use tantra_agent_chat_tools::ports::trade_intent::{
     IntentOrderType, IntentOrigin, MAX_RATIONALE_CHARS, TradeIntent, TradeIntentSink,
     TradeIntentState, TradeIntentStatus, TradeMode,
 };
-use tantra_risk::RiskEngine;
+use tantra_risk::SharedRiskEngine;
 use tantra_runtime_jobs::{ApprovalPolicy, CronSchedule, FileJobRegistry, JobSpec, JobStatus};
 
 /// Cron that never fires (31 Feb) — intent jobs are not scheduled; an operator executes them.
@@ -32,7 +32,7 @@ pub const MAX_PENDING_INTENTS_PER_SESSION: usize = 5;
 /// fails closed with an explicit unavailable error.
 pub struct FeedTradeIntentSink {
     registry: Option<Arc<Mutex<FileJobRegistry>>>,
-    gate: Option<Arc<Mutex<RiskEngine>>>,
+    gate: Option<SharedRiskEngine>,
     algo_id: String,
 }
 
@@ -41,7 +41,7 @@ impl FeedTradeIntentSink {
     /// operator-registered algo id.
     pub fn new(
         registry: Option<Arc<Mutex<FileJobRegistry>>>,
-        gate: Option<Arc<Mutex<RiskEngine>>>,
+        gate: Option<SharedRiskEngine>,
         algo_id: impl Into<String>,
     ) -> Self {
         Self {
@@ -108,7 +108,7 @@ impl TradeIntentSink for FeedTradeIntentSink {
             Err(e) => return Ok(rejected(format!("invalid trade intent: {e}"))),
         };
         // Dry run on a clone so live OTR/refusal counters are untouched.
-        let mut engine = gate.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut engine = gate.read(|e| e.clone());
         // Adapter boundary: the wall-clock read is allowed here (domain crates stay clock-free).
         if let Err(refusal) = engine.check_decision(&decision, chrono::Utc::now()) {
             return Ok(rejected(format!(

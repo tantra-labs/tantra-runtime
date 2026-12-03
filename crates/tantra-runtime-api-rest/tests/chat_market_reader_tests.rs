@@ -2,7 +2,7 @@
 //! the market/screener stand-in of
 //! docs/gaps/0006-chat-agent-session-persistence-and-portfolio-tools.md.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use rust_decimal::Decimal;
@@ -17,7 +17,7 @@ use tantra_core::{
 use tantra_market_store::{
     Dataset, DatasetReader, LiveQuoteStore, OpenInterestSnapshot, write_oi_file,
 };
-use tantra_risk::RiskEngine;
+use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_api_rest::chat_market::{FeedMarketReader, FeedSnapshotSource};
 use tantra_runtime_api_rest::market_feed::ports::{
     BarReader, BarRequest, DepthSnapshot, InstrumentMaster, PortError as FeedPortError, QuoteReader,
@@ -115,7 +115,7 @@ fn reader_over(feed: FakeFeed, risk_engine: RiskEngine) -> FeedMarketReader {
         feed.clone(),
         feed.clone(),
         feed,
-        Arc::new(Mutex::new(risk_engine)),
+        SharedRiskEngine::new(risk_engine),
     )
 }
 
@@ -374,7 +374,7 @@ async fn oi_buildup_reads_real_store_and_bars() {
         feed.clone(),
         feed.clone(),
         feed,
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_oi_store(dir.path());
 
@@ -542,7 +542,7 @@ async fn options_chain_is_explicitly_unavailable_when_the_master_cannot_enumerat
         Arc::new(NoChain),
         Arc::new(feed.clone()),
         Arc::new(feed),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     );
     let err = reader
         .options_chain(
@@ -601,7 +601,7 @@ async fn market_depth_reads_wired_ladder_and_computes_imbalance() {
         Arc::new(FakeFeed::default()),
         Arc::new(FakeFeed::default()),
         Arc::new(FakeFeed::default()),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_depth_reader(store.clone());
 
@@ -657,7 +657,7 @@ async fn quote_prefers_live_trade_print_when_wired() {
         Arc::new(FakeFeed::default()),
         Arc::new(FakeFeed::default()),
         store.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_trade_reader(store.clone());
 
@@ -749,7 +749,7 @@ async fn snapshot_source_reports_risk_metrics_and_regime() {
         ..Default::default()
     });
     let source = FeedSnapshotSource::new(Arc::new(FakeFeed::default()))
-        .with_risk_engine(Arc::new(Mutex::new(engine)))
+        .with_risk_engine(SharedRiskEngine::new(engine))
         .with_regime(bars, instrument);
 
     let snapshot = source.snapshot(&SnapshotNeeds::default()).await.unwrap();

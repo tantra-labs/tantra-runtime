@@ -1,5 +1,5 @@
 //! `GET` / `PUT /trading-state`: read and change the operator trading state at runtime
-//! (ADR 0018 decision 7). The state lives in the shared [`AppState`] cell, so the order gate and
+//! (ADR 0018 decision 7). The state is the shared risk gate's global state (ADR 0008 §3.5), so the order gate and
 //! `POST /positions/close` see a change on the next request. Every transition is allowed; a
 //! `PUT` of the current state is a no-op that answers `previous == state`.
 //!
@@ -33,10 +33,14 @@ pub(crate) async fn put_trading_state(
     token: Option<Extension<TokenInfo>>,
     ApiJson(request): ApiJson<TradingStateRequest>,
 ) -> Response {
-    let previous = state.set_trading_state(request.state);
+    let previous = state.set_trading_state_with_reason(request.state, request.reason.as_deref());
     let reason = request.reason.as_deref().unwrap_or("");
     let changed = previous != request.state;
     if changed {
+        // The halt is already in force in memory; a failed write must not fail the request.
+        if let Err(err) = state.persist_risk_snapshot(chrono::Utc::now()).await {
+            tracing::error!(error = %err, "persisting the risk gate snapshot failed");
+        }
         info!(from = ?previous, to = ?request.state, reason, "trading state changed");
         if let Some(path) = &state.operator_journal {
             let token_id = token.as_ref().map(|t| t.token_id.as_str());

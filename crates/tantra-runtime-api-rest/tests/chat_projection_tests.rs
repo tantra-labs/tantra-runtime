@@ -4,7 +4,7 @@
 //! `FeedContentReader::with_filings` and corporate actions via
 //! `FeedMarketReader::with_corporate_actions`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use arrow::array::{Date32Array, Decimal128Array, Int32Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
@@ -21,7 +21,7 @@ use tantra_agent_chat_tools::ports::ipo::IpoReader;
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::DateRange;
 use tantra_core::{Currency, Exchange, InstrumentId, Money, Price, Quantity};
-use tantra_risk::RiskEngine;
+use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_api_rest::chat_content::FeedContentReader;
 use tantra_runtime_api_rest::chat_fund::FeedFundReader;
 use tantra_runtime_api_rest::chat_fundamental::FeedFundamentalReader;
@@ -187,7 +187,7 @@ async fn corporate_actions_read_through_projection() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_corporate_actions(dir.path());
 
@@ -262,7 +262,7 @@ async fn block_deals_read_through_projection() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_block_deals(dir.path());
 
@@ -475,7 +475,7 @@ async fn institutional_flows_read_through_projection() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_institutional_flows(dir.path());
 
@@ -557,7 +557,7 @@ async fn delivery_stats_read_through_projection() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_delivery(dir.path());
 
@@ -659,7 +659,7 @@ async fn macro_series_reads_through_projection() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     )
     .with_economic_calendar(dir.path());
 
@@ -680,7 +680,7 @@ async fn unwired_readers_still_answer_unavailable() {
         feed.clone(),
         feed.clone(),
         feed.clone(),
-        Arc::new(Mutex::new(RiskEngine::default())),
+        SharedRiskEngine::new(RiskEngine::default()),
     );
 
     let err = reader.institutional_flows(None).await.unwrap_err();

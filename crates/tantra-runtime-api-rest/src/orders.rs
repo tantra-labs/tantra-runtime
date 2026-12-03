@@ -713,12 +713,7 @@ async fn check_risk(
     // Price collar (ADR 0018 addendum): a market order whose expected touch deviates from the
     // reference (the latest pre-live quote) by more than `price_collar_bps` is refused. Limit
     // orders carry their own price and are exempt; without a configured collar the rule is off.
-    let collar_bps = state
-        .risk_engine
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .limits
-        .price_collar_bps;
+    let collar_bps = state.risk_engine.read(|e| e.limits.price_collar_bps);
     if let (Some(bps), None) = (collar_bps, price) {
         let reference = reference_price(state, instrument_id).await;
         let touch = state
@@ -785,13 +780,17 @@ async fn check_risk(
         valid_qty,
         REST_ALGO_ID,
     );
-    let mut engine = state
-        .risk_engine
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    engine
-        .check_order(&request, now)
-        .map_err(|r| refusal_detail(&r))
+    // Under ReduceOnly the engine admits only an order the caller attests reduces the held
+    // position (ADR 0008 §3.5).
+    let reducing = reduces_position(position, side, quantity);
+    state.risk_engine.with(|engine| {
+        let verdict = if reducing {
+            engine.check_order_reducing(&request, now)
+        } else {
+            engine.check_order(&request, now)
+        };
+        verdict.map_err(|r| refusal_detail(&r))
+    })
 }
 
 /// Whether `quantity` is a whole number of `lot`-sized lots.

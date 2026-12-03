@@ -619,6 +619,7 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
                 .context("migrating TANTRA_DATABASE_URL")?;
             // Per-caller portfolios move to normalized SQL tables when a database is configured
             // (docs/gaps/0040 item 2); otherwise the file store from `with_portfolios_dir` stays.
+            let risk_snapshots = tantra_runtime_persistence::RiskSnapshotStore::new(&db);
             state = state
                 .with_portfolio_repository(Arc::new(
                     tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
@@ -626,7 +627,16 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
                 .with_dossier_repository(Arc::new(
                     tantra_runtime_persistence::SqlxDossierStore::new(&db),
                 ))
+                .with_risk_snapshots(risk_snapshots)
                 .with_database(db);
+            // Restore the shared risk gate (ADR 0008): limits and the configured trading state
+            // are already set, so the restore can only tighten. A corrupt snapshot fails boot
+            // (fail closed).
+            let scope = state
+                .restore_risk_snapshot(chrono::Utc::now())
+                .await
+                .context("restoring persisted risk gate state")?;
+            tracing::info!(?scope, "restored persisted risk gate state");
         }
         Err(std::env::VarError::NotPresent) => {}
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -716,12 +726,21 @@ impl PreparedServer {
         let bound_addr = listener.local_addr()?;
         let warning = insecure_bind_override_warning(bound_addr, auth_enabled);
         let pump = bar_ingest.then(|| state.start_bar_ingest(bar_ingest_capacity));
+        let snapshotter = state.risk_persistence_enabled().then(|| {
+            crate::risk_persistence::spawn_risk_snapshotter(
+                state.clone(),
+                crate::risk_persistence::RISK_SNAPSHOT_INTERVAL,
+            )
+        });
         on_bound(bound_addr, warning.as_deref());
 
         let served = crate::serve_with_config(listener, state.clone(), &api_config, shutdown)
             .await
             .context("serving");
 
+        if let Some(snapshotter) = snapshotter {
+            snapshotter.stop().await;
+        }
         state.stop_bar_ingest();
         let bar_report = match pump {
             Some(pump) => Some(pump.await.context("bar ingest pump task panicked")?),

@@ -1,12 +1,12 @@
 //! LLM-independent tool composition shared by the chat agent, ACP host and `/api/v2/mcp`.
 
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use tantra_agent_chat::ToolRegistry;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertWriter};
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::PortfolioReader;
-use tantra_risk::RiskEngine;
+use tantra_risk::SharedRiskEngine;
 use tantra_runtime_api::{LedgerPortfolioReader, SharedLedger};
 
 use crate::AppState;
@@ -104,7 +104,7 @@ impl ToolRuntime {
         bars: Arc<dyn BarReader>,
         quotes: Arc<dyn QuoteReader>,
         depth: Arc<dyn DepthReader>,
-        risk_engine: Arc<Mutex<RiskEngine>>,
+        risk_engine: SharedRiskEngine,
         profiles: Arc<crate::profile_store::ProfileStore>,
         shared_ledger: Arc<SharedLedger>,
         data_root: &std::path::Path,

@@ -15,7 +15,7 @@
 //! `tantra-market` gaps 0001/0002, so an unwired reader honestly falls back to the midpoint.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use crate::market_feed::ports::{
     BarReader, BarRequest, ChainContract, ChainReader, DepthReader, DepthSnapshot,
@@ -46,7 +46,7 @@ use tantra_market_store::{
     EconomicCalendarProjectionReader, InstitutionalFlowsProjectionReader, InstrumentChainReader,
     OpenInterestStore, ParquetOpenInterestStore,
 };
-use tantra_risk::RiskEngine;
+use tantra_risk::SharedRiskEngine;
 
 /// Bar-count cap shared with `tantra_runtime_api::chat_adapters::RuntimeMarketReader`.
 const MAX_BAR_CAP: usize = 500;
@@ -70,7 +70,7 @@ pub struct FeedMarketReader {
     instruments: Arc<dyn InstrumentMaster>,
     bars: Arc<dyn BarReader>,
     quotes: Arc<dyn QuoteReader>,
-    risk_engine: Arc<Mutex<RiskEngine>>,
+    risk_engine: SharedRiskEngine,
     chain: Arc<dyn ChainReader>,
     corporate_actions: Option<CorporateActionsProjectionReader>,
     block_deals: Option<BlockDealsProjectionReader>,
@@ -92,7 +92,7 @@ impl FeedMarketReader {
         instruments: Arc<dyn InstrumentMaster>,
         bars: Arc<dyn BarReader>,
         quotes: Arc<dyn QuoteReader>,
-        risk_engine: Arc<Mutex<RiskEngine>>,
+        risk_engine: SharedRiskEngine,
     ) -> Self {
         let chain: Arc<dyn ChainReader> = Arc::new(InstrumentChainReader::new(
             instruments.clone(),
@@ -544,14 +544,8 @@ impl MarketReader for FeedMarketReader {
     }
 
     async fn price_band(&self, instrument: &InstrumentId) -> Result<PriceBand, PortError> {
-        let engine = self
-            .risk_engine
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        engine
-            .price_bands
-            .get(instrument)
-            .copied()
+        self.risk_engine
+            .read(|engine| engine.price_bands.get(instrument).copied())
             .ok_or_else(|| PortError::not_found(format!("Price band not found for {instrument}")))
     }
 
@@ -1023,7 +1017,7 @@ fn to_block_deal(projection: BlockDealProjection) -> Option<BlockDeal> {
 /// OTR/price-band metrics and a daily-bar regime classification.
 pub struct FeedSnapshotSource {
     instruments: Arc<dyn InstrumentMaster>,
-    risk_engine: Option<Arc<Mutex<RiskEngine>>>,
+    risk_engine: Option<SharedRiskEngine>,
     bars: Option<Arc<dyn BarReader>>,
     regime_instrument: Option<InstrumentId>,
 }
@@ -1041,7 +1035,7 @@ impl FeedSnapshotSource {
 
     /// Attaches the shared risk engine so `snapshot` reports its OTR limits and
     /// price-band count (closes `tantra-runtime/docs/gaps/0007` item 5b).
-    pub fn with_risk_engine(mut self, risk_engine: Arc<Mutex<RiskEngine>>) -> Self {
+    pub fn with_risk_engine(mut self, risk_engine: SharedRiskEngine) -> Self {
         self.risk_engine = Some(risk_engine);
         self
     }
@@ -1097,19 +1091,19 @@ impl SnapshotSource for FeedSnapshotSource {
 
         let mut risk_metrics = HashMap::new();
         if let Some(engine) = &self.risk_engine {
-            let engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-            risk_metrics.insert(
-                "otr_max_ratio".to_string(),
-                serde_json::json!(engine.otr_config.max_otr.to_string()),
-            );
+            let (max_otr, warning, bands) = engine.read(|e| {
+                (
+                    e.otr_config.max_otr.to_string(),
+                    e.otr_config.warning_threshold.to_string(),
+                    e.price_bands.len(),
+                )
+            });
+            risk_metrics.insert("otr_max_ratio".to_string(), serde_json::json!(max_otr));
             risk_metrics.insert(
                 "otr_warning_threshold".to_string(),
-                serde_json::json!(engine.otr_config.warning_threshold.to_string()),
+                serde_json::json!(warning),
             );
-            risk_metrics.insert(
-                "price_band_count".to_string(),
-                serde_json::json!(engine.price_bands.len()),
-            );
+            risk_metrics.insert("price_band_count".to_string(), serde_json::json!(bands));
         }
 
         let regime = match (&self.bars, &self.regime_instrument) {

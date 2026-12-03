@@ -47,9 +47,12 @@ pub async fn get_health(
         Some(c) if c.is_healthy() => "healthy",
         Some(_) => "unhealthy",
     };
-    Json(ApiResponse::success(
-        serde_json::json!({"status": "ok", "library": library}),
-    ))
+    Json(ApiResponse::success(serde_json::json!({
+        "status": "ok",
+        "library": library,
+        "risk": state.risk_engine.status(),
+        "risk_persistence": if state.risk_persistence_enabled() { "enabled" } else { "disabled" },
+    })))
 }
 
 /// Lists the strategies compiled in this process, ordered by id.

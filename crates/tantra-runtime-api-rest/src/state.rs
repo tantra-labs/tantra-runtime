@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::market_feed::ports::{BarReader, DepthReader, InstrumentMaster, QuoteReader};
 use crate::market_feed::wire::UnixNanos;
@@ -19,7 +19,7 @@ use tantra_market_store::{
     BlockDealsProjectionReader, ClassificationsProjectionReader, ManifestCommit, ManifestResolver,
     OpenInterestStore, ParquetOpenInterestStore,
 };
-use tantra_risk::{RiskEngine, RiskStrictness};
+use tantra_risk::{GlobalState, RiskEngine, RiskStrictness, SharedRiskEngine};
 use tantra_runtime_api::{
     ErrorDetail, LoopSessionSnapshotSummaryDto, StrategyCatalog, TradingState,
 };
@@ -176,18 +176,17 @@ pub struct AppState {
     pub operator_journal: Option<PathBuf>,
     /// Account currency of the runs (journal fills carry no costs; they are zero in this).
     pub account_currency: Currency,
-    /// The operator trading state the write routes evaluate against (ADR 0018 decision 7).
-    ///
-    /// Seeded by the composition root ([`AppState::with_trading_state`]) and changed at runtime
-    /// by `PUT /trading-state` ([`AppState::set_trading_state`]). One cell shared by every
-    /// clone of the state, so the order gate and `POST /positions/close` see a change on the
-    /// next request. `Halted` refuses placements while cancel and close still pass.
-    trading_state: Arc<RwLock<TradingState>>,
-    /// The pre-trade risk gate the order routes check against (ADR 0018 decision 7). Persistent
-    /// across requests (SEBI algo registration, OTR trackers, halts) so a fresh `RiskEngine`
-    /// isn't built per request; [`crate::orders::REST_ALGO_ID`] is pre-registered at
-    /// construction. Limits default to none; set them with [`AppState::with_risk_limits`].
-    pub risk_engine: Arc<Mutex<RiskEngine>>,
+    /// The pre-trade risk gate every order path checks against (ADR 0018 decision 7, root ADR
+    /// 0008). One engine shared by every clone of the state and every chat/MCP tool path;
+    /// [`crate::orders::REST_ALGO_ID`] is pre-registered at construction. Limits default to
+    /// none; set them with [`AppState::with_risk_limits`]. The REST operator trading state IS
+    /// this engine's global state (ADR 0008 §3.5): one kill switch for every path.
+    pub risk_engine: SharedRiskEngine,
+    /// Durable store the shared gate is snapshotted to; `None` keeps it purely in memory.
+    pub(crate) risk_snapshots: Option<tantra_runtime_persistence::RiskSnapshotStore>,
+    /// Serializes snapshot-then-save so an older snapshot can never be written after a newer
+    /// one (a stale save would otherwise overwrite a just-persisted halt).
+    pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
     /// Approval queue for order placements (E5-S4).
     ///
     /// When enabled, `POST /orders` is held in the queue until approved by an operator.
@@ -293,8 +292,9 @@ impl AppState {
             account_currency: Currency::Inr,
             // `tantra_runtime_api::TradingState` has no `Default` (ADR 0018 enumerates three
             // operator states with no "untouched" one); `Active` is the sensible start.
-            trading_state: Arc::new(RwLock::new(TradingState::Active)),
-            risk_engine: Arc::new(Mutex::new(engine)),
+            risk_engine: SharedRiskEngine::new(engine),
+            risk_snapshots: None,
+            risk_persist_lock: Arc::default(),
             approval_queue: None,
             journal: None,
             orders: orders.clone(),
@@ -388,6 +388,21 @@ impl AppState {
         self
     }
 
+    /// Attaches the durable store the shared risk gate snapshots to (see
+    /// [`AppState::restore_risk_snapshot`] and [`AppState::persist_risk_snapshot`]).
+    pub fn with_risk_snapshots(
+        mut self,
+        store: tantra_runtime_persistence::RiskSnapshotStore,
+    ) -> Self {
+        self.risk_snapshots = Some(store);
+        self
+    }
+
+    /// Whether risk gate snapshots are persisted.
+    pub fn risk_persistence_enabled(&self) -> bool {
+        self.risk_snapshots.is_some()
+    }
+
     /// Attaches the database the chat agent persists sessions to
     /// (docs/gaps/0006): when set, `ChatRuntime::from_config_with_tools` uses
     /// `SqlxSessionStore` instead of the in-memory store.
@@ -465,37 +480,57 @@ impl AppState {
 
     /// Sets the operator trading state the write routes evaluate against.
     ///
-    /// This seeds the state: the cell is replaced, so call it while building the state, before
-    /// cloning it. At runtime use [`AppState::set_trading_state`].
-    pub fn with_trading_state(mut self, state: TradingState) -> Self {
-        self.trading_state = Arc::new(RwLock::new(state));
+    /// The state is the shared risk gate's global state (ADR 0008 §3.5), so it applies to every
+    /// clone. Call it while building the state.
+    pub fn with_trading_state(self, state: TradingState) -> Self {
+        self.set_trading_state_with_reason(state, Some("trading state configured at startup"));
         self
     }
 
-    /// The operator trading state in force right now.
+    /// The operator trading state in force right now, derived from the shared gate.
     pub fn trading_state(&self) -> TradingState {
-        *self
-            .trading_state
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.risk_engine.read(|e| match e.global_state {
+            GlobalState::Active => TradingState::Active,
+            GlobalState::ReduceOnly => TradingState::Reducing,
+            GlobalState::Halted { .. } => TradingState::Halted,
+        })
     }
 
     /// Sets the operator trading state for every clone of this state and returns the previous
     /// one. Any transition is allowed; setting the current state again changes nothing.
     pub fn set_trading_state(&self, state: TradingState) -> TradingState {
-        let mut guard = self
-            .trading_state
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut *guard, state)
+        self.set_trading_state_with_reason(state, None)
+    }
+
+    /// As [`AppState::set_trading_state`], recording `reason` on a halt.
+    pub fn set_trading_state_with_reason(
+        &self,
+        state: TradingState,
+        reason: Option<&str>,
+    ) -> TradingState {
+        self.risk_engine.with(|e| {
+            let previous = match e.global_state {
+                GlobalState::Active => TradingState::Active,
+                GlobalState::ReduceOnly => TradingState::Reducing,
+                GlobalState::Halted { .. } => TradingState::Halted,
+            };
+            if previous != state {
+                match state {
+                    TradingState::Halted => e.halt_global(
+                        reason.unwrap_or("operator halted trading"),
+                        chrono::Utc::now(),
+                    ),
+                    TradingState::Reducing => e.set_reduce_only(),
+                    TradingState::Active => e.resume_global(),
+                }
+            }
+            previous
+        })
     }
 
     /// Sets the risk limits the order routes enforce (ADR 0018), e.g. `price_collar_bps`.
     pub fn with_risk_limits(self, limits: tantra_risk::RiskLimits) -> Self {
-        self.risk_engine
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .limits = limits;
+        self.risk_engine.with(|e| e.limits = limits);
         self
     }
 

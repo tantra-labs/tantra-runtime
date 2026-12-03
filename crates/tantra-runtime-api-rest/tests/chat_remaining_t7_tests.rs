@@ -19,7 +19,7 @@ use tantra_agent_chat_tools::ports::trade_intent::{
 use tantra_core::{
     AccountId, Currency, Exchange, InstrumentId, InstrumentKind, OrderSide, Price, Quantity,
 };
-use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
+use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
 use tantra_runtime_api_rest::chat_strategy_store::FeedStrategyStore;
 use tantra_runtime_api_rest::chat_tax::FeedTaxReportReader;
 use tantra_runtime_api_rest::chat_trade::FeedTradeIntentSink;
@@ -181,7 +181,7 @@ async fn strategy_store_answers_crud() {
     assert!(store.get_strategy("turtle_breakout").await.is_err());
 }
 
-fn gate(register: bool) -> Arc<Mutex<RiskEngine>> {
+fn gate(register: bool) -> SharedRiskEngine {
     let mut e = RiskEngine::new(
         RiskLimits {
             strictness: tantra_risk::RiskStrictness::Permissive,
@@ -192,7 +192,7 @@ fn gate(register: bool) -> Arc<Mutex<RiskEngine>> {
     if register {
         e.register_algo("ops-algo");
     }
-    Arc::new(Mutex::new(e))
+    SharedRiskEngine::new(e)
 }
 
 fn intent() -> TradeIntent {
@@ -250,7 +250,7 @@ async fn trade_intent_sink_refuses_unregistered_algo_without_touching_live_count
     assert_eq!(status.state, TradeIntentState::RiskRejected);
     assert!(status.intent_id.is_none());
     assert!(registry.lock().unwrap().list_jobs().is_empty());
-    assert_eq!(engine.lock().unwrap().total_refusals(), 0);
+    assert_eq!(engine.read(|e| e.total_refusals()), 0);
 }
 
 #[tokio::test]

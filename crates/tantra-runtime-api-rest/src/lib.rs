@@ -75,6 +75,7 @@ pub mod quant_adapters;
 mod registry;
 mod reports;
 mod retention;
+pub mod risk_persistence;
 mod route_table;
 pub mod routes;
 mod run_store;
