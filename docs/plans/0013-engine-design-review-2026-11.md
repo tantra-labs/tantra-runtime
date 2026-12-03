@@ -15,7 +15,7 @@ Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors,
 |---|---|---|---|
 | 0028 | Strategy crate: concrete `ZerodhaExecutor`, nested runtime, secret `Debug` — **closed 2026-11-26** (see [gaps index](../gaps/README.md)) | design-flaw | high |
 | [0029](../gaps/0029-actor-supervision-restart.md) | Supervisor never supervises; restart cannot recover state | design-flaw | high |
-| [0030](../gaps/0030-risk-actor-blocking-broker-ack.md) | Risk actor blocks mailbox on broker ack | design-flaw | high |
+| 0030 (closed) | Risk actor blocks mailbox on broker ack | design-flaw | high |
 | [0031](../gaps/0031-synthetic-oco-trail-stop-safety.md) | Synthetic OCO `trail_stop` unprotected window and state corruption | design-flaw | high |
 | [0032](../gaps/0032-jobs-single-runner-and-ist-cron.md) | Jobs registry single JSON file; UTC-only cron | deployment | high |
 | [0033](../gaps/0033-audit-ledger-unification.md) | Audit ledger SQLite-only, divergent schemas, not tamper-evident | design-flaw | high |

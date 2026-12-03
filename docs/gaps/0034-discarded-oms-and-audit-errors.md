@@ -23,5 +23,5 @@ The OMS inside the actor never reflects acks or rejects, so its view of order st
 
 ## Related
 
-- [0033](0033-audit-ledger-unification.md) (audit sink port), [0030](0030-risk-actor-blocking-broker-ack.md), [0029](0029-actor-supervision-restart.md).
+- [0033](0033-audit-ledger-unification.md) (audit sink port), 0030 (closed), [0029](0029-actor-supervision-restart.md).
 - `tantra-ledger` gap 0016 (OMS typestate transitions); root gap 0010.

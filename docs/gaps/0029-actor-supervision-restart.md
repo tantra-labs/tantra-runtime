@@ -18,8 +18,8 @@ A panic in `RiskActor` (for example inside `check_order`) leaves a dead risk cha
 ## How to close it
 
 1. Add a `Supervisor::run()` task that selects over a `JoinSet` of actor handles, with exponential backoff and a maximum restart intensity.
-2. Change ownership: the supervisor owns the `Sender`s and a factory `Fn() -> (Actor, Receiver)` per actor, so a restarted actor gets a fresh receiver while senders held by peers stay valid.
-3. Add a state-snapshot trait (`RiskEngine` halts, OMS) persisted via `tantra-runtime-persistence` (see [0021](0021-durable-trading-state.md)).
+2. Change ownership: the supervisor owns the `Sender`s and a factory `Fn() -> (Actor, Receiver)` per actor, so a restarted actor gets a fresh receiver while senders held by peers stay valid. When the RiskActor is rebuilt, hand the new instance the existing in-flight ack set (today per actor: `RiskActor.in_flight`, gap 0030 closure `0875db1`) as well as the shared `SharedRiskEngine`, so a retry of an order whose outcome is still unknown stays a refused duplicate across restarts.
+3. Add a state-snapshot trait (`RiskEngine` halts, OMS) persisted via `tantra-runtime-persistence` (see [0021](0021-durable-trading-state.md)) (done for the shared gate: `RiskSnapshotStore`, `afbb9e9`).
 4. Fail closed: a crash of the risk or execution actor triggers a global halt until recovery succeeds.
 5. Replace `Result<(), String>` with a typed `SupervisorError`/`ShutdownError`; abort handles on shutdown timeout. `AllForOne` must restart siblings.
 
@@ -27,5 +27,5 @@ A panic in `RiskActor` (for example inside `check_order`) leaves a dead risk cha
 
 ## Related
 
-- [0021](0021-durable-trading-state.md) (halt state persistence), [0022](0022-observability-health-readiness.md) (health snapshot, drain), [0030](0030-risk-actor-blocking-broker-ack.md).
+- [0021](0021-durable-trading-state.md) (halt state persistence), [0022](0022-observability-health-readiness.md) (health snapshot, drain), 0030 (closed).
 - Root plan 0019 §4.2 (supervisor not linked into a binary) is independent of this design gap.
