@@ -8,11 +8,10 @@ use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, RateLimitedBroker, RiskGatedExecutor,
 };
 use tantra_ledger::oms::{FillOutcome, OrderEntry, OrderStateMachine, OrderStatus};
-use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
     Database, FillStore, KnownOrderSeed, OrderStore, SqliteAuditLedger,
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -360,7 +359,7 @@ impl ExecutionActor {
     /// defense in depth at the wire boundary.
     pub fn with_exec_stack(
         mut self,
-        risk_engine: Arc<Mutex<RiskEngine>>,
+        risk_engine: tantra_risk::SharedRiskEngine,
     ) -> Result<Self, BrokerError> {
         let inner: Arc<dyn BrokerExecutor> = self.broker.clone();
         let rate_limited = RateLimitedBroker::preset(inner)?;

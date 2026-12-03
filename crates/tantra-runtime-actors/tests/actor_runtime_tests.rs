@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use tantra_core::*;
 use tantra_exec_core::{BrokerError, BrokerExecutor};
@@ -342,17 +342,14 @@ async fn test_execution_actor_composes_exec_stack() {
     let broker: Arc<dyn BrokerExecutor> = Arc::new(MockBrokerExecutor::accept_all());
     let (exec_tx, exec_rx) = mpsc::channel(16);
 
-    let risk_engine = Arc::new(Mutex::new(RiskEngine::new(
+    let risk_engine = tantra_risk::SharedRiskEngine::new(RiskEngine::new(
         RiskLimits::default(),
         OtrConfig::default(),
-    )));
-    {
-        let mut engine = risk_engine.lock().await;
-        engine.register_algo("algo-stack-test");
-    }
+    ));
+    risk_engine.with(|e| e.register_algo("algo-stack-test"));
 
     let exec_actor = ExecutionActor::new(broker, exec_rx, None, None)
-        .with_exec_stack(Arc::clone(&risk_engine))
+        .with_exec_stack(risk_engine.clone())
         .expect("exec stack wraps the broker");
     let handle = tokio::spawn(async move { exec_actor.run().await });
 
@@ -382,10 +379,7 @@ async fn test_execution_actor_composes_exec_stack() {
     assert_eq!(ack.status, OrderStatus::New);
 
     // 2. Global halt -> order refused synchronously; the broker never sees it.
-    {
-        let mut engine = risk_engine.lock().await;
-        engine.halt_global("Manual kill-switch", Utc::now());
-    }
+    risk_engine.with(|e| e.halt_global("Manual kill-switch", Utc::now()));
     let (reply_tx, reply_rx) = oneshot::channel();
     exec_tx
         .send(ExecutionMsg::ExecuteOrder {
