@@ -6235,6 +6235,193 @@
       "patch": null,
       "delete": null
     },
+    "/universes": {
+      "get": {
+        "tags": [
+          "market-reference"
+        ],
+        "summary": "List point-in-time index/constituent universes from the lakehouse",
+        "operationId": "getUniverses",
+        "parameters": [
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "exchange",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "List of active index universes inside the v2 envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_UniversesResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/UniversesResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/universes/{id}": {
+      "get": {
+        "tags": [
+          "market-reference"
+        ],
+        "summary": "Fetch point-in-time constituents for an index universe",
+        "operationId": "getUniverseById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Index universe constituents inside the v2 envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_UniverseDetailResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/UniverseDetailResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/ws/chat": {
       "get": {
         "tags": [
@@ -17139,6 +17326,228 @@
             ]
           }
         ]
+      },
+      "UniverseDetailResponse": {
+        "title": "UniverseDetailResponse",
+        "description": "`GET /universes/{id}` response body.",
+        "type": "object",
+        "required": [
+          "exchange",
+          "index_id",
+          "member_count",
+          "members"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "Requested point-in-time date (`YYYY-MM-DD`), if supplied.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "data_commit": {
+            "description": "Resolved Lakehouse v3 commit SHA backing the dataset, if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "description": "Human-readable index name, if available.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exchange": {
+            "description": "Primary constituent listing exchange.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Exchange"
+              }
+            ]
+          },
+          "index_id": {
+            "description": "Canonical lowercase index identifier.",
+            "type": "string"
+          },
+          "member_count": {
+            "description": "Number of active constituents returned.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "members": {
+            "description": "Active constituents sorted by symbol.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/UniverseMemberDto"
+            }
+          }
+        }
+      },
+      "UniverseMemberDto": {
+        "title": "UniverseMemberDto",
+        "description": "One constituent member inside `GET /universes/{id}`.",
+        "type": "object",
+        "required": [
+          "from_date",
+          "instrument_id",
+          "source",
+          "symbol"
+        ],
+        "properties": {
+          "from_date": {
+            "description": "Inclusive membership start date (`YYYY-MM-DD`).",
+            "type": "string",
+            "format": "date"
+          },
+          "instrument_id": {
+            "description": "Canonical constituent instrument identifier (e.g. `NSE:RELIANCE`).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "isin": {
+            "description": "ISIN code, if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sector": {
+            "description": "Sector/industry label, if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series": {
+            "description": "Exchange series (e.g. `EQ`), if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Data source identifier.",
+            "type": "string"
+          },
+          "symbol": {
+            "description": "Plain ticker symbol (e.g. `RELIANCE`).",
+            "type": "string"
+          },
+          "to_date": {
+            "description": "Exclusive membership end date (`YYYY-MM-DD`), omitted when open-ended.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "weight": {
+            "description": "Constituent index weight percentage as an exact `Decimal` string, if known.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "UniverseSummaryDto": {
+        "title": "UniverseSummaryDto",
+        "description": "Summary of an index universe backed by Lakehouse `reference/index_membership`.",
+        "type": "object",
+        "required": [
+          "earliest_from_date",
+          "exchange",
+          "has_weights",
+          "index_id",
+          "latest_from_date",
+          "member_count",
+          "source"
+        ],
+        "properties": {
+          "display_name": {
+            "description": "Human-readable index name, if available.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "earliest_from_date": {
+            "description": "Earliest constituent `from_date` in the active snapshot (`YYYY-MM-DD`).",
+            "type": "string",
+            "format": "date"
+          },
+          "exchange": {
+            "description": "Primary constituent listing exchange (e.g. `NSE`).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Exchange"
+              }
+            ]
+          },
+          "has_weights": {
+            "description": "`true` when at least one active constituent carries an explicit index weight.",
+            "type": "boolean"
+          },
+          "index_id": {
+            "description": "Canonical lowercase index identifier (e.g. `nifty50`, `nifty200_alpha30`).",
+            "type": "string"
+          },
+          "latest_from_date": {
+            "description": "Latest constituent `from_date` in the active snapshot (`YYYY-MM-DD`).",
+            "type": "string",
+            "format": "date"
+          },
+          "member_count": {
+            "description": "Number of active constituents in the snapshot.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "source": {
+            "description": "Data source identifier.",
+            "type": "string"
+          }
+        }
+      },
+      "UniversesResponse": {
+        "title": "UniversesResponse",
+        "description": "`GET /universes` response body.",
+        "type": "object",
+        "required": [
+          "universes"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "Requested point-in-time date (`YYYY-MM-DD`), if supplied.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "data_commit": {
+            "description": "Resolved Lakehouse v3 commit SHA backing the dataset, if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "universes": {
+            "description": "Active universes matching the query, sorted by `index_id`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/UniverseSummaryDto"
+            }
+          }
+        }
       },
       "VolatilityRegime": {
         "description": "Trailing volatility regime classification (empirical terciles).",

@@ -138,6 +138,10 @@ fn wire_schemas_are_registered() {
         "OptionLegSnapshotDto",
         "OptionExpiryDto",
         "OptionChainSource",
+        "UniversesResponse",
+        "UniverseSummaryDto",
+        "UniverseDetailResponse",
+        "UniverseMemberDto",
     ] {
         assert!(
             doc.components.schemas.contains_key(name),

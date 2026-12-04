@@ -35,6 +35,7 @@ pub mod shared_ledger;
 pub mod strategies;
 pub mod strategy_ir;
 pub mod strategy_loop;
+pub mod universes;
 pub mod verify;
 pub mod wire;
 
@@ -136,6 +137,10 @@ pub use strategy_loop::{
     StrategyLoopResponse, StrategyParameterBoundsDto, StrategySweepRequest, StrategySweepResponse,
     StrategyTradeSummaryDto, SweepCandidateResultDto, SweepKpiDeltaDto, TradeConnectorRayDto,
     ZoneBandDto,
+};
+pub use universes::{
+    ResolvedUniversesQuery, UniverseDetailQuery, UniverseDetailResponse, UniverseMemberDto,
+    UniverseSummaryDto, UniversesQuery, UniversesResponse,
 };
 pub use verify::{VerifyStrategyRequest, VerifyStrategyResponse, verify_strategy};
 pub use wire::{

@@ -16,8 +16,8 @@ use tantra_core::Currency;
 use tantra_core::rust_decimal::Decimal;
 use tantra_ledger::performance::store::JournalStore;
 use tantra_market_store::{
-    BlockDealsProjectionReader, ClassificationsProjectionReader, ManifestCommit, ManifestResolver,
-    OpenInterestStore, ParquetOpenInterestStore,
+    BlockDealsProjectionReader, ClassificationsProjectionReader, IndexMembershipProjectionReader,
+    ManifestCommit, ManifestResolver, OpenInterestStore, ParquetOpenInterestStore,
 };
 use tantra_risk::{GlobalState, RiskEngine, RiskStrictness, SharedRiskEngine};
 use tantra_runtime_api::{
@@ -168,6 +168,9 @@ pub struct AppState {
     /// Instrument sector classifications loaded once at boot behind the concentration reads;
     /// empty when absent ([`AppState::with_classifications`]).
     pub classifications: Arc<ClassificationsProjectionReader>,
+    /// Point-in-time index/constituent memberships (`reference/index_membership`) behind
+    /// `GET /api/v2/universes`; empty when absent ([`AppState::with_universes`]).
+    pub universes: Arc<IndexMembershipProjectionReader>,
     /// Optional open-interest snapshot store (`ParquetOpenInterestStore` or
     /// `InMemoryOpenInterestStore`) for option-chain and OI buildup reads.
     oi_store: Option<Arc<dyn OpenInterestStore>>,
@@ -287,6 +290,7 @@ impl AppState {
             .0,
             block_deals: None,
             classifications: Arc::default(),
+            universes: Arc::default(),
             oi_store: None,
             operator_journal: None,
             account_currency: Currency::Inr,
@@ -660,6 +664,12 @@ impl AppState {
         self
     }
 
+    /// Attaches the index-membership reader behind `GET /api/v2/universes`.
+    pub fn with_universes(mut self, reader: IndexMembershipProjectionReader) -> Self {
+        self.universes = Arc::new(reader);
+        self
+    }
+
     /// Attaches the library MCP client behind `/studies/library/*`, `/studies/indicators/compute`
     /// and `/studies/signal-study`.
     pub fn with_library_client(
@@ -738,6 +748,9 @@ impl AppState {
         if let Ok(oi) = ParquetOpenInterestStore::open(root) {
             state.oi_store = Some(Arc::new(oi));
         }
+        if let Ok(universes) = IndexMembershipProjectionReader::open(root) {
+            state.universes = Arc::new(universes);
+        }
         Ok(state)
     }
 
@@ -757,6 +770,9 @@ impl AppState {
         state.data_commit = commit;
         if let Ok(oi) = ParquetOpenInterestStore::open(root) {
             state.oi_store = Some(Arc::new(oi));
+        }
+        if let Ok(universes) = IndexMembershipProjectionReader::open_with(root, reference, true) {
+            state.universes = Arc::new(universes);
         }
         Ok(state)
     }

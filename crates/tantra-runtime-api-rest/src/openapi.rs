@@ -2143,6 +2143,7 @@ impl OpenApiDocument {
         base.add_study_hand_ops();
         base.add_v2_chat_thread_paths();
         base.add_v2_options_chain_paths();
+        base.add_v2_universes_paths();
         (base.paths, base.components.schemas)
     }
 
@@ -2549,6 +2550,100 @@ impl OpenApiDocument {
                     responses: responses(
                         "Multi-expiry option chain snapshot inside the v2 envelope",
                         resp_schema,
+                    ),
+                    max_body_bytes: None,
+                    deprecated: false,
+                    security: bearer(),
+                }),
+                post: None,
+                put: None,
+                patch: None,
+                delete: None,
+            },
+        );
+    }
+
+    /// Registers the v2-only `/universes` and `/universes/{id}` routes and component schemas.
+    fn add_v2_universes_paths(&mut self) {
+        use tantra_runtime_api::universes::{
+            UniverseDetailResponse, UniverseMemberDto, UniverseSummaryDto, UniversesResponse,
+        };
+        let bearer = || {
+            vec![SecurityRequirement {
+                scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
+            }]
+        };
+        let json_content = |schema: Schema| {
+            BTreeMap::from([("application/json".to_string(), MediaType { schema })])
+        };
+        let responses = |description: &str, schema: Schema| {
+            BTreeMap::from([(
+                "200".to_string(),
+                Response {
+                    description: description.to_string(),
+                    content: json_content(schema),
+                },
+            )])
+        };
+
+        let list_schema =
+            register_schema::<ResponseEnvelope<UniversesResponse>>(&mut self.components.schemas);
+        let detail_schema = register_schema::<ResponseEnvelope<UniverseDetailResponse>>(
+            &mut self.components.schemas,
+        );
+        for (name, schema) in [
+            ("UniversesResponse", schema_of::<UniversesResponse>()),
+            ("UniverseSummaryDto", schema_of::<UniverseSummaryDto>()),
+            (
+                "UniverseDetailResponse",
+                schema_of::<UniverseDetailResponse>(),
+            ),
+            ("UniverseMemberDto", schema_of::<UniverseMemberDto>()),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+
+        self.paths.insert(
+            "/universes".to_string(),
+            PathItem {
+                get: Some(Operation {
+                    tags: vec!["market-reference".to_string()],
+                    summary: "List point-in-time index/constituent universes from the lakehouse"
+                        .to_string(),
+                    operation_id: "getUniverses".to_string(),
+                    parameters: vec![
+                        query_param("as_of"),
+                        query_param("exchange"),
+                        query_param("q"),
+                    ],
+                    request_body: None,
+                    responses: responses(
+                        "List of active index universes inside the v2 envelope",
+                        list_schema,
+                    ),
+                    max_body_bytes: None,
+                    deprecated: false,
+                    security: bearer(),
+                }),
+                post: None,
+                put: None,
+                patch: None,
+                delete: None,
+            },
+        );
+
+        self.paths.insert(
+            "/universes/{id}".to_string(),
+            PathItem {
+                get: Some(Operation {
+                    tags: vec!["market-reference".to_string()],
+                    summary: "Fetch point-in-time constituents for an index universe".to_string(),
+                    operation_id: "getUniverseById".to_string(),
+                    parameters: vec![path_param("id"), query_param("as_of")],
+                    request_body: None,
+                    responses: responses(
+                        "Index universe constituents inside the v2 envelope",
+                        detail_schema,
                     ),
                     max_body_bytes: None,
                     deprecated: false,

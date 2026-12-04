@@ -92,6 +92,7 @@ mod tool_runtime;
 mod trade_journal;
 mod trades;
 mod trading_state;
+mod universes;
 mod user_doc;
 pub mod v2;
 mod v2_canonical;

@@ -617,6 +617,26 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         }
         Err(err) => tracing::warn!(error = %err, "classifications load task failed; using none"),
     }
+    let universes_dir = config.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        tantra_market_store::IndexMembershipProjectionReader::open(&universes_dir)
+    })
+    .await
+    {
+        Ok(Ok(reader)) => {
+            tracing::info!(
+                rows = reader.rows().len(),
+                "loaded index membership projections"
+            );
+            state = state.with_universes(reader);
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "index membership projections unavailable; using none");
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "index membership load task failed; using none");
+        }
+    }
     if let Some(journal) = &config.runs.operator_journal {
         state = state.with_operator_journal(journal);
     }
