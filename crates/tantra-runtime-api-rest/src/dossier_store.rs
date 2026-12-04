@@ -169,4 +169,35 @@ impl ResearchDossierRepository for FileDossierStore {
         .await
         .map_err(join_failure)?
     }
+
+    async fn update_check(
+        &self,
+        user_id: &str,
+        id: DossierId,
+        check: &DossierServerCheck,
+    ) -> Result<Option<StoredDossier>> {
+        let path = file_in(&self.user_dir(user_id)?, id);
+        let check = check.clone();
+        let _guard = self.write_lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            let bytes = match fs::read(&path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let mut r: Record = serde_json::from_slice(&bytes)
+                .map_err(|e| DossierError::Corrupt(format!("{}: {e}", path.display())))?;
+            r.check = check;
+            let out =
+                serde_json::to_vec_pretty(&r).map_err(|e| DossierError::Corrupt(e.to_string()))?;
+            user_doc::write_atomic(&path, &out)?;
+            Ok(Some(StoredDossier {
+                dossier: r.dossier,
+                check: r.check,
+                created_at: r.created_at,
+            }))
+        })
+        .await
+        .map_err(join_failure)?
+    }
 }

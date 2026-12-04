@@ -162,6 +162,15 @@ pub trait ResearchDossierRepository: Send + Sync {
 
     /// List the caller's dossiers newest first; `limit` is clamped to `1..=MAX_LIST_LIMIT`.
     async fn list(&self, user_id: &str, limit: usize) -> Result<Vec<DossierMeta>, DossierError>;
+
+    /// Replace the stored server check (status and check JSON) of the caller's dossier.
+    /// Returns the updated dossier, or `None` when the caller has no such dossier.
+    async fn update_check(
+        &self,
+        user_id: &str,
+        id: DossierId,
+        check: &DossierServerCheck,
+    ) -> Result<Option<StoredDossier>, DossierError>;
 }
 
 /// SQLx (Postgres / SQLite) backend for [`ResearchDossierRepository`].
@@ -303,5 +312,37 @@ impl ResearchDossierRepository for SqlxDossierStore {
                 })
             })
             .collect()
+    }
+
+    async fn update_check(
+        &self,
+        user_id: &str,
+        id: DossierId,
+        check: &DossierServerCheck,
+    ) -> Result<Option<StoredDossier>, DossierError> {
+        if !is_valid_user_id(user_id) {
+            return Err(DossierError::InvalidUserId);
+        }
+        let check_json =
+            serde_json::to_string(check).map_err(|e| DossierError::Corrupt(e.to_string()))?;
+        let server = status_str(check.status);
+        let id_text = id.to_string();
+        let affected: u64 = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "UPDATE research_dossiers SET server_status = $1, check_json = $2 \
+                 WHERE caller_id = $3 AND dossier_id = $4",
+            )
+            .bind(server)
+            .bind(&check_json)
+            .bind(user_id)
+            .bind(&id_text)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get(user_id, id).await
     }
 }

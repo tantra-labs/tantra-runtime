@@ -287,3 +287,43 @@ async fn post_publishes_a_dossier_event() {
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
 }
+
+#[tokio::test]
+async fn file_store_update_check_rewrites_and_is_caller_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileDossierStore::new(dir.path());
+    let d = stored(1, 0);
+    let id = d.dossier.dossier_id();
+    store.insert("alice", &d).await.unwrap();
+    let new_check = DossierServerCheck {
+        status: VerificationStatus::Verified,
+        checked: vec!["data_ref:r".into()],
+        unverifiable: vec![],
+    };
+    let updated = store.update_check("alice", id, &new_check).await.unwrap();
+    assert_eq!(updated.map(|u| u.check), Some(new_check.clone()));
+    let got = store.get("alice", id).await.unwrap().unwrap();
+    assert_eq!(got.check, new_check);
+    assert_eq!(got.dossier, d.dossier);
+    assert_eq!(got.created_at, d.created_at);
+    assert_eq!(
+        store.list("alice", 10).await.unwrap()[0].server_status,
+        VerificationStatus::Verified
+    );
+    assert!(
+        store
+            .update_check("bob", id, &new_check)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let other = stored(2, 0).dossier.dossier_id();
+    assert!(
+        store
+            .update_check("alice", other, &new_check)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.update_check("../x", id, &new_check).await.is_err());
+}

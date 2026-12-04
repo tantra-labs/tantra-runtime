@@ -121,3 +121,34 @@ async fn oversize_rejected() {
         Err(DossierError::TooLarge { .. })
     ));
 }
+
+#[tokio::test]
+async fn update_check_replaces_status_and_check_and_is_caller_scoped() {
+    let s = store().await;
+    let d = stored("s", vec![], 1);
+    let id = d.dossier.dossier_id();
+    s.insert("alice", &d).await.unwrap();
+    let new_check = DossierServerCheck {
+        status: VerificationStatus::PartialUnavailable,
+        checked: vec![],
+        unverifiable: vec!["run-1".into()],
+    };
+    let updated = s.update_check("alice", id, &new_check).await.unwrap();
+    assert_eq!(updated.as_ref().map(|u| &u.check), Some(&new_check));
+    let got = s.get("alice", id).await.unwrap().unwrap();
+    assert_eq!(got.check, new_check);
+    assert_eq!(got.dossier, d.dossier);
+    let meta = s.list("alice", 10).await.unwrap();
+    assert_eq!(
+        meta[0].server_status,
+        VerificationStatus::PartialUnavailable
+    );
+    assert_eq!(s.update_check("bob", id, &new_check).await.unwrap(), None);
+    assert_eq!(s.get("alice", id).await.unwrap().unwrap().check, new_check);
+    assert_eq!(
+        s.update_check("alice", DossierId(Uuid::new_v4()), &new_check)
+            .await
+            .unwrap(),
+        None
+    );
+}
