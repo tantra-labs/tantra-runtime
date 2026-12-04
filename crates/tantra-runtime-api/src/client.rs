@@ -15,7 +15,10 @@ use crate::strategy_loop::{
     ExpiryHedgeRequest, ExpiryHedgeResponse, StrategyLoopRequest, StrategyLoopResponse,
     StrategySweepRequest, StrategySweepResponse,
 };
-use crate::{ErrorCode, ResearchDossierResponse, ResearchDossiersListResponse, ScreenerQuery};
+use crate::{
+    BacktestRequest, BacktestResponse, ErrorCode, ResearchDossierResponse,
+    ResearchDossiersListResponse, ScreenerQuery,
+};
 
 /// Version prefix of every path the client calls.
 pub const API_PREFIX: &str = "/api/v2";
@@ -31,6 +34,8 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/studies/strategy-loop/sweep"),
     ("POST", "/studies/strategy-loop/recommend-hedge"),
     ("GET", "/health"),
+    ("POST", "/backtests"),
+    ("GET", "/backtests/{id}"),
     ("GET", "/research/dossiers"),
     ("GET", "/research/dossiers/{id}"),
     ("GET", "/acp"),
@@ -302,6 +307,21 @@ impl RuntimeClient {
             .await
     }
 
+    /// `POST /api/v2/backtests`: submit a run; poll with [`Self::backtest_get`].
+    pub async fn backtest_submit(
+        &self,
+        req: &BacktestRequest,
+    ) -> Result<BacktestResponse, ClientError> {
+        self.post("/backtests", req).await
+    }
+
+    /// `GET /api/v2/backtests/{run_id}`.
+    pub async fn backtest_get(&self, run_id: &str) -> Result<BacktestResponse, ClientError> {
+        let path = format!("/backtests/{}", encode_path_segment(run_id));
+        let (status, text) = self.send(self.http.get(url_for(&self.base, &path))).await?;
+        decode(status, &text)
+    }
+
     /// `GET /api/v2/health`.
     pub async fn health(&self) -> Result<Value, ClientError> {
         self.get_value("/health", &[]).await
@@ -467,6 +487,21 @@ mod blocking {
             req: &ExpiryHedgeRequest,
         ) -> Result<ExpiryHedgeResponse, ClientError> {
             self.post("/studies/strategy-loop/recommend-hedge", req)
+        }
+
+        /// `POST /api/v2/backtests`: submit a run; poll with [`Self::backtest_get`].
+        pub fn backtest_submit(
+            &self,
+            req: &BacktestRequest,
+        ) -> Result<BacktestResponse, ClientError> {
+            self.post("/backtests", req)
+        }
+
+        /// `GET /api/v2/backtests/{run_id}`.
+        pub fn backtest_get(&self, run_id: &str) -> Result<BacktestResponse, ClientError> {
+            let path = format!("/backtests/{}", encode_path_segment(run_id));
+            let (status, text) = self.send(self.http.get(url_for(&self.base, &path)))?;
+            decode(status, &text)
         }
 
         /// `GET /api/v2/health`.

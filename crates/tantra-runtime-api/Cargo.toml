@@ -46,3 +46,8 @@ required-features = ["client"]
 name = "client_dossiers"
 path = "tests/client_dossiers.rs"
 required-features = ["client"]
+
+[[test]]
+name = "client_backtests"
+path = "tests/client_backtests.rs"
+required-features = ["client-blocking"]
