@@ -322,19 +322,11 @@ pub async fn get_dossier(
         return no_store();
     };
     let Ok(uuid) = Uuid::parse_str(&id) else {
-        return failure(
-            StatusCode::BAD_REQUEST,
-            ErrorDetail::new(ErrorCode::ValidationInvalidRequest, "invalid dossier id")
-                .with_context(json!({"reason": "invalid_dossier_id"})),
-        );
+        return invalid_dossier_id();
     };
     match store.get(&caller.0, DossierId::new(uuid)).await {
         Ok(Some(stored)) => success(to_response(stored)),
-        Ok(None) => failure(
-            StatusCode::NOT_FOUND,
-            ErrorDetail::new(ErrorCode::NotFound, "dossier not found")
-                .with_context(json!({"reason": "dossier_not_found"})),
-        ),
+        Ok(None) => dossier_not_found(),
         Err(e) => store_failure(e),
     }
 }
@@ -380,6 +372,12 @@ pub(crate) async fn store_dossier(
         .insert(owner, &stored)
         .await
         .map_err(StoreDossierError::Store)?;
+    publish_event(state, owner, &stored);
+    Ok(stored)
+}
+
+/// Broadcasts `stored`'s list-row metadata to the owner's sockets.
+fn publish_event(state: &AppState, owner: &str, stored: &StoredDossier) {
     let meta = ResearchDossierMetaDto {
         dossier_id: stored.dossier.dossier_id(),
         use_case: stored.dossier.use_case(),
@@ -393,7 +391,71 @@ pub(crate) async fn store_dossier(
         owner: owner.to_owned(),
         meta,
     });
-    Ok(stored)
+}
+
+/// `POST /research/dossiers/:id/verify`: re-runs the receipt check against current server state
+/// and persists it. A receipt that no longer verifies is not an error: the check is downgraded to
+/// `unverified_rejected` with the reason in `unverifiable` (gap 0051).
+pub async fn verify_dossier(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(store) = state.dossiers.clone() else {
+        return no_store();
+    };
+    let Ok(uuid) = Uuid::parse_str(&id) else {
+        return invalid_dossier_id();
+    };
+    let id = DossierId::new(uuid);
+    let stored = match store.get(&caller.0, id).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return dossier_not_found(),
+        Err(e) => return store_failure(e),
+    };
+    let check = match check_receipt(&state, stored.dossier.receipt()).await {
+        Ok(check) => check,
+        Err(ReceiptRejection::VerificationFailed) => return verification_failed(),
+        Err(rejection) => DossierServerCheck {
+            status: VerificationStatus::UnverifiedRejected,
+            checked: Vec::new(),
+            unverifiable: vec![rejection_detail(&rejection)],
+        },
+    };
+    match store.update_check(&caller.0, id, &check).await {
+        Ok(Some(updated)) => {
+            publish_event(&state, &caller.0, &updated);
+            success(to_response(updated))
+        }
+        Ok(None) => dossier_not_found(),
+        Err(e) => store_failure(e),
+    }
+}
+
+/// [`rejection_message`] plus the offending ids, for a downgraded check's reasons.
+fn rejection_detail(r: &ReceiptRejection) -> String {
+    let msg = rejection_message(r);
+    match r {
+        ReceiptRejection::UnknownBacktestRuns(ids) => format!("{msg}: {}", ids.join(", ")),
+        ReceiptRejection::UnknownLakehouseCommit(sha) => format!("{msg}: {sha}"),
+        ReceiptRejection::TooMuchEvidence | ReceiptRejection::VerificationFailed => msg,
+    }
+}
+
+fn invalid_dossier_id() -> Response {
+    failure(
+        StatusCode::BAD_REQUEST,
+        ErrorDetail::new(ErrorCode::ValidationInvalidRequest, "invalid dossier id")
+            .with_context(json!({"reason": "invalid_dossier_id"})),
+    )
+}
+
+fn dossier_not_found() -> Response {
+    failure(
+        StatusCode::NOT_FOUND,
+        ErrorDetail::new(ErrorCode::NotFound, "dossier not found")
+            .with_context(json!({"reason": "dossier_not_found"})),
+    )
 }
 
 /// `POST /research/dossiers`: verify the receipt, then store the dossier (201).

@@ -3216,6 +3216,58 @@
       "patch": null,
       "delete": null
     },
+    "/research/dossiers/{id}/verify": {
+      "get": null,
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "POST /research/dossiers/{id}/verify",
+        "operationId": "postResearchDossiersByIdVerify",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1024
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/screener/scans": {
       "get": {
         "tags": [

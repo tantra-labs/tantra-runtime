@@ -196,6 +196,8 @@ const STUDY_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Body cap of `POST /research/dossiers`.
 const DOSSIER_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Body cap of `POST /research/dossiers/:id/verify` (the body is ignored).
+const DOSSIER_VERIFY_BODY_BYTES: usize = 1024;
 
 /// Body cap of `POST /orders/basket` (up to 20 placements).
 const BASKET_BODY_BYTES: usize = 256 * 1024;
@@ -264,6 +266,12 @@ fn table() -> RouteTable {
             dossiers::post_dossier,
             AUTHED,
             DOSSIER_BODY_BYTES,
+        )
+        .post_capped(
+            "/research/dossiers/:id/verify",
+            dossiers::verify_dossier,
+            AUTHED,
+            DOSSIER_VERIFY_BODY_BYTES,
         )
         .get("/reports/ledger", get_ledger, READ)
         .get("/reports/tax", get_tax_report, READ)

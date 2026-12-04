@@ -327,3 +327,133 @@ async fn file_store_update_check_rewrites_and_is_caller_scoped() {
     );
     assert!(store.update_check("../x", id, &new_check).await.is_err());
 }
+
+fn verify_uri(d: &Value) -> String {
+    format!(
+        "/api/v2/research/dossiers/{}/verify",
+        d["dossier_id"].as_str().unwrap()
+    )
+}
+
+#[tokio::test]
+async fn verify_recomputes_check_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir);
+    let d = dossier(11, json!({"data_ref_ids": ["ref-1"]}));
+    let (_, posted) = call(&app, "POST", "/api/v2/research/dossiers", Some(d.clone())).await;
+    let (st, first) = call(&app, "POST", &verify_uri(&d), None).await;
+    assert_eq!(st, StatusCode::OK, "{first}");
+    assert_eq!(
+        first["data"]["server_check"],
+        posted["data"]["server_check"]
+    );
+    assert_eq!(first["data"]["created_at"], posted["data"]["created_at"]);
+    assert_eq!(first["data"]["dossier"], posted["data"]["dossier"]);
+    let (st, second) = call(&app, "POST", &verify_uri(&d), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn verify_is_caller_scoped_and_unknown_is_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir);
+    let other = stored(12, 0);
+    FileDossierStore::new(dir.path())
+        .insert("alice", &other)
+        .await
+        .unwrap();
+    let id = other.dossier.dossier_id();
+    let (st, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v2/research/dossiers/{id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    let (st, body) = call(
+        &app,
+        "POST",
+        "/api/v2/research/dossiers/00000000-0000-4000-8000-0000000000ff/verify",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    let (st, _) = call(&app, "POST", "/api/v2/research/dossiers/nope/verify", None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let none = api_router_with(AppState::default());
+    let (st, _) = call(
+        &none,
+        "POST",
+        &format!("/api/v2/research/dossiers/{id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn verify_downgrades_when_evidence_no_longer_verifies_and_publishes_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let lake = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(64);
+    std::fs::create_dir_all(lake.path().join("commits")).unwrap();
+    let commit_path = lake.path().join("commits").join(format!("{sha}.json"));
+    std::fs::write(
+        &commit_path,
+        json!({
+            "parent_sha": null,
+            "tree_hash": "t",
+            "created_at_utc": "2026-11-27T10:00:00Z",
+            "as_of_ist": "2026-11-27",
+            "schema_version": 3,
+            "summary": "s"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = AppState::default()
+        .with_dossiers_dir(dir.path())
+        .with_lakehouse_root(lake.path());
+    let mut rx = state.dossier_events.subscribe();
+    let app = api_router_with(state);
+    let d = dossier(
+        13,
+        json!({"data_ref_ids": ["r"], "lakehouse_commit_sha": sha}),
+    );
+    let (st, body) = call(&app, "POST", "/api/v2/research/dossiers", Some(d.clone())).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert!(text(&body["data"]["server_check"]["checked"]).contains("lakehouse_commit"));
+    let _ = rx.try_recv().unwrap();
+
+    std::fs::remove_file(&commit_path).unwrap();
+    let (st, body) = call(&app, "POST", &verify_uri(&d), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["server_check"]["status"],
+        "unverified_rejected"
+    );
+    assert!(
+        text(&body["data"]["server_check"]["unverifiable"]).contains("lakehouse commit"),
+        "{body}"
+    );
+    let (_, got) = call(
+        &app,
+        "GET",
+        &format!(
+            "/api/v2/research/dossiers/{}",
+            d["dossier_id"].as_str().unwrap()
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(got["data"]["server_check"]["status"], "unverified_rejected");
+
+    let ev = rx.try_recv().unwrap();
+    assert_eq!(ev.owner, tantra_runtime_api_rest::DEFAULT_USER_ID);
+    assert_eq!(
+        serde_json::to_value(ev.meta.server_status).unwrap(),
+        json!("unverified_rejected")
+    );
+}

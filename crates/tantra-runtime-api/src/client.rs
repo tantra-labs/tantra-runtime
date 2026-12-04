@@ -38,6 +38,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/backtests/{id}"),
     ("GET", "/research/dossiers"),
     ("GET", "/research/dossiers/{id}"),
+    ("POST", "/research/dossiers/{id}/verify"),
     ("GET", "/acp"),
     ("GET", "/stream"),
 ];
@@ -348,6 +349,18 @@ impl RuntimeClient {
         let (status, text) = self.send(self.http.get(url_for(&self.base, &path))).await?;
         decode(status, &text)
     }
+
+    /// `POST /api/v2/research/dossiers/{id}/verify`: re-checks the receipt server-side.
+    pub async fn research_dossier_verify(
+        &self,
+        id: &str,
+    ) -> Result<ResearchDossierResponse, ClientError> {
+        let path = format!("/research/dossiers/{}/verify", encode_path_segment(id));
+        let (status, text) = self
+            .send(self.http.post(url_for(&self.base, &path)))
+            .await?;
+        decode(status, &text)
+    }
 }
 
 fn dossier_list_query(limit: Option<u32>) -> Vec<(&'static str, String)> {
@@ -527,6 +540,16 @@ mod blocking {
         pub fn research_dossier(&self, id: &str) -> Result<ResearchDossierResponse, ClientError> {
             let path = format!("/research/dossiers/{}", encode_path_segment(id));
             let (status, text) = self.send(self.http.get(url_for(&self.base, &path)))?;
+            decode(status, &text)
+        }
+
+        /// `POST /api/v2/research/dossiers/{id}/verify`: re-checks the receipt server-side.
+        pub fn research_dossier_verify(
+            &self,
+            id: &str,
+        ) -> Result<ResearchDossierResponse, ClientError> {
+            let path = format!("/research/dossiers/{}/verify", encode_path_segment(id));
+            let (status, text) = self.send(self.http.post(url_for(&self.base, &path)))?;
             decode(status, &text)
         }
     }
