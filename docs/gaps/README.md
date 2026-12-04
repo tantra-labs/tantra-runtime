@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0056](0056-parameterized-portfolio-backtest-and-rebalance-api.md) | Parameterized portfolio strategy backtest, rich series response, `POST /portfolios/{id}/rebalance`, and `MAX_BASKET_ORDERS` > 20 | `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-strategy`, `tantra-runtime-backtest`, consumer `tantra-ui-web` gap 0093 | Open (2026-12-04), high; paired with `tantra-core` 0014, `tantra-ledger` 0027, `tantra-strategies` 0021 |
 | [0055](0055-live-order-gateway-for-python-strategies.md) | No live order gateway (cancel / open_orders / positions / drain_events) for Python `LiveContext` hosts | `tantra-runtime-api-rest`, consumer `tantra-strategies` gap 0009, `tantra-ffi` | Open (2026-12-03), medium; root gap 0013 |
 | [0054](0054-risk-reference-verification.md) | Risk reference-data loader (0039) never verified against real NSE data; freeze-wins test, F&O dynamic band and daily ingest owed | `tantra-runtime-api-rest` (`risk_reference`), provider `tantra-data` | Open (2026-12-03), medium, verification; root gap 0013 |
 | [0053](0053-live-execution-composition-root.md) | No live-execution composition root: actor pipeline, broker streams, restore and `ResilientRouter` wiring exist only in tests | `tantra-runtime-actors`, composition root (gap 0026) | Open (2026-12-02), medium; follow-up to 0052 |
