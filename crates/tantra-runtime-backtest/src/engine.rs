@@ -10,7 +10,7 @@
 //! # Research-live parity cost & settlement (Phase 4.2: kokoro canonicalization)
 //! Statutory fee computation (`tantra_ledger::journal::TaxCalculator`),
 //! double-entry journal posting (`tantra_ledger::journal::{Transaction, post_transaction}`),
-//! position/PnL tracking (`tantra_ledger::portfolio::{AccountState, apply_fill_to_account}`),
+//! position/PnL tracking (`tantra_ledger::portfolio::{AccountState}` with `apply_position_fill`),
 //! and ICCL T+1 Demat settlement timing & margin holdbacks
 //! (`tantra_ledger::portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
 //! delegated to the kokoro crates the live-trading actor path also uses.
@@ -47,7 +47,7 @@ use tantra_ledger::journal::{
 
 use tantra_ledger::portfolio::{
     AccountState, ClearingCalendar, DematHoldings, Fill, PositionSide, Product, SettlementEngine,
-    SettlementInstruction, apply_fill_to_account,
+    SettlementInstruction,
 };
 use tantra_risk::RiskEngine;
 use tantra_runtime_strategy::{LedgerContext, Strategy, StrategyContext, StrategyRunner};
@@ -103,49 +103,6 @@ fn tax_exchange_for_country(country: CountryCode) -> Exchange {
         // default to NSE as the canonical cash-segment exchange.
         CountryCode::Us | CountryCode::Uk | CountryCode::Jp => Exchange::Nse,
     }
-}
-
-/// Apply a fill to the trading account, additionally handling the one case
-/// `tantra_ledger::portfolio::apply_fill` does not cover: a fill in the SAME
-/// direction as an already-open position (pyramiding/adding), which
-/// `apply_fill` would otherwise misinterpret as a closing/reducing fill.
-/// Opening a brand-new position, or reducing/closing/reversing an existing
-/// one, both delegate straight to `apply_fill_to_account`.
-fn apply_fill_with_add_support(
-    account: &mut AccountState,
-    instrument: InstrumentId,
-    order_side: OrderSide,
-    filled_qty: u64,
-    fill_price: Price,
-) -> Money {
-    let new_side = if order_side == OrderSide::Buy {
-        PositionSide::Long
-    } else {
-        PositionSide::Short
-    };
-
-    if let Some(idx) = account
-        .positions
-        .iter()
-        .position(|p| p.instrument == instrument)
-        && account.positions[idx].side == new_side
-    {
-        let pos = &mut account.positions[idx];
-        let old_qty = pos.quantity.value();
-        let add_qty = Decimal::from(filled_qty);
-        let new_qty = old_qty + add_qty;
-        if new_qty > Decimal::ZERO {
-            pos.entry_price = Price::try_new(
-                ((pos.entry_price.value() * old_qty + fill_price.value() * add_qty) / new_qty)
-                    .max(Decimal::ZERO),
-            )
-            .expect("non-negative avg price");
-        }
-        pos.quantity = Quantity::try_new(new_qty).expect("positive quantity");
-        return Money::inr(Decimal::ZERO);
-    }
-
-    apply_fill_to_account(account, instrument, new_side, filled_qty, fill_price)
 }
 
 /// Configuration for backtest execution with L2 simulation options.
@@ -287,7 +244,7 @@ pub struct BacktestEngine<S: Strategy> {
     clearing_calendar: ClearingCalendar,
     settlement_engine: SettlementEngine,
     /// Live (T+0) trading position & FIFO-realized-PnL state, per
-    /// `tantra_ledger::portfolio::apply_fill_to_account`.
+    /// `tantra_ledger::portfolio::AccountState::apply_position_fill`.
     account: AccountState,
     /// ICCL T+1 Demat holdings state (free vs blocked pending settlement).
     demat_holdings: DematHoldings,
@@ -1235,15 +1192,23 @@ impl<S: Strategy> BacktestEngine<S> {
         // Live (T+0) position & FIFO-realized-PnL tracking, via the
         // canonical kokoro apply_fill (fixed: short PnL and long/short
         // reversal both now compute correctly).
+        // Truncated whole-share quantity preserves the historical behaviour.
         let filled_qty_u64 = decimal_qty_to_u64(filled_qty);
-        let realized = apply_fill_with_add_support(
-            &mut self.account,
-            order.instrument.clone(),
+        match self.account.apply_position_fill(
+            &order.instrument,
             order.side,
-            filled_qty_u64,
+            Quantity::from_u64(filled_qty_u64),
             fill_price,
-        );
-        self.gross_pnl += realized.amount();
+            timestamp,
+        ) {
+            Ok(realized) => self.gross_pnl += realized.amount(),
+            Err(e) => tracing::error!(
+                instrument = ?order.instrument,
+                side = ?order.side,
+                qty = filled_qty_u64,
+                "apply_position_fill refused; position and gross PnL not updated: {e}"
+            ),
+        }
 
         // Track the net position per instrument so `check_mis_square_off`
         // can find every instrument with an open position, and feed the
