@@ -35,7 +35,7 @@ use tantra_runtime_api::strategy_loop::{
 };
 use tantra_runtime_api::wire::{
     BarAggregation, ErrorCode, ErrorDetail, Instrument, InstrumentKind, PortfolioAccount,
-    PortfolioHolding, PortfolioPosition, Position, PriceType, QuoteTick, ResponseEnvelope, Trade,
+    PortfolioHolding, PortfolioPosition, PriceType, QuoteTick, ResponseEnvelope, Trade,
     TradingState,
 };
 
@@ -1999,7 +1999,10 @@ impl OpenApiDocument {
         schemas.insert("ErrorDetail".to_string(), schema_of::<ErrorDetail>());
         schemas.insert("QuoteTick".to_string(), schema_of::<QuoteTick>());
         schemas.insert("Trade".to_string(), schema_of::<Trade>());
-        schemas.insert("Position".to_string(), schema_of::<Position>());
+        schemas.insert(
+            "Position".to_string(),
+            schema_of::<tantra_core::PortfolioPosition>(),
+        );
         schemas.insert(
             "PortfolioAccount".to_string(),
             schema_of::<PortfolioAccount>(),

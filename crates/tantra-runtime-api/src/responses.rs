@@ -20,8 +20,8 @@ use tantra_core::{
 use crate::capabilities::Capabilities;
 use crate::strategy_ir::StrategyIr;
 use crate::wire::{
-    ErrorDetail, Message, Order, PortfolioAccount, PortfolioHolding, PortfolioPosition, Position,
-    QuoteTick, Trade, TradingState, ValidationBlock,
+    ErrorDetail, Message, Order, PortfolioAccount, PortfolioHolding, PortfolioPosition, QuoteTick,
+    Trade, TradingState, ValidationBlock,
 };
 
 /// Capabilities response.
@@ -233,7 +233,7 @@ pub struct OrdersResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PositionsResponse {
     /// Open positions.
-    pub positions: Vec<Position>,
+    pub positions: Vec<tantra_core::PortfolioPosition>,
 }
 
 /// Trades response.

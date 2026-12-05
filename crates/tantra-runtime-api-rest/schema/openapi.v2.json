@@ -13135,14 +13135,15 @@
         }
       },
       "Position": {
-        "title": "Position",
-        "description": "The position read model (`GET /positions`).",
+        "title": "PortfolioPosition",
+        "description": "An open intraday or carried position.",
         "type": "object",
         "required": [
           "avg_price",
           "instrument",
           "quantity",
           "realized_pnl",
+          "side",
           "unrealized_pnl"
         ],
         "properties": {
@@ -13159,30 +13160,55 @@
               }
             ]
           },
-          "last_price": {
-            "description": "Last mark price, when known.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
-          },
           "quantity": {
-            "description": "Signed quantity; negative when short.",
+            "description": "Net quantity held.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
           "realized_pnl": {
-            "description": "Realized PnL booked on this position.",
-            "type": "string",
-            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            "description": "Profit/loss already realized on this instrument today.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "side": {
+            "description": "Net direction.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/PositionSide"
+              }
+            ]
           },
           "unrealized_pnl": {
-            "description": "Unrealized PnL at the mark.",
-            "type": "string",
-            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            "description": "Mark-to-market profit/loss, not yet realized.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
           }
         }
+      },
+      "PositionSide": {
+        "description": "Direction of a held or closed position.\n\nDistinct from [`crate::order::OrderSide`], which is the side of a single order or fill, not the resulting net position.",
+        "oneOf": [
+          {
+            "description": "Net long.",
+            "type": "string",
+            "enum": [
+              "LONG"
+            ]
+          },
+          {
+            "description": "Net short.",
+            "type": "string",
+            "enum": [
+              "SHORT"
+            ]
+          }
+        ]
       },
       "Price": {
         "title": "Decimal",
@@ -13827,6 +13853,14 @@
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
+          "max_daily_loss_per_algo": {
+            "description": "Maximum daily loss (INR) per algo; a breach halts only that algo.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
           "max_mis_leverage": {
             "description": "Maximum gross leverage for intraday (MIS) products. E.g., 5.0 means max 5x leverage on gross exposure vs equity.",
             "type": [
@@ -13842,6 +13876,15 @@
               "null"
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "max_otr_events_per_tracker": {
+            "description": "Maximum events held per OTR tracker. `None` = [`DEFAULT_MAX_OTR_EVENTS`]; `Some(0)` is invalid.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "max_position_concentration_pct": {
             "description": "Maximum single-scrip position concentration as a percentage of total portfolio equity (e.g., 10.0 means max 10% in any one scrip).",
@@ -13866,6 +13909,24 @@
               "null"
             ],
             "format": "uint64",
+            "minimum": 0.0
+          },
+          "max_tracked_algos": {
+            "description": "Maximum distinct algo OTR trackers. `None` = [`DEFAULT_MAX_TRACKED_ALGOS`]; `Some(0)` is invalid.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "max_tracked_scrips": {
+            "description": "Maximum distinct scrip OTR trackers. `None` = [`DEFAULT_MAX_TRACKED_SCRIPS`]; `Some(0)` is invalid.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
             "minimum": 0.0
           },
           "order_rate_limit": {
@@ -13992,6 +14053,41 @@
                 "type": "string",
                 "enum": [
                   "algo_not_registered"
+                ]
+              }
+            }
+          },
+          {
+            "description": "A bounded in-memory structure is full; new state is refused (fail closed).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "limit",
+                  "resource"
+                ],
+                "properties": {
+                  "limit": {
+                    "description": "Configured cap",
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0.0
+                  },
+                  "resource": {
+                    "description": "Bounded resource (`algo_trackers`, `scrip_trackers`, `otr_events`)",
+                    "type": "string"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "capacity_exceeded"
                 ]
               }
             }

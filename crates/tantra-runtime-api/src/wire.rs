@@ -751,24 +751,6 @@ impl From<FillReport> for Trade {
     }
 }
 
-/// The position read model (`GET /positions`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Position {
-    /// The instrument held.
-    pub instrument: InstrumentId,
-    /// Signed quantity; negative when short.
-    pub quantity: Decimal,
-    /// Volume-weighted average entry price.
-    pub avg_price: Decimal,
-    /// Last mark price, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_price: Option<Decimal>,
-    /// Unrealized PnL at the mark.
-    pub unrealized_pnl: Decimal,
-    /// Realized PnL booked on this position.
-    pub realized_pnl: Decimal,
-}
-
 /// `GET /portfolio/accounts`: one valued account of the caller's portfolio.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PortfolioAccount {
