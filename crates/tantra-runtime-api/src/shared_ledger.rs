@@ -124,7 +124,7 @@ impl SharedLedger {
         match fill.side {
             OrderSide::Buy => {
                 let lot = TaxLot {
-                    lot_id: format!("{}-lot", fill.fill_id),
+                    lot_id: format!("{}-lot", fill.fill_id).into(),
                     account_id: account_id.clone(),
                     instrument: fill.instrument.clone(),
                     side: PositionSide::Long,
@@ -148,7 +148,7 @@ impl SharedLedger {
                     for m in matched {
                         history.push(ClosedLotEntry {
                             instrument: fill.instrument.clone(),
-                            lot_id: m.lot_id,
+                            lot_id: m.lot_id.to_string(),
                             matched_quantity: m.matched_quantity,
                             entry_price: m.entry_price,
                             exit_price: m.exit_price,

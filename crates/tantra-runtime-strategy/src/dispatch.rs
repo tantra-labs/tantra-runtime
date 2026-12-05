@@ -465,7 +465,7 @@ fn venue_equity_with_prices(
 ) -> Decimal {
     let guard = venue.lock().expect("poisoned lock");
     let mut total = guard.exchange.cash();
-    for (inst, qty) in guard.exchange.positions() {
+    for (inst, qty) in &guard.exchange.positions() {
         let price = prices
             .get(inst)
             .or_else(|| guard.last_prices.get(inst))

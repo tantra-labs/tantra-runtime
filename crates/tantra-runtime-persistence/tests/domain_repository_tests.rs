@@ -69,7 +69,7 @@ async fn test_sqlx_position_repository_ddd() {
     let instrument = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 
     let lot = TaxLot {
-        lot_id: "LOT_1".to_string(),
+        lot_id: "LOT_1".into(),
         account_id: acc.clone(),
         instrument: instrument.clone(),
         side: PositionSide::Long,

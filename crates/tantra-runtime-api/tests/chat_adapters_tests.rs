@@ -52,7 +52,7 @@ async fn test_ledger_portfolio_reader() {
     let inst_tcs = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 
     let lot = TaxLot {
-        lot_id: "LOT-1".to_string(),
+        lot_id: "LOT-1".into(),
         account_id: account_id.clone(),
         instrument: inst_rel.clone(),
         side: PositionSide::Long,
@@ -127,7 +127,7 @@ async fn test_ledger_portfolio_reader() {
     // Test tax_lots
     let lots = reader.tax_lots(&account_id, &inst_rel).await.unwrap();
     assert_eq!(lots.len(), 1);
-    assert_eq!(lots[0].lot_id, "LOT-1");
+    assert_eq!(lots[0].lot_id.as_str(), "LOT-1");
 
     let empty_lots = reader.tax_lots(&account_id, &inst_tcs).await.unwrap();
     assert!(empty_lots.is_empty());
