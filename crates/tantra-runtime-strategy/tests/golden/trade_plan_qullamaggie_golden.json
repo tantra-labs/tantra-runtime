@@ -6,10 +6,10 @@
   "side": "BUY",
   "entry": "1000.00",
   "initial_stop": "980.00",
-  "risk_per_unit": "20.00",
+  "risk_per_unit": "20",
   "quantity": "25",
   "risk_at_stake": {
-    "amount": "500.00",
+    "amount": "500",
     "currency": "Inr"
   },
   "targets": [
@@ -27,7 +27,7 @@
         "period": 10
       }
     },
-    "activation_after_r": "1.0"
+    "activation_after_r": "1"
   },
   "reward_risk": "2",
   "spec_version": 1,

@@ -12,6 +12,7 @@ name = "tantra_runtime_persistence"
 [dependencies]
 sqlx.workspace = true
 tantra-core.workspace = true
+tantra-research.workspace = true
 tantra-exec-core.workspace = true
 tantra-ledger.workspace = true
 tantra-risk.workspace = true

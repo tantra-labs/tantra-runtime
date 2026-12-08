@@ -22,7 +22,7 @@
 //! owns the wire contracts (`TradePlanSpec`/`TradePlanner`), the run-config
 //! crate owns the preset *data* consumed by runtime, FFI, and strategies.
 
-use tantra_core::{PlanError, TradePlanSpec};
+use tantra_research::{PlanError, TradePlanSpec};
 use thiserror::Error;
 
 /// Why a preset failed to load.

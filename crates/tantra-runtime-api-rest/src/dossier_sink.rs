@@ -6,7 +6,7 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use tantra_agent_core::{DossierSinkError, DossierSinkPort, PublishedDossier, SessionId};
-use tantra_core::{DossierId, ResearchDossier};
+use tantra_research::{DossierId, ResearchDossier};
 use tantra_runtime_persistence::dossiers::DossierError;
 
 use crate::AppState;

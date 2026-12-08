@@ -15,8 +15,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
-use tantra_core::{DossierId, ResearchDossier, VerificationReceipt, VerificationStatus};
 use tantra_market_store::{ManifestError, ManifestResolver};
+use tantra_research::{DossierId, ResearchDossier, VerificationReceipt, VerificationStatus};
 use tantra_runtime_api::{
     DossierServerCheckDto, ErrorCode, ErrorDetail, ResearchDossierMetaDto, ResearchDossierResponse,
     ResearchDossiersListResponse,

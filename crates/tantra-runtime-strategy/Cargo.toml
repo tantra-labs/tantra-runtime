@@ -12,6 +12,7 @@ name = "tantra_runtime_strategy"
 
 [dependencies]
 tantra-core.workspace = true
+tantra-research.workspace = true
 tantra-risk.workspace = true
 tantra-market-compute.workspace = true
 tantra-exec-core.workspace = true

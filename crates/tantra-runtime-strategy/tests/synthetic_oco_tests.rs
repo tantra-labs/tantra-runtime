@@ -15,11 +15,11 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
-    Bar, Exchange, InstrumentId, Money, OrderSide, OrderType, PlannedTarget, Price, Quantity,
-    TradePlan, TrailRule, TrailSpec, uuid::Uuid,
+    Bar, Exchange, InstrumentId, Money, OrderSide, OrderType, Price, Quantity, uuid::Uuid,
 };
 use tantra_exec_paper::OrderState;
 use tantra_ledger::oms::TradeSnapshot;
+use tantra_research::{PlannedTarget, TradePlan, TrailRule, TrailSpec};
 use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_strategy::{
     DispatchError, Dispatcher, OcoAction, PaperAdapter, SyntheticOco, child_client_id,

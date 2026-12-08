@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tantra_core::{DossierId, ResearchDossier};
+use tantra_research::{DossierId, ResearchDossier};
 use tantra_runtime_persistence::dossiers::{
     DossierError, DossierMeta, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, MAX_DOSSIERS_PER_USER,
     MAX_LIST_LIMIT, ResearchDossierRepository, StoredDossier,

@@ -12,6 +12,7 @@ name = "tantra_runtime_api_rest"
 
 [dependencies]
 tantra-core.workspace = true
+tantra-research.workspace = true
 tantra-exec-paper.workspace = true
 tantra-risk.workspace = true
 tantra-runtime-api.workspace = true

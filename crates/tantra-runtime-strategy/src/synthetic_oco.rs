@@ -35,11 +35,12 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use tantra_core::uuid::Uuid;
-use tantra_core::{OrderRequest, OrderSide, OrderType, PlannedTarget, Price, Quantity, TradePlan};
+use tantra_core::{OrderRequest, OrderSide, OrderType, Price, Quantity};
 use tantra_exec_core::bracket::{
     BracketError, BracketEvent, BracketOrderSpec, BracketTracker, stop_client_order_id,
 };
 use tantra_ledger::oms::TradeSnapshot;
+use tantra_research::{PlannedTarget, TradePlan};
 
 use crate::dispatch::BrokerAdapter;
 
@@ -157,7 +158,7 @@ pub fn plan_to_spec_with_id(
 ) -> Result<BracketOrderSpec, String> {
     let entry = plan_to_entry_request(plan, client_order_id);
     let trail = match plan.trail.rule {
-        tantra_core::TrailRule::Off => None,
+        tantra_research::TrailRule::Off => None,
         ref rule => Some(rule.clone()),
     };
     BracketOrderSpec::new(entry, plan.initial_stop, plan.targets.clone(), trail)

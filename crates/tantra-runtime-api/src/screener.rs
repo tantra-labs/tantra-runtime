@@ -2,7 +2,7 @@
 //!
 //! Pure like [`crate::market`]: the REST handler reads bars through its port and hands each
 //! instrument's history to [`ResolvedScreenerQuery::evaluate`]; nothing here does I/O. The
-//! filter grammar is the canonical [`tantra_core::screener`] AST (`ScreenerFilterGroup`,
+//! filter grammar is the canonical [`tantra_research::screener`] AST (`ScreenerFilterGroup`,
 //! `ScreenerFilterPredicate`, `Timeframe`): a metric is a bar column (`open`, `high`, `low`,
 //! `close`, `volume`), `SMA<n>`, or `RSI`, and every threshold is an exact [`Decimal`] — no float
 //! ever touches a price.
@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-pub use tantra_core::screener::{
+pub use tantra_core::signal::Timeframe;
+use tantra_core::{Bar, InstrumentId};
+pub use tantra_research::screener::{
     FilterOp, LogicalOp, MetricKeySpec, MetricPeriod, MetricRef, PredicateValue,
     ScreenerFilterGroup, ScreenerFilterItem, ScreenerFilterPredicate,
 };
-pub use tantra_core::signal::Timeframe;
-use tantra_core::{Bar, InstrumentId};
 
 use crate::market::{invalid, parse_bound, parse_instrument_id, parse_timeframe};
 use crate::requests::ScreenerQuery;
@@ -177,7 +177,7 @@ pub fn check_screener_rows(rows: usize) -> Result<(), ErrorDetail> {
 /// Normalizes REST query JSON numbers inside predicate `value` / `value_upper` fields into exact
 /// decimal strings (`Value::Number` -> `Value::String(n.to_string())`) so REST callers like
 /// `?filters={"operator":"AND","items":[{"key":"close","op":"gt","value":150.0}]}` interoperate
-/// cleanly with L0 `tantra_core::PredicateValue` (which forbids raw JSON floats).
+/// cleanly with L0 `tantra_research::PredicateValue` (which forbids raw JSON floats).
 fn normalize_predicate_numbers(value: &mut Value) {
     match value {
         Value::Object(map) => {

@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
-use tantra_core::{DossierId, ResearchDossier, VerificationStatus};
+use tantra_research::{DossierId, ResearchDossier, VerificationStatus};
 use tantra_runtime_persistence::{
     Database, DossierError, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, ResearchDossierRepository,
     SqlxDossierStore, StoredDossier, migrate,

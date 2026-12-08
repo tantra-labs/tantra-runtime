@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 use tantra_agent_core::{DossierSinkError, DossierSinkPort, SessionId};
-use tantra_core::{ResearchDossier, VerificationStatus};
+use tantra_research::{ResearchDossier, VerificationStatus};
 use tantra_runtime_api_rest::AppState;
 use tantra_runtime_api_rest::chat_portfolio::SessionCallers;
 use tantra_runtime_api_rest::dossier_sink::RuntimeDossierSink;

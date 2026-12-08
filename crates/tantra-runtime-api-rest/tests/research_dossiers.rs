@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
-use tantra_core::{ResearchDossier, VerificationStatus};
+use tantra_research::{ResearchDossier, VerificationStatus};
 use tantra_runtime_api_rest::{AppState, FileDossierStore, api_router_with};
 use tantra_runtime_persistence::dossiers::{
     DossierServerCheck, MAX_LIST_LIMIT, ResearchDossierRepository, StoredDossier,

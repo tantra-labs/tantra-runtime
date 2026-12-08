@@ -12,10 +12,9 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use tantra_core::{
-    Bar, Currency, DossierId, InstrumentId, OrderSide, ResearchDossier, UseCaseKind,
-    VerificationStatus,
-};
+use tantra_core::{Bar, Currency, InstrumentId, OrderSide};
+
+use tantra_research::{DossierId, ResearchDossier, UseCaseKind, VerificationStatus};
 
 use crate::capabilities::Capabilities;
 use crate::strategy_ir::StrategyIr;
@@ -1002,7 +1001,7 @@ pub struct PortfolioRiskResponse {
     /// Per-instrument weights, largest first.
     pub weights: Vec<InstrumentWeightDto>,
     /// Sector weights; unclassified instruments omitted.
-    pub sector_weights: Vec<tantra_core::SectorWeight>,
+    pub sector_weights: Vec<tantra_research::SectorWeight>,
     /// Underlying weights; instruments without an underlying omitted.
     pub underlying_weights: Vec<UnderlyingWeightDto>,
     /// Instruments held net short (weighted by gross exposure).
@@ -1089,7 +1088,7 @@ pub struct PortfolioImpactResponse {
     /// The portfolio id.
     pub portfolio_id: String,
     /// Before/after concentration delta of the gross book.
-    pub delta: tantra_core::PortfolioImpactDelta,
+    pub delta: tantra_research::PortfolioImpactDelta,
     /// Whether the pure concentration gate passes; `None` when it was skipped.
     pub gate_passed: Option<bool>,
     /// The gate's report when it ran and passed.

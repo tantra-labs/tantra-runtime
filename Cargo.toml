@@ -21,6 +21,7 @@ repository = "https://github.com/tantra-labs/tantra-runtime"
 [workspace.dependencies]
 # Tantra internal crates
 tantra-core = { path = "../tantra-core" }
+tantra-research = { path = "../tantra-core/crates/tantra-research" }
 tantra-risk = { path = "../tantra-risk" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
 tantra-runtime-actors = { path = "crates/tantra-runtime-actors" }

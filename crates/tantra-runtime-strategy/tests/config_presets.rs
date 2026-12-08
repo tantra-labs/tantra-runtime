@@ -8,9 +8,12 @@ use std::fs;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use tantra_core::{
-    ChartPattern, EntryRule, Exchange, InstrumentId, MaKind, Money, OrderSide, PatternKind,
-    PatternPivot, PatternStage, PlanSubject, PlannerInputs, Quantity, RiskBudget, SignalDirection,
-    SizingMethod, StopRule, TimeStop, Timeframe, TradePlan, TradePlanSpec, TradePlanner, TrailRule,
+    ChartPattern, Exchange, InstrumentId, Money, OrderSide, PatternKind, PatternPivot,
+    PatternStage, Quantity, RiskBudget, SignalDirection, SizingMethod, Timeframe,
+};
+use tantra_research::{
+    EntryRule, MaKind, PlanSubject, PlannerInputs, StopRule, TimeStop, TradePlan, TradePlanSpec,
+    TradePlanner, TrailRule,
 };
 use tantra_runtime_strategy::config::presets::{PresetError, preset, preset_ids};
 

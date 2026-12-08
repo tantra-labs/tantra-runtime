@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tantra_core::{DossierId, ResearchDossier, UseCaseKind, VerificationStatus};
+use tantra_research::{DossierId, ResearchDossier, UseCaseKind, VerificationStatus};
 
 use crate::portfolios::is_valid_user_id;
 use crate::{Database, with_executor};

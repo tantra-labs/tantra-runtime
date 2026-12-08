@@ -6,9 +6,8 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tantra_core::{
-    Currency, DossierId, Exchange, InstrumentId, InstrumentKind, UseCaseKind, VerificationStatus,
-};
+use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
+use tantra_research::{DossierId, UseCaseKind, VerificationStatus};
 use tantra_runtime_api::ResearchDossierMetaDto;
 use tantra_runtime_api_rest::DEFAULT_USER_ID;
 use tantra_runtime_api_rest::dossiers::DossierEvent;
