@@ -1,7 +1,7 @@
 //! SMA crossover strategy.
 
 use tantra_core::{Bar, InstrumentId, Quantity};
-use tantra_market_indicators::{Indicator, Sma};
+use tantra_market_compute::indicators::{Indicator, Sma};
 
 use crate::context::StrategyContext;
 use crate::error::Result;

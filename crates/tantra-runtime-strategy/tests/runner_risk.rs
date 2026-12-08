@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use tantra_core::PriceBand;
 use tantra_engine::{AlgoError, AuditKind, Engine, EngineOutput, Handler, OrderRejection, Result};
 use tantra_entities::Currency;
-use tantra_market_finance::InstrumentRules;
+use tantra_market_compute::finance::InstrumentRules;
 use tantra_messages::{Bar, Event, InstrumentId, OrderSide, OrderStatus, TradingState, UnixNanos};
 use tantra_risk::{
     OrderRateLimit, RiskConfigError, RiskLimits, RiskRefusal, RiskStage, RulesSource,

@@ -2,7 +2,7 @@
 
 use rust_decimal::Decimal;
 use tantra_core::{Bar, InstrumentId, Quantity};
-use tantra_market_indicators::{Indicator, Rsi};
+use tantra_market_compute::indicators::{Indicator, Rsi};
 
 use crate::context::StrategyContext;
 use crate::error::Result;

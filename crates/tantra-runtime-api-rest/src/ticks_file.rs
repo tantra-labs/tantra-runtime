@@ -23,7 +23,7 @@ use rust_decimal::prelude::ToPrimitive;
 use serde::Deserialize;
 use tantra_agent_analytics::RoundTrip;
 use tantra_core::{Exchange, FillReport, InstrumentId};
-use tantra_market_finance::india::exchange::resolve_instrument;
+use tantra_market_compute::finance::india::exchange::resolve_instrument;
 
 /// The only NDJSON ticks format version supported by this build (ADR 0030).
 pub const VERSION: u64 = 1;

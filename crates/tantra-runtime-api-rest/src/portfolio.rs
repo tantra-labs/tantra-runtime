@@ -541,13 +541,14 @@ async fn closes_for(
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
 ) -> Option<BTreeMap<chrono::NaiveDate, Decimal>> {
-    let to_map = |bars: Vec<tantra_market_finance::studies::OhlcvBar>| -> Option<BTreeMap<_, _>> {
-        if bars.is_empty() {
-            None
-        } else {
-            Some(bars.into_iter().map(|b| (b.date, b.close)).collect())
-        }
-    };
+    let to_map =
+        |bars: Vec<tantra_market_compute::finance::studies::OhlcvBar>| -> Option<BTreeMap<_, _>> {
+            if bars.is_empty() {
+                None
+            } else {
+                Some(bars.into_iter().map(|b| (b.date, b.close)).collect())
+            }
+        };
     if let Ok(bars) =
         crate::experimental_analysis::load_daily_study_bars(state, id, start, end, false).await
         && let Some(m) = to_map(bars)

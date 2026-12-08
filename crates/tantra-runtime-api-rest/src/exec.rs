@@ -28,8 +28,8 @@ use tantra_core::{
     TimeInForce,
 };
 use tantra_exec_paper::{ExchangeError, ExchangeEvent, FillCostFn, OrderState, PaperExchange};
-use tantra_market_finance::india::costs::NseCashEquitySchedule;
-use tantra_market_finance::{CostSchedule, MarketSegment};
+use tantra_market_compute::finance::india::costs::NseCashEquitySchedule;
+use tantra_market_compute::finance::{CostSchedule, MarketSegment};
 use tantra_runtime_api::{ErrorCode, ErrorDetail, SharedLedger};
 
 use crate::OrderLedger;

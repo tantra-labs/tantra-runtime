@@ -7,7 +7,7 @@
 //! docs/gaps/0007-chat-market-reader-approximations-and-missing-sources.md are now closed:
 //! institutional flows and delivery % read the `tantra-data` projections through
 //! `tantra-market-store`, `macro_series` reads the economic-calendar projections, `indicators`
-//! runs `tantra-market-indicators` over the daily-bar feed, search results prefer the catalog
+//! runs `tantra-market-compute` over the daily-bar feed, search results prefer the catalog
 //! display name, and the snapshot source reports the shared risk engine's OTR/price-band
 //! metrics plus a 20-SMA regime classification. `market_depth` remains an explicit gap
 //! (`tantra-market/docs/gaps/0006-l2-order-book-depth.md`), and the live trade print/volume
@@ -36,8 +36,8 @@ use tantra_agent_chat_tools::ports::snapshot::{SnapshotData, SnapshotNeeds, Snap
 use tantra_core::{
     Bar, Currency, Exchange, InstrumentId, LevelMap, Money, Price, PriceBand, Quantity,
 };
-use tantra_market_indicators::adx::Adx;
-use tantra_market_indicators::{
+use tantra_market_compute::indicators::adx::Adx;
+use tantra_market_compute::indicators::{
     Atr, BollingerBands, Cmo, Ema, Indicator, Macd, Mfi, Obv, Roc, Rsi, Sma, Vwap,
 };
 use tantra_market_store::{

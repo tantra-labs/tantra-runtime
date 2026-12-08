@@ -1,6 +1,6 @@
 //! Real engines behind the `tantra-agent` quant ports (tantra-agent gap 0022; runtime plan 0014 B3).
 //! The agent tier never depends on `tantra-ledger-allocation` or
-//! `tantra-market-finance::pricing` (Agent Rules R1/R4); this composition root does.
+//! `tantra-market-compute::finance::pricing` (Agent Rules R1/R4); this composition root does.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use tantra_core::InstrumentId;
 use tantra_ledger::allocation::{
     AllocationError, AllocationObjective, Constraint, MpoConfig, PortfolioState,
 };
-use tantra_market_finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
+use tantra_market_compute::finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
 
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -22,13 +22,13 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LedgerAllocationEngine;
 
-/// `OptionPricingPort` backed by the Black-Scholes model in `tantra-market-finance::pricing`.
+/// `OptionPricingPort` backed by the Black-Scholes model in `tantra-market-compute::finance::pricing`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BlackScholesPricing;
 
 /// The statutory India fee schedule for `research_calc`.
 pub fn india_fee_schedule() -> Arc<dyn tantra_core::ports::FeeSchedulePort> {
-    Arc::new(tantra_market_finance::IndiaFeeSchedule::default())
+    Arc::new(tantra_market_compute::finance::IndiaFeeSchedule::default())
 }
 
 fn map_err(e: AllocationError) -> QuantPortError {

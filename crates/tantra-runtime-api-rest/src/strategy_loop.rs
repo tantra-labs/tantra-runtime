@@ -24,7 +24,7 @@ use tantra_agent_core::strategy_loop::{
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_core::{Exchange, InstrumentId};
-use tantra_market_finance::studies::pipeline::{
+use tantra_market_compute::finance::studies::pipeline::{
     ElephantZonesExtractor, EntrySignal, EntrySignalPrimitive, ExpiryHorizon as DomainHorizon,
     HedgeOverlayPolicy, HedgeRecommendation as DomainHedge, HedgeStructureKind as DomainStructure,
     HedgeSynthesisInput, HedgeSynthesizer, IndicatorPrimitive, IndicatorSpec, LoopEvalReport,
@@ -35,7 +35,7 @@ use tantra_market_finance::studies::pipeline::{
     StrategyLoopKernel, StrategyParameterBounds, StudyBar, SweepCandidateResult,
     ZoneExtractionOutput, ZoneExtractor, ZoneTouchEntryFilter,
 };
-use tantra_market_finance::studies::{
+use tantra_market_compute::finance::studies::{
     LiveOptionStrikeQuote, SpreadCostConfig, StudyAssetClass as DomainAssetClass, StudyError,
     estimate_statutory_roundtrip_bps,
 };
@@ -1739,7 +1739,7 @@ pub(crate) async fn post_recommend_hedge(
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.asset_class);
     let spread_cost = SpreadCostConfig {
-        mode: tantra_market_finance::studies::RollBasisMode::NetAfterSpreadAndCosts,
+        mode: tantra_market_compute::finance::studies::RollBasisMode::NetAfterSpreadAndCosts,
         spread_slippage_bps,
         futures_roll_basis_bps: Decimal::ZERO,
         include_statutory_costs: req.include_statutory_costs,
@@ -1851,7 +1851,7 @@ type RunnerPrimitives = (
 );
 
 /// Production [`StrategyRunner`] implementation backed by real `AppState` market data
-/// ports (`InstrumentMaster`, `BarReader`, `QuoteReader`) and `tantra-market-finance`'s
+/// ports (`InstrumentMaster`, `BarReader`, `QuoteReader`) and `tantra-market-compute`'s
 /// composable `StrategyLoopKernel`, `ParameterSweepRunner`, and `HedgeSynthesizer`.
 ///
 /// Never fabricates prices, quotes, or bars: returns an explicit `Err` when the requested

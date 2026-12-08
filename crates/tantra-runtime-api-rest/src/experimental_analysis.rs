@@ -19,8 +19,8 @@ use tantra_agent_chat_tools::ports::study::{
 };
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId};
-use tantra_market_finance::calendar::{MarketCalendar, Session};
-use tantra_market_finance::studies::{
+use tantra_market_compute::finance::calendar::{MarketCalendar, Session};
+use tantra_market_compute::finance::studies::{
     self, ExperimentalStudyConfig, IntradayBar, OhlcvBar, OrbConfig,
     PeriodScheduleKind as DomainSchedule, ReturnCalcKind as DomainCalc,
     RollBasisMode as DomainRollMode, SpreadCostConfig, StudyAssetClass as DomainAssetClass,

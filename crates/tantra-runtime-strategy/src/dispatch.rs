@@ -14,8 +14,8 @@ use tantra_core::uuid::Uuid;
 use tantra_core::{FillReport, InstrumentId, OrderRequest, OrderSide, Price, Quantity, Tick};
 use tantra_exec_core::{BrokerError, BrokerExecutor};
 use tantra_exec_paper::{FillCostFn, OrderState, PaperExchange};
-use tantra_market_finance::india::costs::NseCashEquitySchedule;
-use tantra_market_finance::{CostSchedule, MarketSegment};
+use tantra_market_compute::finance::india::costs::NseCashEquitySchedule;
+use tantra_market_compute::finance::{CostSchedule, MarketSegment};
 use tantra_risk::{RiskRefusal, SharedRiskEngine};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
