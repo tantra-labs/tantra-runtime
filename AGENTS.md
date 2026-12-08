@@ -1,41 +1,15 @@
-# `tantra-runtime` Agent Guidelines & Architecture Invariants
+# tantra-runtime
 
-**Subsystem**: House (Central Actor Runtime & Tester)
-**Language**: Rust (Tokio)
-**Primary Responsibility**: Tokio actor runtime, event-driven backtesting, strategy optimizer (GA/Bayesian), and Axum REST API server.
+**L3 House (Rust, Tokio).** Actor pipeline, Strategy Tester/Enhancer, Axum REST/WS API (`tantra-runtime-api-rest`), persistence.
 
----
+## Invariants
+* Actors over bounded mpsc (Market/Strategy/Risk/Execution); backtest runs `MarketEvent -> SignalEvent -> OrderEvent -> FillEvent` with live parity and a stepped simulation clock.
+* Enhancer: pre-filter, event sim, GA/Bayesian/walk-forward sweeps.
+* Read `.agents/HANDOFF.md` before starting.
 
-## 1. Role & Architectural Hints
-* `tantra-runtime` is the orchestrator and application runtime:
-  1. **Actor System**: Concurrency via message passing across `tokio::sync::mpsc` channels (`MarketDataActor`, `StrategyActor`, `RiskActor`, `ExecutionActor`).
-  2. **Event-Driven Backtester**: Processes `MarketEvent` -> `SignalEvent` -> `OrderEvent` -> `FillEvent` with exact parity to live trading.
-  3. **Multi-Tier Enhancer**: Vectorized pre-filter, event-driven simulation, and concurrent parameter sweeps (Genetic Algorithms, Bayesian Optimization, Walk-Forward Optimization, Deflated Sharpe Ratio).
-  4. **Headless Axum REST API (`tantra-runtime-api-rest`)**: Production OpenAPI 3.1 endpoints and `/ws/live` streaming WebSocket.
-* **Idea Inheritance**:
-  - **NautilusTrader**: Deterministic event-driven backtesting with research-live parity.
-  - **Barter-rs**: Concurrent backtesting and latency simulation.
-  - **Jesse**: Statistical optimization criteria and route execution.
-
----
-
-## 2. Coding Guidelines (DDD & TDD)
-* **Zero-I/O in Domain Logic**: Simulation clock is stepped deterministically.
-* **Zero Floats Policy**: All accounting and prices use `Decimal`.
-* **TDD & Parallel Test Directory Rule (MANDATORY)**:
-  - All tests must live in `tests/` parallel to `src/`, or in a `src/tests/` module directory.
-  - **STRICTLY FORBIDDEN**: In-file `#[test]` inside production `src/` files.
-* **Check .agents/HANDOFF.md**: Always verify handoff status before starting work.
-
----
-
-## 3. Development & CI Workflow
-* **Linting & Formatting**:
-  ```bash
-  cargo fmt --check
-  cargo clippy --all-targets -- -D warnings
-  ```
-* **Testing**:
-  ```bash
-  cargo test --all
-  ```
+## Required skills & rules
+* Skills: `simplify` and `code-review` (reviewing subagent, after non-trivial implementation), plus `run` (launch/verify the app).
+* Rules (`.agents/rules/`, read when touching matching files): build-discipline (`--profile prod`, `make prod` before finishing), testing-and-verification (tests only in `tests/`), architecture-and-coupling, interface-first-and-modularity, coding-and-ddd, scalability-and-concurrency, security-and-secrets.
+* Always `gap-tracking` / `handoff-hygiene` when touching `docs/{gaps,plans}` or `HANDOFF.md`; `subagent-discipline` when delegating.
+* Verify: `make -C tantra-runtime check`, `make -C tantra-runtime prod`.
+* Never run `make test` for the whole workspace (overloads the machine): one api-rest test binary at a time via `cargo test -p <crate> --test <bin> --profile prod`, never beside other builds.
