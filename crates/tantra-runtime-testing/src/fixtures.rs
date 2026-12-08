@@ -62,6 +62,7 @@ pub fn flat_bar(symbol: &str, close: f64, ts: u64) -> Bar {
     let price = Price::try_new(exact_decimal(close)).expect("valid test price");
     Bar {
         instrument: instrument(symbol),
+        interval: tantra_core::Timeframe::M1,
         open: price,
         high: price,
         low: price,

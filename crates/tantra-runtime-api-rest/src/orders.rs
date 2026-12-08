@@ -870,6 +870,8 @@ async fn prime_market_order(state: &AppState, account: &crate::exec::PaperAccoun
         close: price,
         volume,
         timestamp: quote.ts_event().to_datetime(),
+        // Quote-derived priming bar: no real bar width; minute is the finest core timeframe.
+        interval: tantra_core::Timeframe::M1,
     });
 }
 

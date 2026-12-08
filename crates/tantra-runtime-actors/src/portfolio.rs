@@ -8,8 +8,7 @@ use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
 use tantra_ledger::journal::{Transaction, post_transaction};
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
-    PositionSide as PortfolioPositionSide, TaxSummary, apply_fill_to_account,
-    compute_capital_gains,
+    PositionSide as PortfolioPositionSide, TaxSummary, compute_capital_gains,
 };
 use tantra_runtime_persistence::SqliteAuditLedger;
 use tokio::sync::mpsc;
@@ -27,8 +26,12 @@ pub struct PortfolioActor {
     /// Marks (last prices) for MTM valuation
     marks: Marks,
     /// Accumulated fills for tax summary
+    ///
+    /// Each entry keeps only the traded instrument's position as of that fill
+    /// (not the whole account), so memory is O(fills), not O(fills x positions).
+    /// Still unbounded and not persisted: runtime gap 0036.
     fills_history: Vec<(
-        AccountState,
+        Option<HeldPosition>,
         InstrumentId,
         PortfolioPositionSide,
         u64,
@@ -131,24 +134,27 @@ impl PortfolioActor {
             OrderSide::Buy => PortfolioPositionSide::Long,
             OrderSide::Sell => PortfolioPositionSide::Short,
         };
-        let qty = fill.quantity.value().try_into().unwrap_or(0);
+        let qty = whole_share_count(fill.quantity.value())?;
         let price = fill.price;
         let fill_date = fill.timestamp.date_naive();
 
         let default_currency = self.base_currency;
-        // Get or create default account
-        if !self.portfolio.accounts.contains_key("default") {
-            self.portfolio.accounts.insert(
-                "default".to_string(),
-                AccountState::new(default_currency, vec![]),
-            );
-        }
+        let account = self
+            .portfolio
+            .accounts
+            .entry("default".to_string())
+            .or_insert_with(|| AccountState::new(default_currency, vec![]));
 
-        // Apply fill to portfolio (FIFO tax-lot matching) - limit mutable borrow scope
-        let realized_pnl = {
-            let account = self.portfolio.accounts.get_mut("default").unwrap();
-            apply_fill_to_account(account, instrument.clone(), side, qty, price)
-        };
+        // Apply fill to the position book (FIFO tax-lot matching). On error
+        // the account is left untouched.
+        let realized_pnl = account
+            .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
+            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
+        let position_after = account
+            .positions
+            .iter()
+            .find(|p| p.instrument == instrument)
+            .cloned();
 
         // Calculate fees using the ledger's tax calculator
         let is_delivery = true; // TODO: determine from product type
@@ -157,19 +163,15 @@ impl PortfolioActor {
         // Record in double-entry ledger
         self.record_fill_ledger(fill, &fees, &realized_pnl)?;
 
-        // Add to fills history for tax summary - need account data again
-        let fill_data = {
-            let account = self.portfolio.accounts.get("default").unwrap();
-            (
-                account.clone(),
-                instrument.clone(),
-                side,
-                qty,
-                price,
-                fill_date,
-            )
-        };
-        self.fills_history.push(fill_data);
+        // Add to fills history for tax summary / realized PnL.
+        self.fills_history.push((
+            position_after,
+            instrument.clone(),
+            side,
+            qty,
+            price,
+            fill_date,
+        ));
 
         // Update marks for MTM
         self.marks.marks.insert(instrument.clone(), price);
@@ -182,7 +184,12 @@ impl PortfolioActor {
             .map(|(k, v)| (k.clone(), v.positions.clone()))
             .collect();
 
-        let cash = self.portfolio.accounts.get("default").unwrap().cash;
+        let cash = self
+            .portfolio
+            .accounts
+            .get("default")
+            .map(|a| a.cash)
+            .ok_or_else(|| PortfolioError::Internal("default account missing".into()))?;
 
         Ok(PortfolioUpdate {
             positions,
@@ -301,14 +308,8 @@ impl PortfolioActor {
         }
 
         // Get realized PnL from fills history
-        for (account, instrument_id, _side, fill_qty, fill_price, fill_date) in &self.fills_history
-        {
-            if let Some(idx) = account
-                .positions
-                .iter()
-                .position(|p| p.instrument == *instrument_id)
-            {
-                let pos = &account.positions[idx];
+        for (position, _instrument, _side, fill_qty, fill_price, fill_date) in &self.fills_history {
+            if let Some(pos) = position {
                 let (pnl, _) = compute_capital_gains(pos, *fill_qty, *fill_price, *fill_date);
                 total_realized = total_realized.checked_add(pnl)?;
             }
@@ -338,7 +339,13 @@ impl PortfolioActor {
         period_start: chrono::NaiveDate,
         period_end: chrono::NaiveDate,
     ) -> TaxSummary {
-        // Convert owned fills to references for the function
+        // `TaxSummary::from_fills` reads positions through an `AccountState`;
+        // wrap each stored single position (built at summary time, not per fill).
+        let accounts: Vec<AccountState> = self
+            .fills_history
+            .iter()
+            .map(|(pos, ..)| AccountState::new(self.base_currency, pos.iter().cloned().collect()))
+            .collect();
         let fills_refs: Vec<(
             &AccountState,
             InstrumentId,
@@ -349,7 +356,8 @@ impl PortfolioActor {
         )> = self
             .fills_history
             .iter()
-            .map(|(acc, inst, side, qty, price, date)| {
+            .zip(accounts.iter())
+            .map(|((_, inst, side, qty, price, date), acc)| {
                 (acc, inst.clone(), *side, *qty, *price, *date)
             })
             .collect();
@@ -373,6 +381,16 @@ impl PortfolioActor {
             securities_moved: Vec::new(),
             errors: Vec::new(),
         }
+    }
+}
+
+/// Whole-share count of a fill quantity; fractional or overflowing quantities
+/// are rejected instead of silently becoming zero (runtime gap 0036).
+fn whole_share_count(quantity: Decimal) -> Result<u64, PortfolioError> {
+    use rust_decimal::prelude::ToPrimitive;
+    match quantity.to_u64() {
+        Some(q) if Decimal::from(q) == quantity => Ok(q),
+        _ => Err(PortfolioError::InvalidQuantity(quantity.to_string())),
     }
 }
 

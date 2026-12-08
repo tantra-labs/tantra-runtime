@@ -25,6 +25,26 @@ pub mod import {
     pub use tantra_market_store::import::*;
 }
 
+/// Maps a feed bar specification to the canonical core [`tantra_core::Timeframe`]; `None` when
+/// `tantra_core` does not model that step/unit pair.
+pub(crate) fn core_interval(spec: wire::BarSpecification) -> Option<tantra_core::Timeframe> {
+    use tantra_core::Timeframe;
+    use wire::BarAggregation as A;
+    match (spec.step(), spec.aggregation()) {
+        (1, A::Minute) => Some(Timeframe::M1),
+        (5, A::Minute) => Some(Timeframe::M5),
+        (15, A::Minute) => Some(Timeframe::M15),
+        (30, A::Minute) => Some(Timeframe::M30),
+        (1, A::Hour) => Some(Timeframe::H1),
+        (2, A::Hour) => Some(Timeframe::H2),
+        (4, A::Hour) => Some(Timeframe::H4),
+        (1, A::Day) => Some(Timeframe::D1),
+        (1, A::Week) => Some(Timeframe::W1),
+        (1, A::Month) => Some(Timeframe::Month1),
+        _ => None,
+    }
+}
+
 /// Local market-data wire types (historical `tantra_runtime_feed::wire` path).
 pub mod wire {
     pub use tantra_market_store::wire::*;

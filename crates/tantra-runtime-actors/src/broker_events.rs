@@ -24,6 +24,13 @@ pub enum BrokerEventOutcome {
         client_order_id: ClientOrderId,
         state: OrderStatus,
     },
+    /// Fill arrived after the order was cancelled/expired (cancel-vs-fill
+    /// race): accounted for, terminal state unchanged.
+    FillLate {
+        client_order_id: ClientOrderId,
+        state: OrderStatus,
+        filled_quantity: tantra_core::Quantity,
+    },
     /// Fill already seen (idempotent replay).
     FillDuplicate {
         client_order_id: ClientOrderId,

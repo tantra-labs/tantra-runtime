@@ -50,7 +50,7 @@ fn to_feed_spec(spec: BarSpecification) -> crate::market_feed::wire::BarSpecific
 /// Converts an `f64`-valued feed bar (as read off the Parquet catalog) to the exact
 /// `Decimal`-valued [`Bar`] the pure screener evaluator (`tantra_runtime_api::screener`) is written
 /// against.
-fn to_core_bar(bar: &crate::market_feed::wire::Bar) -> Bar {
+fn to_core_bar(bar: &crate::market_feed::wire::Bar, interval: tantra_core::Timeframe) -> Bar {
     let to_decimal = |v: f64| Decimal::try_from(v).unwrap_or_default();
     Bar {
         instrument: bar.bar_type().instrument_id().clone(),
@@ -60,6 +60,7 @@ fn to_core_bar(bar: &crate::market_feed::wire::Bar) -> Bar {
         close: Price::try_new(to_decimal(bar.close())).unwrap_or(Price::ZERO),
         volume: Quantity::try_new(to_decimal(bar.volume())).unwrap_or(Quantity::ZERO),
         timestamp: bar.ts_event().to_datetime(),
+        interval,
     }
 }
 
@@ -75,6 +76,12 @@ pub(crate) async fn get_screener_scan(
     let resolved = match query.resolve() {
         Ok(resolved) => resolved,
         Err(detail) => return unprocessable(detail),
+    };
+    let Some(interval) = crate::market_feed::core_interval(to_feed_spec(resolved.spec)) else {
+        return unprocessable(tantra_runtime_api::ErrorDetail::new(
+            tantra_runtime_api::ErrorCode::ValidationInvalidRequest,
+            "screener timeframe has no core timeframe equivalent",
+        ));
     };
     let mut rows: Vec<ScreenerResultRow> = Vec::new();
     let mut bars_read = 0usize;
@@ -104,7 +111,7 @@ pub(crate) async fn get_screener_scan(
         if let Err(detail) = check_scan_budget(bars_read) {
             return unprocessable(detail);
         }
-        let core_bars: Vec<Bar> = bars.iter().map(to_core_bar).collect();
+        let core_bars: Vec<Bar> = bars.iter().map(|b| to_core_bar(b, interval)).collect();
         match resolved.evaluate(id, &core_bars) {
             Ok(Some(row)) => rows.push(row),
             Ok(None) => {}

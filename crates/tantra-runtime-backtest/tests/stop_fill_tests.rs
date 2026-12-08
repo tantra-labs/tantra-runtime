@@ -114,6 +114,7 @@ fn bar_with(inst: &InstrumentId, open: &str, close: &str, ts_: DateTime<Utc>) ->
         close: close_p,
         volume: Quantity::from_u64(1_000),
         timestamp: ts_,
+        interval: tantra_core::Timeframe::M5,
     }
 }
 

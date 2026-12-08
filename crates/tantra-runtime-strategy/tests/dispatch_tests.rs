@@ -443,7 +443,9 @@ fn test_order_cancellation_and_otr_recording() {
         .expect("cancel should succeed");
 
     // Verify cancellation was tracked in the SEBI RiskEngine OTR tracker
-    let otr = dispatcher.risk_engine().read(|e| e.otr_for_algo(&algo_id));
+    let otr = dispatcher
+        .risk_engine()
+        .read(|e| e.otr_for_algo(&algo_id, now));
     assert!(
         otr.is_some(),
         "OTR tracker must record order operations for registered algo"
@@ -456,12 +458,10 @@ fn test_risk_refusal_halts_and_protects_broker() {
     let paper_view = paper.clone();
 
     // Simulate emergency kill-switch halt
-    let risk_engine = RiskEngine {
-        global_state: GlobalState::Halted {
-            reason: "Emergency regulatory kill switch".to_string(),
-            halted_at: Utc::now(),
-        },
-        ..Default::default()
+    let mut risk_engine = RiskEngine::default();
+    risk_engine.global_state = GlobalState::Halted {
+        reason: "Emergency regulatory kill switch".to_string(),
+        halted_at: Utc::now(),
     };
 
     let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));

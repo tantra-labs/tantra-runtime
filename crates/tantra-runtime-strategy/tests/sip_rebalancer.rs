@@ -16,6 +16,7 @@ fn bar(symbol: &str, close: i64) -> Bar {
         close: p,
         volume: Quantity::from_u64(1),
         timestamp: utc_nanos(1),
+        interval: tantra_core::Timeframe::M1,
     }
 }
 

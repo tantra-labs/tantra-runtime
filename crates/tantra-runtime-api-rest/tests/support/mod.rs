@@ -267,6 +267,7 @@ impl tantra_core::BarReader for TestBarReader {
                 .unwrap(),
                 volume: tantra_core::Quantity::try_new(rust_decimal::Decimal::from(1_000)).unwrap(),
                 timestamp: ts,
+                interval: tantra_core::Timeframe::D1,
             };
             if req.from <= ts && ts < req.to {
                 bars.push(bar);

@@ -131,6 +131,7 @@ fn intent_from_cashflow_is_queued_on_next_event() {
         close: price,
         volume: Quantity::from_u64(10),
         timestamp: ts,
+        interval: tantra_core::Timeframe::D1,
     };
     runner.on_event(&MarketEvent::Bar(bar), ts).unwrap();
     assert_eq!(runner.drain_orders().len(), 1);

@@ -58,6 +58,7 @@ fn event(kind: &str, symbol: &str, ts: u64) -> MarketEvent {
             close: Price::from_rupees("1.00").unwrap(),
             volume: Quantity::from_u64(100),
             timestamp: time,
+            interval: tantra_core::Timeframe::M1,
         }),
         "quote" => MarketEvent::Tick(Tick::Quote {
             instrument: inst,

@@ -93,10 +93,14 @@ fn engine(starting_cash: i64) -> BacktestEngine<SipBuyer> {
 fn schedule(initial: i64, installments: u16) -> CashFlowSchedule {
     CashFlowSchedule::try_new(CashFlowScheduleParts {
         initial_capital: Money::inr(Decimal::from(initial)),
-        periodic_amount: Money::inr(Decimal::from(10_000)),
+        periodic_amount: Some(Money::inr(Decimal::from(10_000))),
+        sizing: None,
         cadence: ContributionCadence::MonthlyIstDay { day: 5 },
         installments,
         start_date_ist: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+        max_installments: None,
+        contribution_end_date: None,
+        rebalance_after_sip: false,
     })
     .unwrap()
 }
@@ -121,6 +125,7 @@ fn bars(price: impl Fn(i64) -> Decimal) -> Vec<MarketEvent> {
                 close: p,
                 volume: Quantity::from_u64(1_000_000),
                 timestamp: ts,
+                interval: tantra_core::Timeframe::D1,
             }));
             i += 1;
         }

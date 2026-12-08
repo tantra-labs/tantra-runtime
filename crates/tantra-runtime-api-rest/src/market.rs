@@ -125,7 +125,10 @@ async fn with_session_summary(
 /// Converts a `tantra-feed` bar (`f64`-valued, dual `UnixNanos` timestamps) to the canonical
 /// `tantra_core::Bar` that `BarsResponse` serializes directly (ADR: the REST bars contract
 /// reuses the domain `Bar`, not a separate wire copy), at the JSON-response boundary.
-fn to_core_bar(bar: crate::market_feed::wire::Bar) -> tantra_core::Bar {
+fn to_core_bar(
+    bar: crate::market_feed::wire::Bar,
+    interval: tantra_core::Timeframe,
+) -> tantra_core::Bar {
     tantra_core::Bar {
         instrument: bar.bar_type().instrument_id().clone(),
         open: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.open()).unwrap_or_default())
@@ -143,6 +146,7 @@ fn to_core_bar(bar: crate::market_feed::wire::Bar) -> tantra_core::Bar {
         )
         .unwrap_or(tantra_core::Quantity::ZERO),
         timestamp: bar.ts_event().to_datetime(),
+        interval,
     }
 }
 
@@ -349,10 +353,18 @@ pub(crate) async fn get_bars(
         Ok(request) => request,
         Err(error) => return port_failure(error),
     };
+    let Some(interval) =
+        crate::market_feed::core_interval(crate::catalog::to_feed_spec(resolved.spec))
+    else {
+        return unprocessable(ErrorDetail::new(
+            ErrorCode::ValidationInvalidRequest,
+            "bar timeframe has no core timeframe equivalent",
+        ));
+    };
     match state.bars.read_bars(&request).await {
         Ok(bars) => match check_row_cap(bars.len(), MAX_BAR_ROWS) {
             Ok(()) => success(BarsResponse {
-                bars: bars.into_iter().map(to_core_bar).collect(),
+                bars: bars.into_iter().map(|b| to_core_bar(b, interval)).collect(),
             }),
             Err(detail) => unprocessable(detail),
         },

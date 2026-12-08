@@ -457,6 +457,7 @@ fn bar_body(ts: u64, close: f64) -> String {
         close: Price::from_rupees(&close.to_string()).unwrap(),
         volume: Quantity::from_u64(10),
         timestamp: ts_dt,
+        interval: tantra_core::Timeframe::M1,
     };
     serde_json::json!({ "bars": [bar] }).to_string()
 }

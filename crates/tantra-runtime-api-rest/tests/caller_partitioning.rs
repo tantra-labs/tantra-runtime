@@ -48,6 +48,7 @@ fn bar(ts: u64, px: f64) -> tantra_core::Bar {
         close: price,
         volume: tantra_core::Quantity::from_u64(1000),
         timestamp: chrono::DateTime::from_timestamp_nanos(ts as i64),
+        interval: tantra_core::Timeframe::M1,
     }
 }
 

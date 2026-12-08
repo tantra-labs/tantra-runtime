@@ -282,6 +282,7 @@ fn test_iccl_t1_demat_settlement_margin_holdbacks_and_double_entry_ledger() {
         close: p1,
         volume: Quantity::from_u64(10_000),
         timestamp: t1,
+        interval: tantra_core::Timeframe::D1,
     })];
 
     let mut engine_step = BacktestEngine::new(
@@ -323,6 +324,7 @@ fn test_iccl_t1_demat_settlement_margin_holdbacks_and_double_entry_ledger() {
             close: p2,
             volume: Quantity::from_u64(10_000),
             timestamp: t2,
+            interval: tantra_core::Timeframe::D1,
         }),
     ]);
 
@@ -374,6 +376,7 @@ fn test_intraday_mis_statutory_cost_rates() {
             close: p_buy,
             volume: Quantity::from_u64(5_000),
             timestamp: t1,
+            interval: tantra_core::Timeframe::D1,
         }),
         MarketEvent::Bar(Bar {
             instrument: inst.clone(),
@@ -383,6 +386,7 @@ fn test_intraday_mis_statutory_cost_rates() {
             close: p_sell,
             volume: Quantity::from_u64(5_000),
             timestamp: t2,
+            interval: tantra_core::Timeframe::D1,
         }),
     ]);
 

@@ -290,6 +290,12 @@ pub enum PortfolioError {
     TaxError(String),
     #[error("Internal error: {0}")]
     Internal(String),
+    /// Fill quantity is not a whole, representable share count.
+    #[error("Invalid fill quantity: {0}")]
+    InvalidQuantity(String),
+    /// The ledger refused the fill (invalid derived price/quantity, currency mismatch).
+    #[error("Invalid fill: {0}")]
+    InvalidFill(String),
     /// Money arithmetic across currencies (or overflow) while aggregating.
     #[error("Money error: {0}")]
     Money(#[from] tantra_core::CoreError),

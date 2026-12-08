@@ -524,10 +524,7 @@ impl TradingCalendar for NseTradingCalendar {
 
     fn session_for_date(&self, date: NaiveDate) -> Option<tantra_core::SessionWindow> {
         self.session_for_date(date)
-            .map(|sw| tantra_core::SessionWindow {
-                open: sw.open,
-                close: sw.close,
-            })
+            .map(|sw| tantra_core::SessionWindow::new(sw.open, sw.close))
     }
 
     fn holidays(&self) -> Vec<NaiveDate> {

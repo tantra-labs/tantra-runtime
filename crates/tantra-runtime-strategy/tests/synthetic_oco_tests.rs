@@ -127,6 +127,7 @@ fn make_bar(open: &str, high: &str, low: &str, close: &str, t: i64) -> Bar {
         close: price(close),
         volume: qty(1_000),
         timestamp: at(t),
+        interval: tantra_core::Timeframe::M1,
     }
 }
 
@@ -491,12 +492,10 @@ fn dispatch_bracket_halted_risk_gate_refuses_entry() {
     let paper = PaperAdapter::new(dec("1000000.00"));
     let paper_view = paper.clone();
 
-    let risk_engine = RiskEngine {
-        global_state: tantra_risk::GlobalState::Halted {
-            reason: "emergency kill switch".into(),
-            halted_at: Utc::now(),
-        },
-        ..Default::default()
+    let mut risk_engine = RiskEngine::default();
+    risk_engine.global_state = tantra_risk::GlobalState::Halted {
+        reason: "emergency kill switch".into(),
+        halted_at: Utc::now(),
     };
     let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));
     let spec = plan_to_spec(&long_plan()).expect("translates");

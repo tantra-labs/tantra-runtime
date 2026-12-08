@@ -16,7 +16,7 @@
 //!   "bars": [
 //!     {"symbol": "RELIANCE", "exchange": "NSE", "open": "100",
 //!      "high": "101", "low": "99", "close": "100.5", "volume": "1000",
-//!      "timestamp": "2026-01-15T09:15:00Z"}
+//!      "timestamp": "2026-01-15T09:15:00Z", "interval": "1m"}
 //!   ]
 //! }
 //! ```
@@ -176,6 +176,11 @@ pub fn parse_tape(path: &Path) -> Result<Tape, ErrorDetail> {
                 timestamp: DateTime::parse_from_rfc3339(&tb.timestamp)
                     .map_err(|e| err(format!("bad bar timestamp {}: {e}", tb.timestamp)))?
                     .with_timezone(&Utc),
+                interval: match tb.interval.as_deref() {
+                    Some(raw) => tantra_core::Timeframe::parse_wire(raw)
+                        .map_err(|e| err(format!("bad bar interval {raw}: {e}")))?,
+                    None => tantra_core::Timeframe::M1,
+                },
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -430,4 +435,8 @@ struct TapeBar {
     close: String,
     volume: String,
     timestamp: String,
+    /// Optional wire timeframe of the bar (`"1m"`, `"1d"`, ...); tapes without it replay as
+    /// one-minute bars.
+    #[serde(default)]
+    interval: Option<String>,
 }

@@ -42,6 +42,7 @@ fn bar(ts: u64, open: f64) -> Value {
         close: px,
         volume: tantra_core::Quantity::from_u64(1000),
         timestamp: chrono::DateTime::from_timestamp_nanos(ts as i64),
+        interval: tantra_core::Timeframe::M1,
     };
     serde_json::to_value(b).unwrap()
 }

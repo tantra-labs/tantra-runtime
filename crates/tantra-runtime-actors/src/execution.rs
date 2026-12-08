@@ -150,6 +150,25 @@ impl ExecutionActor {
         }
     }
 
+    /// Persist a broker fill (with its fee breakdown) when a database is attached.
+    async fn persist_fill(&self, fill: &tantra_core::FillReport, now: chrono::DateTime<Utc>) {
+        let Some((_, fills)) = &self.orders_db else {
+            return;
+        };
+        let fee_json = match &fill.fee_breakdown {
+            Some(b) => serde_json::to_string(b),
+            None => Ok("{}".to_string()),
+        };
+        match fee_json {
+            Ok(j) => {
+                if let Err(e) = fills.insert(fill, &j, now).await {
+                    self.persist_failed("insert fill", &e);
+                }
+            }
+            Err(e) => self.persist_failed("serialize fee breakdown", &e),
+        }
+    }
+
     async fn handle_broker_event(
         &mut self,
         account: &str,
@@ -180,26 +199,28 @@ impl ExecutionActor {
                 match res {
                     Ok(FillOutcome::Applied { state, .. }) => {
                         self.index_order(account, &fill.order_id, cid);
-                        if let Some((_, fills)) = &self.orders_db {
-                            let fee_json = match &fill.fee_breakdown {
-                                Some(b) => serde_json::to_string(b),
-                                None => Ok("{}".to_string()),
-                            };
-                            match fee_json {
-                                Ok(j) => {
-                                    if let Err(e) = fills.insert(&fill, &j, now).await {
-                                        self.persist_failed("insert fill", &e);
-                                    }
-                                }
-                                Err(e) => self.persist_failed("serialize fee breakdown", &e),
-                            }
-                        }
+                        self.persist_fill(&fill, now).await;
                         if is_terminal(state) {
                             self.broker_index.remove(account, &fill.order_id);
                         }
                         BrokerEventOutcome::FillApplied {
                             client_order_id: cid,
                             state,
+                        }
+                    }
+                    Ok(FillOutcome::LateFill {
+                        state,
+                        filled_quantity,
+                    }) => {
+                        // Cancel-vs-fill race: the OMS accounted for the fill
+                        // (quantity, VWAP, fees) but the terminal state stays.
+                        // Persist it so a restart dedupes a broker replay.
+                        warn!(fill_id = %fill.fill_id, ?state, "late fill on terminal order");
+                        self.persist_fill(&fill, now).await;
+                        BrokerEventOutcome::FillLate {
+                            client_order_id: cid,
+                            state,
+                            filled_quantity,
                         }
                     }
                     Ok(FillOutcome::Duplicate { state }) => {

@@ -829,7 +829,10 @@ impl tantra_core::BarReader for SyncBarReader {
         .map_err(feed_port_error)?;
         let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))
             .map_err(feed_port_error)?;
-        Ok(bars.into_iter().map(feed_bar_to_core).collect())
+        Ok(bars
+            .into_iter()
+            .map(|b| feed_bar_to_core(b, req.timeframe))
+            .collect())
     }
 }
 
@@ -884,7 +887,10 @@ fn to_feed_spec(timeframe: tantra_core::Timeframe) -> crate::market_feed::wire::
 
 /// Converts a feed bar (`f64`-valued, dual `UnixNanos` timestamps) to the canonical
 /// `Decimal`-valued [`tantra_core::Bar`], at the sync-port boundary.
-fn feed_bar_to_core(bar: crate::market_feed::wire::Bar) -> tantra_core::Bar {
+fn feed_bar_to_core(
+    bar: crate::market_feed::wire::Bar,
+    interval: tantra_core::Timeframe,
+) -> tantra_core::Bar {
     tantra_core::Bar {
         instrument: bar.bar_type().instrument_id().clone(),
         open: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.open()).unwrap_or_default())
@@ -902,6 +908,7 @@ fn feed_bar_to_core(bar: crate::market_feed::wire::Bar) -> tantra_core::Bar {
         )
         .unwrap_or(tantra_core::Quantity::ZERO),
         timestamp: bar.ts_event().to_datetime(),
+        interval,
     }
 }
 

@@ -110,6 +110,21 @@ pub enum CatalogError {
         /// Timeframe requested.
         timeframe: Box<str>,
     },
+    /// Timeframe string is not a recognised wire timeframe.
+    #[error("invalid timeframe `{timeframe}`: {reason}")]
+    InvalidTimeframe {
+        /// Offending timeframe string.
+        timeframe: Box<str>,
+        /// Parser failure detail.
+        reason: Box<str>,
+    },
+}
+
+fn parse_interval(timeframe: &str) -> Result<Timeframe, CatalogError> {
+    Timeframe::parse_wire(timeframe).map_err(|e| CatalogError::InvalidTimeframe {
+        timeframe: timeframe.into(),
+        reason: e.to_string().into(),
+    })
 }
 
 impl From<CatalogError> for PortError {
@@ -377,6 +392,7 @@ impl CatalogLoader {
         from: Option<DateTime<Utc>>,
         to: Option<DateTime<Utc>>,
     ) -> Result<(Vec<Bar>, LoadStats), CatalogError> {
+        let interval = parse_interval(timeframe)?;
         let resolver = self.resolver();
         if resolver.has_v3_layout() || self.data_ref.is_some() {
             if let Some(ref reference) = self.data_ref
@@ -453,6 +469,7 @@ impl CatalogLoader {
                     read_v3_cas_bars_into(
                         &path,
                         instrument,
+                        interval,
                         &matcher,
                         from,
                         to,
@@ -499,6 +516,7 @@ impl CatalogLoader {
             read_parquet_bars_into(
                 &path,
                 instrument,
+                interval,
                 from,
                 to,
                 &mut last_ts,
@@ -557,8 +575,9 @@ impl CatalogLoader {
                 .as_deref()
                 .unwrap_or("1d")
                 .to_ascii_lowercase();
+            let interval = parse_interval(&tf_key)?;
             let tf_map = grouped.entry(tf_key).or_default();
-            read_v3_cas_all_bars_into(&path, &entry, &uid_to_id, tf_map)?;
+            read_v3_cas_all_bars_into(&path, &entry, &uid_to_id, interval, tf_map)?;
         }
 
         for inst_map in grouped.values_mut() {
@@ -1016,6 +1035,7 @@ fn collect_v3_file_instruments(
 fn read_v3_cas_bars_into(
     path: &Path,
     instrument: &InstrumentId,
+    interval: Timeframe,
     matcher: &InstrumentMatcher,
     from: Option<DateTime<Utc>>,
     to: Option<DateTime<Utc>>,
@@ -1061,6 +1081,7 @@ fn read_v3_cas_bars_into(
             path,
             &batch,
             instrument,
+            interval,
             Some(matcher),
             from,
             to,
@@ -1076,6 +1097,7 @@ fn read_v3_cas_all_bars_into(
     path: &Path,
     entry: &ManifestEntry,
     uid_to_id: &HashMap<String, InstrumentId>,
+    interval: Timeframe,
     out_map: &mut BTreeMap<InstrumentId, Vec<Bar>>,
 ) -> Result<(), CatalogError> {
     let file = File::open(path).map_err(|source| CatalogError::Io {
@@ -1243,6 +1265,7 @@ fn read_v3_cas_all_bars_into(
                 close,
                 volume,
                 timestamp,
+                interval,
             };
             if let Some(vec) = out_map.get_mut(&id) {
                 if let Some(last) = vec.last_mut()
@@ -1376,9 +1399,11 @@ fn raw_ts_to_utc(raw: i64, dt_type: &DataType) -> Option<DateTime<Utc>> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_parquet_bars_into(
     path: &Path,
     instrument: &InstrumentId,
+    interval: Timeframe,
     from: Option<DateTime<Utc>>,
     to: Option<DateTime<Utc>>,
     last_ts: &mut Option<DateTime<Utc>>,
@@ -1408,7 +1433,9 @@ fn read_parquet_bars_into(
             path: path.to_path_buf(),
             source: Box::new(source),
         })?;
-        append_batch_bars(path, &batch, instrument, None, from, to, last_ts, out)?;
+        append_batch_bars(
+            path, &batch, instrument, interval, None, from, to, last_ts, out,
+        )?;
     }
     Ok(())
 }
@@ -1418,6 +1445,7 @@ fn append_batch_bars(
     path: &Path,
     batch: &RecordBatch,
     instrument: &InstrumentId,
+    interval: Timeframe,
     matcher: Option<&InstrumentMatcher>,
     from: Option<DateTime<Utc>>,
     to: Option<DateTime<Utc>>,
@@ -1559,6 +1587,7 @@ fn append_batch_bars(
             close,
             volume,
             timestamp,
+            interval,
         });
     }
 

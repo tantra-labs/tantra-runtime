@@ -101,7 +101,13 @@ impl MisSquareOffManager {
         let local_date = local_time.date_naive();
         let local_time_only = local_time.time();
 
-        let session = self.calendar.session_for_date(local_date)?;
+        // Square-off is keyed to the regular continuous session, not the
+        // pre-open / auction / special windows.
+        let session = self
+            .calendar
+            .sessions_for_date(local_date)
+            .into_iter()
+            .find(|s| s.kind == tantra_core::SessionKind::Regular)?;
         let close = session.close;
 
         // Square-off starts `offset` minutes before session close.

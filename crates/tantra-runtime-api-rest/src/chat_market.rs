@@ -330,6 +330,7 @@ impl MarketReader for FeedMarketReader {
                 close: Price::try_new(to_decimal(b.close())).unwrap_or(Price::ZERO),
                 volume: Quantity::try_new(to_decimal(b.volume())).unwrap_or(Quantity::ZERO),
                 timestamp: b.ts_event().to_datetime(),
+                interval: tantra_core::Timeframe::D1,
             })
             .collect();
 

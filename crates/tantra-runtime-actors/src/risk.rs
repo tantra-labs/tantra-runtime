@@ -220,7 +220,7 @@ impl RiskActor {
                         m.record_risk_evaluation(&request, eval_duration, true, None);
                         if let Some(otr) = self
                             .risk_engine
-                            .read(|e| e.otr_for_algo(request.algo_id.as_str()))
+                            .read(|e| e.otr_for_algo(request.algo_id.as_str(), Utc::now()))
                         {
                             if let Some(val) = otr.to_f64() {
                                 m.update_otr(
@@ -299,7 +299,10 @@ impl RiskActor {
                         .with(|e| e.record_cancellation(&algo_id, Utc::now()));
                     if let Some(ref m) = self.metrics {
                         m.record_cancellation(&algo_id, "ALL");
-                        if let Some(otr) = self.risk_engine.read(|e| e.otr_for_algo(&algo_id)) {
+                        if let Some(otr) = self
+                            .risk_engine
+                            .read(|e| e.otr_for_algo(&algo_id, Utc::now()))
+                        {
                             if let Some(val) = otr.to_f64() {
                                 m.update_otr(&algo_id, "ALL", val);
                             }
@@ -317,7 +320,7 @@ impl RiskActor {
                         m.record_fill(&fill);
                         if let Some(otr) = self
                             .risk_engine
-                            .read(|e| e.otr_for_algo(fill.algo_id.as_str()))
+                            .read(|e| e.otr_for_algo(fill.algo_id.as_str(), fill.timestamp))
                         {
                             if let Some(val) = otr.to_f64() {
                                 m.update_otr(fill.algo_id.as_str(), fill.instrument.symbol(), val);

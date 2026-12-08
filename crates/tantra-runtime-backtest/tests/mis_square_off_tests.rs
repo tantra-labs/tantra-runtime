@@ -31,6 +31,7 @@ fn bar(inst: &InstrumentId, close: &str, ts: DateTime<Utc>) -> Bar {
         close: price,
         volume: Quantity::from_u64(1_000),
         timestamp: ts,
+        interval: tantra_core::Timeframe::M1,
     }
 }
 
