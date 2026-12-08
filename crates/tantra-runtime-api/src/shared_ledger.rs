@@ -7,7 +7,7 @@
 //! thread-safe, cloneable handle that `AppState` holds.
 //!
 //! The repository trait objects the chat adapters read through
-//! ([`LedgerPortfolioReader::new`]) are built from clones of the same [`Arc`], so
+//! (`LedgerPortfolioReader::new`) are built from clones of the same [`Arc`], so
 //! `accounts`/`positions`/`orders`/`ledger` always agree with each other and with
 //! whatever the runtime has recorded through [`SharedLedger::record_order`] /
 //! [`SharedLedger::record_fill`].

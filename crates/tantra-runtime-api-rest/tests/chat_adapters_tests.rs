@@ -22,7 +22,7 @@ use tantra_ledger::repository::{
     InMemoryOrderRepository, InMemoryPositionRepository, OrderRecord, OrderRepository,
     PositionRepository,
 };
-use tantra_runtime_api::chat_adapters::{
+use tantra_runtime_api_rest::chat_adapters::{
     LedgerPortfolioReader, RuntimeMarketReader, RuntimeSnapshotSource,
 };
 

@@ -2,12 +2,13 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+use crate::chat_adapters::LedgerPortfolioReader;
 use tantra_agent_chat::ToolRegistry;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertWriter};
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::PortfolioReader;
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_api::{LedgerPortfolioReader, SharedLedger};
+use tantra_runtime_api::SharedLedger;
 
 use crate::AppState;
 use crate::chat::jobs_registry;

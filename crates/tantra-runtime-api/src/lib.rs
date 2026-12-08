@@ -16,7 +16,6 @@
 
 pub mod cache;
 pub mod capabilities;
-pub mod chat_adapters;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod experimental_analysis;
@@ -41,7 +40,6 @@ pub mod wire;
 
 pub use cache::{CacheKey, CachedResult, ResultCache, canonical_json_bytes};
 pub use capabilities::{Capabilities, CapabilityManifest};
-pub use chat_adapters::{LedgerPortfolioReader, RuntimeMarketReader, RuntimeSnapshotSource};
 pub use experimental_analysis::{
     AnalogEpisode, AssetClassCatalogGroup, CatalogInstrumentEntry, CycleProgressAnalysis,
     CycleProgressDecile, DailyOhlcRow, DailyOhlcSummary, DataSourceStatus, EventStudyRow,

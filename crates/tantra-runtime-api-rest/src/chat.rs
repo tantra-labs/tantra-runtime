@@ -3,7 +3,7 @@
 //! Bridges the `tantra-agent-chat` conversational engine (session/turn/event model) to this
 //! server over a WebSocket, backed by `tantra-agent-llm`'s local Candle-GGUF provider (or an
 //! OpenAI/Ollama-compatible fallback) and the read-only tool ports in
-//! `tantra_runtime_api::chat_adapters`.
+//! `crate::chat_adapters`.
 //!
 //! `GET /ws/chat?workspace=<id>[&thread_id=<uuid>]` scopes the session to that workspace
 //! ([`ChatQuery`]) — without `thread_id`, connecting again with the same `workspace` resumes its
@@ -20,7 +20,7 @@
 //!   in-memory (`InMemorySessionStore`) and a server restart loses them.
 //! - Portfolio-backed tools read through [`CallerPortfolioReader`] (docs/gaps/0040 item 3): each
 //!   chat session sees only its caller's paper-ledger account (from the shared ledger, the real
-//!   `POST /orders`/fill flow, via [`LedgerPortfolioReader`]) plus that caller's stored
+//!   `POST /orders`/fill flow, via [`LedgerPortfolioReader`](crate::chat_adapters::LedgerPortfolioReader)) plus that caller's stored
 //!   portfolios. The WebSocket binds the session to its caller in [`SessionCallers`]; an
 //!   unbound session (e.g. ACP, which runs turns without a session id) is refused.
 //!

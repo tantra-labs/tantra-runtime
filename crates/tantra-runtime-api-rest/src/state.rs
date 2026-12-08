@@ -240,7 +240,7 @@ pub struct AppState {
     /// The process-scoped ledger repositories (docs/gaps/0006 design decision): the in-memory
     /// `tantra-ledger` account/position/order/ledger repositories plus a FIFO matched-lot
     /// history, populated from the real order/fill flow and read by the chat portfolio/tax
-    /// tools through [`LedgerPortfolioReader`](tantra_runtime_api::LedgerPortfolioReader). An
+    /// tools through [`LedgerPortfolioReader`](crate::chat_adapters::LedgerPortfolioReader). An
     /// empty handle genuinely means "no trading activity in this process" — it is never
     /// fabricated data.
     pub shared_ledger: Arc<tantra_runtime_api::SharedLedger>,

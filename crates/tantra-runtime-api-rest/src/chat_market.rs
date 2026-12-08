@@ -48,7 +48,7 @@ use tantra_market_store::{
 };
 use tantra_risk::SharedRiskEngine;
 
-/// Bar-count cap shared with `tantra_runtime_api::chat_adapters::RuntimeMarketReader`.
+/// Bar-count cap shared with `crate::chat_adapters::RuntimeMarketReader`.
 const MAX_BAR_CAP: usize = 500;
 
 fn to_decimal(x: f64) -> Decimal {

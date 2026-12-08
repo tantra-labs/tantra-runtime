@@ -17,7 +17,8 @@ use tantra_ledger::{
     AccountRecord, AccountRepository, LedgerRepository, OrderRecord, OrderRepository,
     PositionRepository,
 };
-use tantra_runtime_api::{LedgerPortfolioReader, SharedLedger};
+use tantra_runtime_api::SharedLedger;
+use tantra_runtime_api_rest::chat_adapters::LedgerPortfolioReader;
 
 fn acct() -> AccountId {
     AccountId::from("rest-api")
