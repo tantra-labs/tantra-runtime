@@ -241,3 +241,22 @@ fn ledger_repository_posts_and_reads_balances() {
         Money::inr(dec!(5000))
     );
 }
+
+#[test]
+fn shared_ledger_account_versioning_conflicts_on_stale_write() {
+    use tantra_ledger::DomainError;
+    let mut ledger = SharedLedger::new();
+    let id = acct();
+    assert_eq!(ledger.account_version(&id).unwrap(), 0);
+    assert_eq!(
+        ledger.save_account_expecting(&account_record(), 0).unwrap(),
+        1
+    );
+    let err = ledger
+        .save_account_expecting(&account_record(), 0)
+        .unwrap_err();
+    assert!(
+        matches!(err, DomainError::ConcurrencyConflict(_)),
+        "{err:?}"
+    );
+}

@@ -29,7 +29,7 @@ use tantra_ledger::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryAccountRepository,
     InMemoryLedgerRepository, InMemoryOrderRepository, InMemoryPositionRepository,
     JournalTransaction, LedgerRepository, MatchedLot, OrderRecord, OrderRepository, PositionRecord,
-    PositionRepository, TaxLot, TransactionId,
+    PositionRepository, RecordVersion, TaxLot, TransactionId,
 };
 
 /// One fully closed (matched-away) tax lot as recorded by [`SharedLedger::record_fill`],
@@ -263,6 +263,24 @@ impl AccountRepository for SharedLedger {
             .save_account(account)
     }
 
+    fn account_version(&self, id: &AccountId) -> Result<RecordVersion, DomainError> {
+        self.accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .account_version(id)
+    }
+
+    fn save_account_expecting(
+        &mut self,
+        account: &AccountRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        self.accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .save_account_expecting(account, expected_version)
+    }
+
     fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError> {
         self.accounts
             .lock()
@@ -307,6 +325,24 @@ impl OrderRepository for SharedLedger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .save_order(record)
+    }
+
+    fn order_version(&self, id: &ClientOrderId) -> Result<RecordVersion, DomainError> {
+        self.orders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .order_version(id)
+    }
+
+    fn save_order_expecting(
+        &mut self,
+        record: &OrderRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        self.orders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .save_order_expecting(record, expected_version)
     }
 
     fn list_active_orders(&self, algo_id: &AlgoId) -> Result<Vec<OrderRecord>, DomainError> {

@@ -23,6 +23,12 @@ Memory grows O(fills x positions) per day and the history is not persisted, so p
 
 **Verification**: proptest in `crates/tantra-runtime-actors/tests/` on fill sequences asserting bounded memory and quantity round-trip; test for the invalid-quantity error; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
 
+## Progress (2026-12-08)
+
+- Item 2 done: fractional/overflowing quantities are rejected with `PortfolioError::InvalidQuantity` (no more `unwrap_or(0)`); ledger refusals map to `PortfolioError::InvalidFill`.
+- Item 3 done: no `unwrap` on the `"default"` account.
+- Item 1 partial: each history entry now stores only the traded instrument's `HeldPosition` instead of the whole `AccountState` (O(fills), not O(fills x positions)). Still open: bound/persist the history (ring or `PortfolioEvent` log via `tantra-runtime-persistence`; the ledger `PortfolioState::{apply, from_events, to_snapshot}` from `tantra-ledger` gap 0019 are the building blocks).
+
 ## Related
 
 - Closed `tantra-runtime` gap 0017 (per-caller paper accounts); [0021](0021-durable-trading-state.md) (persistence).

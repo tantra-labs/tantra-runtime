@@ -18,7 +18,7 @@ use tantra_core::{AccountId, AlgoId, ClientOrderId, Currency, FillReport, Money,
 use tantra_ledger::repository::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryLedgerRepository,
     InMemoryPositionRepository, JournalTransaction, LedgerRepository, OrderRecord, OrderRepository,
-    PositionRecord, PositionRepository,
+    PositionRecord, PositionRepository, RecordVersion,
 };
 use tantra_ledger::{MatchedLot, TaxLot};
 
@@ -31,7 +31,7 @@ use crate::traders::{TraderStore, TraderStoreError};
 #[derive(Debug, Clone)]
 pub struct SqlxOrderStore {
     db: Database,
-    cache: Arc<RwLock<HashMap<ClientOrderId, OrderRecord>>>,
+    cache: Arc<RwLock<HashMap<ClientOrderId, (OrderRecord, RecordVersion)>>>,
 }
 
 impl SqlxOrderStore {
@@ -100,7 +100,7 @@ impl OrderRepository for SqlxOrderStore {
             .cache
             .read()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        Ok(guard.get(id).cloned())
+        Ok(guard.get(id).map(|(r, _)| r.clone()))
     }
 
     fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
@@ -108,8 +108,40 @@ impl OrderRepository for SqlxOrderStore {
             .cache
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        guard.insert(record.client_order_id, record.clone());
+        let next = guard.get(&record.client_order_id).map_or(1, |(_, v)| v + 1);
+        guard.insert(record.client_order_id, (record.clone(), next));
         Ok(())
+    }
+
+    fn order_version(&self, id: &ClientOrderId) -> Result<RecordVersion, DomainError> {
+        let guard = self
+            .cache
+            .read()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        Ok(guard.get(id).map_or(0, |(_, v)| *v))
+    }
+
+    /// Cache-level optimistic concurrency (the check and write happen under
+    /// one lock). The relational `orders` row has no version column yet:
+    /// `tantra-runtime/docs/gaps/0057-durable-record-versions.md`.
+    fn save_order_expecting(
+        &mut self,
+        record: &OrderRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let mut guard = self
+            .cache
+            .write()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        let current = guard.get(&record.client_order_id).map_or(0, |(_, v)| *v);
+        if current != expected_version {
+            return Err(DomainError::ConcurrencyConflict(format!(
+                "order {}: expected version {expected_version}, current is {current}",
+                record.client_order_id
+            )));
+        }
+        guard.insert(record.client_order_id, (record.clone(), current + 1));
+        Ok(current + 1)
     }
 
     fn list_active_orders(&self, algo_id: &AlgoId) -> Result<Vec<OrderRecord>, DomainError> {
@@ -119,6 +151,7 @@ impl OrderRepository for SqlxOrderStore {
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
         let mut active: Vec<_> = guard
             .values()
+            .map(|(o, _)| o)
             .filter(|o| o.is_active() && o.algo_id.as_ref() == Some(algo_id))
             .cloned()
             .collect();
@@ -216,7 +249,7 @@ impl PositionRepository for SqlxPositionStore {
 #[derive(Debug, Clone)]
 pub struct SqlxAccountStore {
     db: Database,
-    cache: Arc<RwLock<HashMap<AccountId, AccountRecord>>>,
+    cache: Arc<RwLock<HashMap<AccountId, (AccountRecord, RecordVersion)>>>,
 }
 
 impl SqlxAccountStore {
@@ -262,7 +295,7 @@ impl AccountRepository for SqlxAccountStore {
             .cache
             .read()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        Ok(guard.get(id).cloned())
+        Ok(guard.get(id).map(|(a, _)| a.clone()))
     }
 
     fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError> {
@@ -270,8 +303,39 @@ impl AccountRepository for SqlxAccountStore {
             .cache
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        guard.insert(account.account_id.clone(), account.clone());
+        let next = guard.get(&account.account_id).map_or(1, |(_, v)| v + 1);
+        guard.insert(account.account_id.clone(), (account.clone(), next));
         Ok(())
+    }
+
+    fn account_version(&self, id: &AccountId) -> Result<RecordVersion, DomainError> {
+        let guard = self
+            .cache
+            .read()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        Ok(guard.get(id).map_or(0, |(_, v)| *v))
+    }
+
+    /// Cache-level optimistic concurrency; see
+    /// `tantra-runtime/docs/gaps/0057-durable-record-versions.md`.
+    fn save_account_expecting(
+        &mut self,
+        account: &AccountRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let mut guard = self
+            .cache
+            .write()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        let current = guard.get(&account.account_id).map_or(0, |(_, v)| *v);
+        if current != expected_version {
+            return Err(DomainError::ConcurrencyConflict(format!(
+                "account {}: expected version {expected_version}, current is {current}",
+                account.account_id
+            )));
+        }
+        guard.insert(account.account_id.clone(), (account.clone(), current + 1));
+        Ok(current + 1)
     }
 
     fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError> {
@@ -279,7 +343,7 @@ impl AccountRepository for SqlxAccountStore {
             .cache
             .read()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        let mut list: Vec<_> = guard.values().cloned().collect();
+        let mut list: Vec<_> = guard.values().map(|(a, _)| a.clone()).collect();
         list.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         Ok(list)
     }

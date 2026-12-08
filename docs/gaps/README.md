@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0057](0057-durable-record-versions.md) | Optimistic-concurrency record versions exist only in the in-process cache; no version column on `orders`/`traders` | `tantra-runtime-persistence` (`domain_stores.rs`) | Open (2026-12-08), medium |
 | [0056](0056-parameterized-portfolio-backtest-and-rebalance-api.md) | Parameterized portfolio strategy backtest, rich series response, `POST /portfolios/{id}/rebalance`, and `MAX_BASKET_ORDERS` > 20 | `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-strategy`, `tantra-runtime-backtest`, consumer `tantra-ui-web` gap 0093 | Open (2026-12-04), high; paired with `tantra-core` 0014, `tantra-ledger` 0027, `tantra-strategies` 0021 |
 | [0055](0055-live-order-gateway-for-python-strategies.md) | No live order gateway (cancel / open_orders / positions / drain_events) for Python `LiveContext` hosts | `tantra-runtime-api-rest`, consumer `tantra-strategies` gap 0009, `tantra-ffi` | Open (2026-12-03), medium; root gap 0013 |
 | [0054](0054-risk-reference-verification.md) | Risk reference-data loader (0039) never verified against real NSE data; freeze-wins test, F&O dynamic band and daily ingest owed | `tantra-runtime-api-rest` (`risk_reference`), provider `tantra-data` | Open (2026-12-03), medium, verification; root gap 0013 |
