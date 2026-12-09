@@ -110,7 +110,7 @@ fn order_record(status: tantra_core::OrderStatus) -> OrderRecord {
     OrderRecord {
         client_order_id: tantra_core::ClientOrderId::from_uuid(uuid::Uuid::from_u128(7)),
         broker_order_id: None,
-        algo_id: None,
+        algo_id: Some(tantra_core::AlgoId::new("algo_v")),
         account_id: AccountId::new("A1"),
         instrument: InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         side: OrderSide::Buy,
@@ -157,6 +157,55 @@ async fn durable_order_versions_reject_stale_writers() {
         s2.durable_order_version(&ghost.client_order_id)
             .await
             .unwrap(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stale_zero_writer_cannot_clobber_existing_account() {
+    let (a, b, dir) = shared_file_db().await;
+    let (s1, s2) = (SqlxAccountStore::new(&a), SqlxAccountStore::new(&b));
+    assert_eq!(
+        s1.save_account_expecting_durable(&account("10"), 0)
+            .await
+            .unwrap(),
+        1
+    );
+    let err = s2
+        .save_account_expecting_durable(&account("999"), 0)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, DomainError::ConcurrencyConflict(_)),
+        "{err:?}"
+    );
+    let cap: String = match &a {
+        Database::Sqlite(p) => {
+            sqlx::query_scalar("SELECT capital FROM traders WHERE client_id = 'A1'")
+                .fetch_one(p)
+                .await
+                .unwrap()
+        }
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        cap.parse::<rust_decimal::Decimal>().unwrap(),
+        "10".parse().unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn order_without_algo_id_is_rejected_not_fabricated() {
+    let (a, _b, dir) = shared_file_db().await;
+    let s = SqlxOrderStore::new(&a);
+    let mut rec = order_record(tantra_core::OrderStatus::PendingNew);
+    rec.algo_id = None;
+    let err = s.save_order_expecting_durable(&rec, 0).await.unwrap_err();
+    assert!(matches!(err, DomainError::Validation(_)), "{err:?}");
+    assert_eq!(
+        s.durable_order_version(&rec.client_order_id).await.unwrap(),
         0
     );
     let _ = std::fs::remove_dir_all(&dir);

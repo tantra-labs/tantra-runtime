@@ -52,11 +52,11 @@ impl SqlxOrderStore {
     pub async fn persist_to_db(&self, record: &OrderRecord) -> Result<(), OrderStoreError> {
         let store = OrderStore::new(&self.db);
         let cid = record.client_order_id.to_string();
-        let algo_id = record
-            .algo_id
-            .as_ref()
-            .map(|a| a.as_str())
-            .unwrap_or("default");
+        let algo_id = record.algo_id.as_ref().map(|a| a.as_str()).ok_or_else(|| {
+            OrderStoreError::NotFound(format!(
+                "order {cid} has no algo_id; refusing to invent one"
+            ))
+        })?;
         let client_id = record.account_id.as_str();
 
         // Rebuild from the stored id column; never mint a new id here.
@@ -125,11 +125,11 @@ impl SqlxOrderStore {
         if expected_version == 0 {
             let store = OrderStore::new(&self.db);
             let client_order_id = uuid::Uuid::parse_str(&cid).map_err(|e| storage(&e))?;
-            let algo_id = record
-                .algo_id
-                .as_ref()
-                .map(|a| a.as_str())
-                .unwrap_or("default");
+            let algo_id = record.algo_id.as_ref().map(|a| a.as_str()).ok_or_else(|| {
+                DomainError::Validation(format!(
+                    "order {cid} has no algo_id; the durable orders row requires one"
+                ))
+            })?;
             let mut req = tantra_core::OrderRequest::with_id(
                 client_order_id,
                 record.instrument.clone(),
@@ -395,11 +395,44 @@ impl SqlxAccountStore {
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
         let storage = |e: &dyn std::fmt::Display| DomainError::Storage(e.to_string());
-        if expected_version == 0 {
-            self.persist_to_db(account).await.map_err(|e| storage(&e))?;
-        }
         let client_id = account.account_id.as_str();
         let capital = account.cash.amount().to_string();
+        if expected_version == 0 {
+            // Insert-if-absent only: never overwrites an existing row, so a stale writer
+            // cannot clobber capital before the compare-and-set below decides.
+            let algo_id = account
+                .algo_id
+                .as_ref()
+                .map(|a| a.as_str())
+                .unwrap_or(client_id);
+            match &self.db {
+                Database::Postgres(pool) => sqlx::query(
+                    "INSERT INTO traders (client_id, algo_id, risk_profile, capital, created_at, \
+                     updated_at) VALUES ($1, $2, 'institutional', $3::DECIMAL, $4, $4) \
+                     ON CONFLICT (client_id) DO NOTHING",
+                )
+                .bind(client_id)
+                .bind(algo_id)
+                .bind(&capital)
+                .bind(account.updated_at)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+                Database::Sqlite(pool) => sqlx::query(
+                    "INSERT INTO traders (client_id, algo_id, risk_profile, capital, created_at, \
+                     updated_at) VALUES ($1, $2, 'institutional', $3, $4, $4) \
+                     ON CONFLICT (client_id) DO NOTHING",
+                )
+                .bind(client_id)
+                .bind(algo_id)
+                .bind(&capital)
+                .bind(account.updated_at)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+            }
+            .map_err(|e| storage(&e))?;
+        }
         let affected = match &self.db {
             Database::Postgres(pool) => sqlx::query(
                 "UPDATE traders SET capital = $1::DECIMAL, updated_at = $2, \
@@ -417,7 +450,7 @@ impl SqlxAccountStore {
                      version = version + 1 WHERE client_id = $3 AND version = $4",
             )
             .bind(&capital)
-            .bind(account.updated_at.to_rfc3339())
+            .bind(account.updated_at)
             .bind(client_id)
             .bind(expected_version as i64)
             .execute(pool)

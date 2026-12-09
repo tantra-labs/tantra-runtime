@@ -2,7 +2,9 @@
 //!
 //! Pending order placements survive a restart: rows carry wall-clock timestamps (not `Instant`),
 //! the request body is an opaque JSON string owned by the API layer, and the pending count is
-//! bounded by an atomic insert-if-room statement so concurrent replicas cannot overfill it.
+//! bounded by a single insert-if-room statement. The bound is exact on SQLite (writes are
+//! serialised) and best-effort across PostgreSQL replicas: under READ COMMITTED two concurrent
+//! transactions may both observe room, so the cap can be exceeded by at most the replica count.
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;

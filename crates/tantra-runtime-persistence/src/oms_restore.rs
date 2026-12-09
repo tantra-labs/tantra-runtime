@@ -56,6 +56,14 @@ pub enum OmsRestoreError {
         /// The offending column.
         field: &'static str,
     },
+    /// Persisted columns parse but do not form a consistent order entry.
+    #[error("order {client_order_id}: inconsistent order entry: {detail}")]
+    InconsistentOrder {
+        /// Client order id as stored.
+        client_order_id: String,
+        /// Underlying rejection detail.
+        detail: String,
+    },
     /// The state machine refused a restored entry.
     #[error("cannot register restored order: {0}")]
     Register(#[from] TransitionError),
@@ -210,7 +218,10 @@ fn restore_entry(
             .map(|f| f.trade_id.clone())
             .collect::<BTreeSet<_>>(),
     })
-    .map_err(|_| corrupt("inconsistent order entry"))
+    .map_err(|e| OmsRestoreError::InconsistentOrder {
+        client_order_id: row.client_order_id.clone(),
+        detail: e.to_string(),
+    })
 }
 
 /// `FillStore::insert` promotes an order to `filled` but never records

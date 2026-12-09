@@ -133,7 +133,6 @@ fn put_opt(h: &mut Sha256, s: Option<&str>) {
 }
 
 /// Length-prefixed, field-ordered SHA-256 over the previous hash and the row fields.
-#[allow(clippy::too_many_arguments)]
 fn chain_hash(prev_hash: &str, r: &AuditLedgerRecord) -> String {
     let mut h = Sha256::new();
     put(&mut h, prev_hash);

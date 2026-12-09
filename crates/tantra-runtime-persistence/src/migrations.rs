@@ -16,6 +16,22 @@ pub enum MigrationError {
     /// Database error from sqlx.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+    /// An applied version carries a different name than the embedded migration with that
+    /// version (migrations were renumbered). Applying on top would silently skip schema
+    /// changes, so the runner fails closed.
+    #[error(
+        "migration drift at version {version}: database recorded '{applied}' but this build \
+         embeds '{embedded}'; the database predates a migration renumbering and must be \
+         upgraded manually (export, recreate from migrations, re-import) before starting"
+    )]
+    Drift {
+        /// Drifted version number.
+        version: i64,
+        /// Name recorded in `schema_migrations`.
+        applied: String,
+        /// Name embedded in this build.
+        embedded: String,
+    },
 }
 
 /// Outcome returned by [`connect_and_migrate`].
@@ -262,12 +278,26 @@ async fn ensure_schema_migrations(db: &Database) -> Result<(), MigrationError> {
 
 /// Return all currently applied versions in ascending order.
 async fn applied_versions(db: &Database) -> Result<Vec<i64>, MigrationError> {
-    crate::with_executor!(db, |ex| {
-        sqlx::query_scalar::<_, i64>("SELECT version FROM schema_migrations ORDER BY version ASC")
-            .fetch_all(ex)
-            .await
-    })
-    .map_err(Into::into)
+    let rows: Vec<(i64, String)> = crate::with_executor!(db, |ex| {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT version, name FROM schema_migrations ORDER BY version ASC",
+        )
+        .fetch_all(ex)
+        .await
+    })?;
+    let embedded = migrations_for(db);
+    for (version, name) in &rows {
+        if let Some(m) = embedded.iter().find(|m| m.version == *version)
+            && m.name != name
+        {
+            return Err(MigrationError::Drift {
+                version: *version,
+                applied: name.clone(),
+                embedded: m.name.to_string(),
+            });
+        }
+    }
+    Ok(rows.into_iter().map(|(v, _)| v).collect())
 }
 
 /// Apply every pending migration version in order.
