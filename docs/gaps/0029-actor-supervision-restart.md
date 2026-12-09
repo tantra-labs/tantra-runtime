@@ -4,26 +4,23 @@
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0013](../plans/0013-engine-design-review-2026-11.md)
 
+## Progress (2026-12-09)
+
+Done in `crates/tantra-runtime-actors/src/supervisor.rs`: each actor sits behind a `Mailbox` (stable bounded front sender plus relay into the current actor's private channel), so a restarted actor gets a fresh receiver while peer senders stay valid; a monitor task owns the handles in a `JoinSet`, restarts failures with exponential backoff and a maximum restart intensity (`SupervisionPolicy`), `AllForOne` restarts siblings, a crash of the risk or execution actor halts trading globally until both are alive again (given up and left halted when the intensity is exceeded), `RiskActor` keeps its in-flight ack set across restarts (`with_in_flight`) next to the shared `SharedRiskEngine`, `shutdown_gracefully` returns a typed `ShutdownError` and aborts stuck actors, and `kill_actor` provides the chaos hook. Tests: `tests/supervision_tests.rs` (6).
+
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-actors/src/supervisor.rs:347` `restart_actor_handle` only swaps a `JoinHandle` and increments counters. Nothing awaits the handles or detects an actor exit; the only callers are `crates/tantra-runtime-actors/tests/actor_runtime_tests.rs:277,287` with dummy handles.
-- `crates/tantra-runtime-actors/src/supervisor.rs:78-95`: actors own their `mpsc::Receiver` and are moved into `tokio::spawn`. After a panic the receiver and its queued messages are gone, so a "restart" cannot reuse the same channels.
-- `RestartStrategy::AllForOne` (`crates/tantra-runtime-actors/src/supervisor.rs:364-374`) is identical to `OneForOne`; siblings are not restarted.
-- `crates/tantra-runtime-actors/src/supervisor.rs:276-331` `shutdown_gracefully` returns `Result<(), String>` and on timeout only logs; handles are not aborted.
-
-## Why
-
-A panic in `RiskActor` (for example inside `check_order`) leaves a dead risk channel. Every order then fails with an "unreachable"-style error, there is no auto-recovery and no halt-on-crash, and halted-algo state held inside `RiskEngine` is lost. A supervisor that does not supervise gives false assurance in a live-trading runtime.
+- `ExecutionActor` restarts empty: its OMS and order index are not snapshotted or restored by the supervisor (`restore_oms` / `with_restored` exist but the spawner does not call them).
+- Messages already inside a dead actor's private channel are lost (their `reply_to` drops, so callers fail closed).
+- The supervisor is still not linked into a production binary (root plan 0019 §4.2).
+- `spawn_with_*` take the strategy by value, so the strategy actor is only restartable through `Supervisor::spawn` with a factory.
 
 ## How to close it
 
-1. Add a `Supervisor::run()` task that selects over a `JoinSet` of actor handles, with exponential backoff and a maximum restart intensity.
-2. Change ownership: the supervisor owns the `Sender`s and a factory `Fn() -> (Actor, Receiver)` per actor, so a restarted actor gets a fresh receiver while senders held by peers stay valid. When the RiskActor is rebuilt, hand the new instance the existing in-flight ack set (today per actor: `RiskActor.in_flight`, gap 0030 closure `0875db1`) as well as the shared `SharedRiskEngine`, so a retry of an order whose outcome is still unknown stays a refused duplicate across restarts.
-3. Add a state-snapshot trait (`RiskEngine` halts, OMS) persisted via `tantra-runtime-persistence` (see [0021](0021-durable-trading-state.md)) (done for the shared gate: `RiskSnapshotStore`, `afbb9e9`).
-4. Fail closed: a crash of the risk or execution actor triggers a global halt until recovery succeeds.
-5. Replace `Result<(), String>` with a typed `SupervisorError`/`ShutdownError`; abort handles on shutdown timeout. `AllForOne` must restart siblings.
+1. Persist and restore OMS state across an `ExecutionActor` restart (via `tantra-runtime-persistence`, see [0021](0021-durable-trading-state.md)) and call it from the execution spawner.
+2. Link the supervisor into the composition root ([0053](0053-live-execution-composition-root.md)).
 
-**Verification**: chaos tests in `crates/tantra-runtime-actors/tests/` that kill each actor and assert restart, halt-on-crash and state recovery; `AllForOne` sibling-restart test; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
+**Verification**: restart test that kills the execution actor with open orders and asserts the restored OMS; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
 
 ## Related
 

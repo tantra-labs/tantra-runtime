@@ -255,7 +255,7 @@ async fn test_market_data_backpressure_policies() {
 }
 
 #[tokio::test]
-async fn test_supervisor_restart_strategies() {
+async fn test_supervisor_restart_strategy_is_switchable() {
     let inst = InstrumentId::try_new(Exchange::Nse, "SBIN").unwrap();
     let strategy = SimpleBreakoutStrategy {
         symbol: inst.clone(),
@@ -265,34 +265,22 @@ async fn test_supervisor_restart_strategies() {
     let risk_engine = SharedRiskEngine::new(RiskEngine::default());
     let broker = Arc::new(MockBrokerExecutor::accept_all());
 
-    let mut supervisor = Supervisor::spawn_with_strategy(
+    let supervisor = Supervisor::spawn_with_strategy(
         strategy,
         risk_engine,
         broker,
         32,
         RestartStrategy::OneForOne,
     );
-
-    assert_eq!(supervisor.restart_strategy(), &RestartStrategy::OneForOne);
-
-    // Test OneForOne restart of market data
-    let dummy_handle = tokio::spawn(async { ActorStatus::Running });
-    supervisor.restart_actor_handle("market_data", dummy_handle);
-    let (md_r, strat_r, _risk_r, _exec_r) = supervisor.restart_counts();
-    assert_eq!(md_r, 1);
-    assert_eq!(strat_r, 0);
-
-    // Switch strategy to AllForOne
+    assert_eq!(supervisor.restart_strategy(), RestartStrategy::OneForOne);
     supervisor.set_restart_strategy(RestartStrategy::AllForOne);
-    assert_eq!(supervisor.restart_strategy(), &RestartStrategy::AllForOne);
+    assert_eq!(supervisor.restart_strategy(), RestartStrategy::AllForOne);
+    assert_eq!(supervisor.restart_counts(), (0, 0, 0, 0));
 
-    let dummy_handle2 = tokio::spawn(async { ActorStatus::Running });
-    supervisor.restart_actor_handle("execution", dummy_handle2);
-    let (_, _, _, exec_r2) = supervisor.restart_counts();
-    assert_eq!(exec_r2, 1);
-
-    // Graceful stop
-    let _ = supervisor.shutdown_gracefully(Duration::from_secs(1)).await;
+    supervisor
+        .shutdown_gracefully(Duration::from_secs(2))
+        .await
+        .expect("clean shutdown");
 }
 
 #[tokio::test]

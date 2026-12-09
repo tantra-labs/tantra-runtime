@@ -1,12 +1,32 @@
 //! Actor supervision tree and lifecycle manager for the Tantra platform.
+//!
+//! # Design (gap 0029)
+//!
+//! Peers never hold an actor's own channel. Each actor sits behind a
+//! [`Mailbox`]: a stable, bounded *front* `Sender` (cloned into peers) feeding a
+//! relay task that forwards into the *current* actor's private channel. When an
+//! actor dies the relay parks, messages keep queueing (bounded) in the front
+//! channel, and a restarted actor gets a fresh receiver while every peer sender
+//! stays valid. Only messages already inside the dead actor's private channel
+//! are lost; their `reply_to` oneshots drop, so callers fail closed.
+//!
+//! A monitor task owns the actor handles in a `JoinSet`, restarts failures with
+//! exponential backoff and a maximum restart intensity, applies
+//! [`RestartStrategy`] (`AllForOne` restarts siblings), and halts trading
+//! globally the moment the risk or execution actor crashes (resumed only after
+//! both are alive again; given up for good when the intensity is exceeded).
 
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc};
-use tokio::task::JoinHandle;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
+use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use tantra_core::Tick;
+use tantra_core::uuid::Uuid;
 use tantra_exec_core::BrokerExecutor;
 use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::SqliteAuditLedger;
@@ -31,7 +51,618 @@ pub enum RestartStrategy {
     AllForOne,
 }
 
-/// Supervisor coordinating the lifecycle, message routing, and graceful staged shutdown of all actors.
+/// Restart intensity and backoff limits.
+#[derive(Debug, Clone)]
+pub struct SupervisionPolicy {
+    /// Failures of one actor tolerated inside `window`; one more gives up.
+    pub max_restarts: u32,
+    /// Sliding window over which failures are counted.
+    pub window: Duration,
+    /// Delay before the first restart; doubles per failure in the window.
+    pub backoff_initial: Duration,
+    /// Upper bound of the restart delay.
+    pub backoff_max: Duration,
+}
+
+impl Default for SupervisionPolicy {
+    fn default() -> Self {
+        Self {
+            max_restarts: 5,
+            window: Duration::from_secs(60),
+            backoff_initial: Duration::from_millis(100),
+            backoff_max: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Supervised actors, in slot order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActorKind {
+    MarketData,
+    Strategy,
+    Sizing,
+    Risk,
+    Execution,
+}
+
+impl ActorKind {
+    const ALL: [ActorKind; 5] = [
+        ActorKind::MarketData,
+        ActorKind::Strategy,
+        ActorKind::Sizing,
+        ActorKind::Risk,
+        ActorKind::Execution,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            ActorKind::MarketData => "market_data",
+            ActorKind::Strategy => "strategy",
+            ActorKind::Sizing => "position_sizing",
+            ActorKind::Risk => "risk",
+            ActorKind::Execution => "execution",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Crash of this actor halts trading (fail closed).
+    fn halts_on_crash(self) -> bool {
+        matches!(self, ActorKind::Risk | ActorKind::Execution)
+    }
+}
+
+/// Typed supervisor control error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SupervisorError {
+    /// The monitor task is no longer running.
+    #[error("supervisor monitor is not running")]
+    MonitorStopped,
+    /// No supervised actor has this name.
+    #[error("unknown or absent actor: {0}")]
+    UnknownActor(String),
+}
+
+/// Typed graceful-shutdown failure.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShutdownError {
+    /// Actors still running at the deadline were aborted.
+    #[error("shutdown timed out; aborted actors: {aborted:?}")]
+    TimedOut {
+        /// Names of the actors that had to be aborted.
+        aborted: Vec<String>,
+    },
+    /// The monitor task is no longer running.
+    #[error("supervisor monitor is not running")]
+    MonitorStopped,
+}
+
+// ---------------------------------------------------------------------------
+// Mailbox: stable front sender + relay into the current actor's channel.
+// ---------------------------------------------------------------------------
+
+struct Mailbox<M: Send + 'static> {
+    front: mpsc::Sender<M>,
+    target: watch::Sender<Option<mpsc::Sender<M>>>,
+    relay: JoinHandle<()>,
+    capacity: usize,
+}
+
+impl<M: Send + 'static> Mailbox<M> {
+    fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        let (front, front_rx) = mpsc::channel(capacity);
+        let (target, target_rx) = watch::channel(None);
+        let relay = tokio::spawn(relay_loop(front_rx, target_rx));
+        Self {
+            front,
+            target,
+            relay,
+            capacity,
+        }
+    }
+
+    fn sender(&self) -> mpsc::Sender<M> {
+        self.front.clone()
+    }
+
+    /// Fresh private channel for a (re)started actor; the relay retargets to it.
+    fn attach(&self) -> mpsc::Receiver<M> {
+        let (tx, rx) = mpsc::channel(self.capacity);
+        self.target.send_replace(Some(tx));
+        rx
+    }
+
+    /// Park the relay: new messages queue in the front channel.
+    fn detach(&self) {
+        self.target.send_replace(None);
+    }
+}
+
+impl<M: Send + 'static> Drop for Mailbox<M> {
+    fn drop(&mut self) {
+        self.relay.abort();
+    }
+}
+
+async fn relay_loop<M: Send + 'static>(
+    mut rx: mpsc::Receiver<M>,
+    mut target: watch::Receiver<Option<mpsc::Sender<M>>>,
+) {
+    while let Some(mut msg) = rx.recv().await {
+        loop {
+            let current = target.borrow_and_update().clone();
+            match current {
+                Some(tx) => match tx.send(msg).await {
+                    Ok(()) => break,
+                    // Target actor died: keep the message for its successor.
+                    Err(e) => {
+                        msg = e.0;
+                        if target.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                },
+                None => {
+                    if target.changed().await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type-erased slots.
+// ---------------------------------------------------------------------------
+
+type Spawner<M> = Box<dyn FnMut(mpsc::Receiver<M>) -> Option<JoinHandle<ActorStatus>> + Send>;
+
+trait ActorSlot: Send {
+    fn kind(&self) -> ActorKind;
+    /// Attach a fresh mailbox receiver and spawn the actor; `None` if it cannot be rebuilt.
+    fn spawn(&mut self) -> Option<JoinHandle<ActorStatus>>;
+    fn detach(&self);
+    /// Future delivering the shutdown message through the stable front sender.
+    fn shutdown_future(&self) -> futures::future::BoxFuture<'static, ()>;
+}
+
+struct Slot<M: Send + 'static> {
+    kind: ActorKind,
+    mailbox: Mailbox<M>,
+    spawner: Spawner<M>,
+    shutdown_msg: fn() -> M,
+}
+
+impl<M: Send + 'static> ActorSlot for Slot<M> {
+    fn kind(&self) -> ActorKind {
+        self.kind
+    }
+
+    fn spawn(&mut self) -> Option<JoinHandle<ActorStatus>> {
+        let rx = self.mailbox.attach();
+        let handle = (self.spawner)(rx);
+        if handle.is_none() {
+            self.mailbox.detach();
+        }
+        handle
+    }
+
+    fn detach(&self) {
+        self.mailbox.detach();
+    }
+
+    fn shutdown_future(&self) -> futures::future::BoxFuture<'static, ()> {
+        let tx = self.mailbox.front.clone();
+        let msg = (self.shutdown_msg)();
+        Box::pin(async move {
+            let _ = tx.send(msg).await;
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Monitor.
+// ---------------------------------------------------------------------------
+
+enum Command {
+    Kill {
+        kind: ActorKind,
+        reply: oneshot::Sender<bool>,
+    },
+    Shutdown {
+        timeout: Duration,
+        reply: oneshot::Sender<Result<(), ShutdownError>>,
+    },
+}
+
+enum Event {
+    Exited {
+        idx: usize,
+        generation: u64,
+        result: Result<ActorStatus, JoinError>,
+    },
+    RestartDue {
+        idx: usize,
+    },
+}
+
+struct SlotState {
+    generation: u64,
+    abort: Option<AbortHandle>,
+    alive: bool,
+    restart_pending: bool,
+    failed: bool,
+    failures: VecDeque<Instant>,
+}
+
+struct Shared {
+    restarts: [AtomicUsize; 5],
+    failed: [AtomicBool; 5],
+    strategy: AtomicU8,
+}
+
+fn encode_strategy(s: &RestartStrategy) -> u8 {
+    match s {
+        RestartStrategy::OneForOne => 0,
+        RestartStrategy::AllForOne => 1,
+    }
+}
+
+struct Monitor {
+    slots: Vec<Box<dyn ActorSlot>>,
+    state: Vec<SlotState>,
+    join: JoinSet<Event>,
+    policy: SupervisionPolicy,
+    shared: Arc<Shared>,
+    risk: SharedRiskEngine,
+    halted_by_us: bool,
+}
+
+impl Monitor {
+    fn new(
+        slots: Vec<Box<dyn ActorSlot>>,
+        policy: SupervisionPolicy,
+        shared: Arc<Shared>,
+        risk: SharedRiskEngine,
+    ) -> Self {
+        let state = slots
+            .iter()
+            .map(|_| SlotState {
+                generation: 0,
+                abort: None,
+                alive: false,
+                restart_pending: false,
+                failed: false,
+                failures: VecDeque::new(),
+            })
+            .collect();
+        Self {
+            slots,
+            state,
+            join: JoinSet::new(),
+            policy,
+            shared,
+            risk,
+            halted_by_us: false,
+        }
+    }
+
+    fn track(&mut self, idx: usize, handle: JoinHandle<ActorStatus>) {
+        let st = &mut self.state[idx];
+        st.generation += 1;
+        st.abort = Some(handle.abort_handle());
+        st.alive = true;
+        let generation = st.generation;
+        self.join.spawn(async move {
+            Event::Exited {
+                idx,
+                generation,
+                result: handle.await,
+            }
+        });
+    }
+
+    fn start_all(&mut self) {
+        for idx in 0..self.slots.len() {
+            match self.slots[idx].spawn() {
+                Some(h) => self.track(idx, h),
+                None => self.give_up(idx, "initial spawn refused"),
+            }
+        }
+    }
+
+    async fn run(mut self, mut cmd_rx: mpsc::Receiver<Command>) {
+        self.start_all();
+        loop {
+            tokio::select! {
+                cmd = cmd_rx.recv() => match cmd {
+                    None => {
+                        self.abort_all();
+                        return;
+                    }
+                    Some(Command::Kill { kind, reply }) => {
+                        let idx = self.slots.iter().position(|s| s.kind() == kind);
+                        let hit = idx.and_then(|i| self.state[i].abort.as_ref()).map(|a| a.abort()).is_some();
+                        let _ = reply.send(hit);
+                    }
+                    Some(Command::Shutdown { timeout, reply }) => {
+                        let result = self.shutdown(timeout).await;
+                        let _ = reply.send(result);
+                        return;
+                    }
+                },
+                Some(ev) = self.join.join_next(), if !self.join.is_empty() => {
+                    if let Ok(ev) = ev {
+                        self.on_event(ev);
+                    }
+                }
+            }
+        }
+    }
+
+    fn abort_all(&mut self) {
+        for st in &mut self.state {
+            if let Some(a) = st.abort.take() {
+                a.abort();
+            }
+            st.alive = false;
+        }
+        self.join.abort_all();
+    }
+
+    fn on_event(&mut self, ev: Event) {
+        match ev {
+            Event::Exited {
+                idx,
+                generation,
+                result,
+            } => {
+                if self.state[idx].generation != generation {
+                    return; // stale: aborted by AllForOne / replaced
+                }
+                self.state[idx].alive = false;
+                let name = self.slots[idx].kind().name();
+                match result {
+                    Ok(ActorStatus::Stopped | ActorStatus::Draining | ActorStatus::Running) => {
+                        info!(actor = name, "actor exited cleanly; not restarting");
+                    }
+                    Ok(status) => {
+                        error!(actor = name, ?status, "actor failed");
+                        self.on_failure(idx);
+                    }
+                    Err(e) => {
+                        error!(actor = name, error = %e, "actor panicked or was aborted");
+                        self.on_failure(idx);
+                    }
+                }
+            }
+            Event::RestartDue { idx } => {
+                self.state[idx].restart_pending = false;
+                if self.state[idx].alive || self.state[idx].failed {
+                    return;
+                }
+                match self.slots[idx].spawn() {
+                    Some(h) => {
+                        let kind = self.slots[idx].kind();
+                        self.shared.restarts[kind.index()].fetch_add(1, Ordering::Relaxed);
+                        info!(actor = kind.name(), "actor restarted");
+                        self.track(idx, h);
+                        self.maybe_resume();
+                    }
+                    None => self.give_up(idx, "actor cannot be rebuilt"),
+                }
+            }
+        }
+    }
+
+    fn on_failure(&mut self, idx: usize) {
+        let kind = self.slots[idx].kind();
+        if kind.halts_on_crash() {
+            self.halt(kind);
+        }
+        let now = Instant::now();
+        let window = self.policy.window;
+        let st = &mut self.state[idx];
+        while st
+            .failures
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > window)
+        {
+            st.failures.pop_front();
+        }
+        st.failures.push_back(now);
+        let failures = st.failures.len();
+        if failures > self.policy.max_restarts as usize {
+            self.give_up(idx, "restart intensity exceeded");
+            return;
+        }
+
+        let strategy = if self.shared.strategy.load(Ordering::Relaxed) == 1 {
+            RestartStrategy::AllForOne
+        } else {
+            RestartStrategy::OneForOne
+        };
+        if strategy == RestartStrategy::AllForOne {
+            for other in 0..self.slots.len() {
+                if other == idx {
+                    continue;
+                }
+                let st = &mut self.state[other];
+                if st.failed {
+                    continue;
+                }
+                if let Some(a) = st.abort.take() {
+                    a.abort();
+                }
+                st.generation += 1; // its abort event is now stale
+                st.alive = false;
+                self.slots[other].detach();
+                self.schedule_restart(other, failures);
+            }
+        }
+        self.slots[idx].detach();
+        self.schedule_restart(idx, failures);
+    }
+
+    fn schedule_restart(&mut self, idx: usize, failures: usize) {
+        if self.state[idx].restart_pending || self.state[idx].failed {
+            return;
+        }
+        self.state[idx].restart_pending = true;
+        let exp = failures.saturating_sub(1).min(16) as u32;
+        let delay = self
+            .policy
+            .backoff_initial
+            .saturating_mul(1u32 << exp)
+            .min(self.policy.backoff_max);
+        self.join.spawn(async move {
+            tokio::time::sleep(delay).await;
+            Event::RestartDue { idx }
+        });
+    }
+
+    fn give_up(&mut self, idx: usize, why: &str) {
+        let kind = self.slots[idx].kind();
+        error!(actor = kind.name(), why, "supervisor giving up on actor");
+        self.state[idx].failed = true;
+        self.shared.failed[kind.index()].store(true, Ordering::Relaxed);
+        self.slots[idx].detach();
+        // A permanently dead stage means the pipeline is broken: stay halted.
+        self.halt(kind);
+    }
+
+    fn halt(&mut self, kind: ActorKind) {
+        let reason = format!("supervisor: {} actor failed", kind.name());
+        let already = self.risk.with(|e| {
+            let halted = matches!(e.global_state(), tantra_risk::GlobalState::Halted { .. });
+            if !halted {
+                e.halt_global(reason, chrono::Utc::now());
+            }
+            halted
+        });
+        if !already {
+            self.halted_by_us = true;
+        }
+    }
+
+    /// Clear a supervisor-owned halt once risk and execution are alive again.
+    fn maybe_resume(&mut self) {
+        if !self.halted_by_us {
+            return;
+        }
+        let healthy = self
+            .slots
+            .iter()
+            .zip(&self.state)
+            .filter(|(s, _)| s.kind().halts_on_crash())
+            .all(|(_, st)| st.alive && !st.failed);
+        let none_failed = self.state.iter().all(|s| !s.failed);
+        if healthy && none_failed {
+            self.risk.with(|e| e.resume_global());
+            self.halted_by_us = false;
+            info!("supervisor: recovery complete, global halt cleared");
+        }
+    }
+
+    async fn shutdown(&mut self, timeout: Duration) -> Result<(), ShutdownError> {
+        info!("Supervisor starting staged graceful drain and shutdown");
+        let deadline = Instant::now() + timeout;
+        // Stop any pending restarts from resurrecting actors.
+        for st in &mut self.state {
+            st.restart_pending = false;
+            st.failed = true;
+        }
+        // Stage order: market data, strategy, sizing, risk, execution.
+        let sends: Vec<_> = self
+            .slots
+            .iter()
+            .zip(&self.state)
+            .filter(|(_, st)| st.alive)
+            .map(|(slot, _)| slot.shutdown_future())
+            .collect();
+        for send in sends {
+            let _ = tokio::time::timeout_at(deadline, send).await;
+        }
+        while self.state.iter().any(|s| s.alive) {
+            match tokio::time::timeout_at(deadline, self.join.join_next()).await {
+                Ok(Some(Ok(Event::Exited {
+                    idx,
+                    generation,
+                    result,
+                }))) => {
+                    if self.state[idx].generation == generation {
+                        self.state[idx].alive = false;
+                        if let Err(e) = result {
+                            warn!(actor = self.slots[idx].kind().name(), error = %e, "actor exited with error during shutdown");
+                        }
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    let aborted: Vec<String> = self
+                        .slots
+                        .iter()
+                        .zip(&self.state)
+                        .filter(|(_, st)| st.alive)
+                        .map(|(s, _)| s.kind().name().to_string())
+                        .collect();
+                    error!(?aborted, "Supervisor: shutdown timed out, aborting actors");
+                    self.abort_all();
+                    return Err(ShutdownError::TimedOut { aborted });
+                }
+            }
+        }
+        info!("Supervisor: all actors drained and stopped cleanly");
+        self.join.abort_all();
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public supervisor.
+// ---------------------------------------------------------------------------
+
+/// Construction parameters for [`Supervisor::spawn`].
+pub struct SupervisorConfig {
+    /// Capacity of every mailbox (front and per-incarnation private channel).
+    pub channel_capacity: usize,
+    /// Sibling handling on failure.
+    pub restart_strategy: RestartStrategy,
+    /// Restart intensity and backoff.
+    pub policy: SupervisionPolicy,
+    /// Add a `PositionSizingActor` seeded with this portfolio.
+    pub sizing_portfolio: Option<tantra_ledger::sizing::Portfolio>,
+    /// Metrics for every actor.
+    pub metrics: Option<Arc<MetricsCollector>>,
+    /// Audit ledger for the risk and execution actors.
+    pub audit_ledger: Option<Arc<SqliteAuditLedger>>,
+}
+
+impl SupervisorConfig {
+    /// Defaults with the given capacity and restart strategy.
+    pub fn new(channel_capacity: usize, restart_strategy: RestartStrategy) -> Self {
+        Self {
+            channel_capacity,
+            restart_strategy,
+            policy: SupervisionPolicy::default(),
+            sizing_portfolio: None,
+            metrics: None,
+            audit_ledger: None,
+        }
+    }
+}
+
+/// Supervisor coordinating the lifecycle, message routing, restart and graceful
+/// staged shutdown of all actors.
 pub struct Supervisor {
     market_data_tx: mpsc::Sender<MarketDataMsg>,
     strategy_tx: mpsc::Sender<StrategyMsg>,
@@ -39,29 +670,18 @@ pub struct Supervisor {
     /// Shared risk gate handle; survives RiskActor restarts and allows mailbox-free halts.
     risk_control: SharedRiskEngine,
     execution_tx: mpsc::Sender<ExecutionMsg>,
-    broadcast_rx: broadcast::Receiver<Tick>,
-
-    md_handle: JoinHandle<ActorStatus>,
-    strat_handle: JoinHandle<ActorStatus>,
-    risk_handle: JoinHandle<ActorStatus>,
-    exec_handle: JoinHandle<ActorStatus>,
-
     sizing_tx: Option<mpsc::Sender<PositionSizingMsg>>,
-    sizing_handle: Option<JoinHandle<ActorStatus>>,
-
-    /// Restart strategy for supervising actor restarts.
-    restart_strategy: RestartStrategy,
-
-    /// Per-actor restart counters for monitoring.
-    md_restarts: usize,
-    strat_restarts: usize,
-    risk_restarts: usize,
-    exec_restarts: usize,
-    sizing_restarts: usize,
+    broadcast_rx: broadcast::Receiver<Tick>,
+    shared: Arc<Shared>,
+    cmd_tx: mpsc::Sender<Command>,
+    monitor: JoinHandle<()>,
 }
 
 impl Supervisor {
     /// Spawn a complete 4-actor runtime supervision tree with the given restart strategy.
+    ///
+    /// The strategy instance cannot be rebuilt; use [`Supervisor::spawn`] with a
+    /// factory for a restartable strategy actor.
     pub fn spawn_with_strategy<S: Strategy + 'static>(
         strategy: S,
         risk_engine: SharedRiskEngine,
@@ -69,53 +689,12 @@ impl Supervisor {
         channel_capacity: usize,
         restart_strategy: RestartStrategy,
     ) -> Self {
-        let (md_tx, md_rx) = mpsc::channel(channel_capacity);
-        let (strat_tx, strat_rx) = mpsc::channel(channel_capacity);
-        let (risk_tx, risk_rx) = mpsc::channel(channel_capacity);
-        let (exec_tx, exec_rx) = mpsc::channel(channel_capacity);
-
-        // 1. MarketDataActor
-        let (md_actor, broadcast_rx) =
-            MarketDataActor::new(md_rx, vec![strat_tx.clone()], channel_capacity);
-        let md_handle = tokio::spawn(async move { md_actor.run().await });
-
-        // 2. StrategyActor
-        let strat_actor = StrategyActor::new(strategy, strat_rx, risk_tx.clone());
-        let strat_handle = tokio::spawn(async move { strat_actor.run().await });
-
-        // 3. RiskActor
-        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone());
-        let risk_handle = tokio::spawn(async move { risk_actor.run().await });
-
-        // 4. ExecutionActor
-        let exec_actor = ExecutionActor::new(
+        Self::spawn_once(
+            strategy,
+            risk_engine,
             broker,
-            exec_rx,
-            Some(risk_tx.clone()),
-            Some(strat_tx.clone()),
-        );
-        let exec_handle = tokio::spawn(async move { exec_actor.run().await });
-
-        Self {
-            market_data_tx: md_tx,
-            strategy_tx: strat_tx,
-            risk_tx,
-            risk_control: risk_engine,
-            execution_tx: exec_tx,
-            broadcast_rx,
-            md_handle,
-            strat_handle,
-            risk_handle,
-            exec_handle,
-            sizing_tx: None,
-            sizing_handle: None,
-            restart_strategy,
-            md_restarts: 0,
-            strat_restarts: 0,
-            risk_restarts: 0,
-            exec_restarts: 0,
-            sizing_restarts: 0,
-        }
+            SupervisorConfig::new(channel_capacity, restart_strategy),
+        )
     }
 
     /// Spawn a 5-actor supervision tree including dynamic `PositionSizingActor`.
@@ -127,59 +706,9 @@ impl Supervisor {
         channel_capacity: usize,
         restart_strategy: RestartStrategy,
     ) -> Self {
-        let (md_tx, md_rx) = mpsc::channel(channel_capacity);
-        let (strat_tx, strat_rx) = mpsc::channel(channel_capacity);
-        let (sizing_tx, sizing_rx) = mpsc::channel(channel_capacity);
-        let (risk_tx, risk_rx) = mpsc::channel(channel_capacity);
-        let (exec_tx, exec_rx) = mpsc::channel(channel_capacity);
-
-        // 1. MarketDataActor
-        let (md_actor, broadcast_rx) =
-            MarketDataActor::new(md_rx, vec![strat_tx.clone()], channel_capacity);
-        let md_handle = tokio::spawn(async move { md_actor.run().await });
-
-        // 2. StrategyActor -> forwards to PositionSizingActor
-        let strat_actor = StrategyActor::new(strategy, strat_rx, risk_tx.clone())
-            .with_sizing_tx(sizing_tx.clone());
-        let strat_handle = tokio::spawn(async move { strat_actor.run().await });
-
-        // 3. PositionSizingActor -> forwards to RiskActor
-        let sizing_actor = PositionSizingActor::new(sizing_rx, risk_tx.clone(), portfolio);
-        let sizing_handle = tokio::spawn(async move { sizing_actor.run().await });
-
-        // 4. RiskActor
-        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone());
-        let risk_handle = tokio::spawn(async move { risk_actor.run().await });
-
-        // 5. ExecutionActor
-        let exec_actor = ExecutionActor::new(
-            broker,
-            exec_rx,
-            Some(risk_tx.clone()),
-            Some(strat_tx.clone()),
-        );
-        let exec_handle = tokio::spawn(async move { exec_actor.run().await });
-
-        Self {
-            market_data_tx: md_tx,
-            strategy_tx: strat_tx,
-            risk_tx,
-            risk_control: risk_engine,
-            execution_tx: exec_tx,
-            broadcast_rx,
-            md_handle,
-            strat_handle,
-            risk_handle,
-            exec_handle,
-            sizing_tx: Some(sizing_tx),
-            sizing_handle: Some(sizing_handle),
-            restart_strategy,
-            md_restarts: 0,
-            strat_restarts: 0,
-            risk_restarts: 0,
-            exec_restarts: 0,
-            sizing_restarts: 0,
-        }
+        let mut cfg = SupervisorConfig::new(channel_capacity, restart_strategy);
+        cfg.sizing_portfolio = Some(portfolio);
+        Self::spawn_once(strategy, risk_engine, broker, cfg)
     }
 
     /// Spawn supervision tree equipped with Prometheus metrics and SEBI regulatory audit ledger.
@@ -191,38 +720,190 @@ impl Supervisor {
         metrics: Arc<MetricsCollector>,
         audit_ledger: Arc<SqliteAuditLedger>,
     ) -> Self {
-        let (md_tx, md_rx) = mpsc::channel(channel_capacity);
-        let (strat_tx, strat_rx) = mpsc::channel(channel_capacity);
-        let (risk_tx, risk_rx) = mpsc::channel(channel_capacity);
-        let (exec_tx, exec_rx) = mpsc::channel(channel_capacity);
+        let mut cfg = SupervisorConfig::new(channel_capacity, RestartStrategy::OneForOne);
+        cfg.metrics = Some(metrics);
+        cfg.audit_ledger = Some(audit_ledger);
+        Self::spawn_once(strategy, risk_engine, broker, cfg)
+    }
+
+    fn spawn_once<S: Strategy + 'static>(
+        strategy: S,
+        risk_engine: SharedRiskEngine,
+        broker: Arc<dyn BrokerExecutor>,
+        config: SupervisorConfig,
+    ) -> Self {
+        let cell = Mutex::new(Some(strategy));
+        Self::spawn(
+            move || cell.lock().unwrap_or_else(|p| p.into_inner()).take(),
+            risk_engine,
+            broker,
+            config,
+        )
+    }
+
+    /// Spawn the supervision tree. `strategy_factory` is called for the first
+    /// start and every restart; returning `None` means the strategy cannot be
+    /// rebuilt and the supervisor gives up on it (staying halted).
+    pub fn spawn<S, F>(
+        strategy_factory: F,
+        risk_engine: SharedRiskEngine,
+        broker: Arc<dyn BrokerExecutor>,
+        config: SupervisorConfig,
+    ) -> Self
+    where
+        S: Strategy + 'static,
+        F: FnMut() -> Option<S> + Send + 'static,
+    {
+        let cap = config.channel_capacity;
+        let md_box = Mailbox::<MarketDataMsg>::new(cap);
+        let strat_box = Mailbox::<StrategyMsg>::new(cap);
+        let risk_box = Mailbox::<RiskMsg>::new(cap);
+        let exec_box = Mailbox::<ExecutionMsg>::new(cap);
+        let sizing_box = config
+            .sizing_portfolio
+            .as_ref()
+            .map(|_| Mailbox::<PositionSizingMsg>::new(cap));
+
+        let md_tx = md_box.sender();
+        let strat_tx = strat_box.sender();
+        let risk_tx = risk_box.sender();
+        let exec_tx = exec_box.sender();
+        let sizing_tx = sizing_box.as_ref().map(Mailbox::sender);
+
+        // The broadcast channel outlives MarketDataActor restarts.
+        let broadcast_capacity = cap;
+        let (broadcast_tx, broadcast_rx) = broadcast::channel::<Tick>(broadcast_capacity);
+
+        let metrics = config.metrics.clone();
+        let audit = config.audit_ledger.clone();
+        let mut slots: Vec<Box<dyn ActorSlot>> = Vec::new();
 
         // 1. MarketDataActor
-        let (md_actor, broadcast_rx) =
-            MarketDataActor::new(md_rx, vec![strat_tx.clone()], channel_capacity);
-        let md_actor = md_actor.with_metrics(Arc::clone(&metrics));
-        let md_handle = tokio::spawn(async move { md_actor.run().await });
+        {
+            let strat_tx = strat_tx.clone();
+            let metrics = metrics.clone();
+            let broadcast_tx = broadcast_tx.clone();
+            slots.push(Box::new(Slot {
+                kind: ActorKind::MarketData,
+                mailbox: md_box,
+                spawner: Box::new(move |rx| {
+                    let (mut actor, _rx) =
+                        MarketDataActor::new(rx, vec![strat_tx.clone()], broadcast_capacity);
+                    actor = actor.with_broadcast_sender(broadcast_tx.clone());
+                    if let Some(m) = &metrics {
+                        actor = actor.with_metrics(Arc::clone(m));
+                    }
+                    Some(tokio::spawn(async move { actor.run().await }))
+                }),
+                shutdown_msg: || MarketDataMsg::Shutdown,
+            }));
+        }
 
-        // 2. StrategyActor
-        let strat_actor = StrategyActor::new(strategy, strat_rx, risk_tx.clone())
-            .with_metrics(Arc::clone(&metrics));
-        let strat_handle = tokio::spawn(async move { strat_actor.run().await });
+        // 2. StrategyActor (-> sizing when present, else risk)
+        {
+            let risk_tx = risk_tx.clone();
+            let sizing_tx = sizing_tx.clone();
+            let metrics = metrics.clone();
+            let mut factory = strategy_factory;
+            slots.push(Box::new(Slot {
+                kind: ActorKind::Strategy,
+                mailbox: strat_box,
+                spawner: Box::new(move |rx| {
+                    let strategy = factory()?;
+                    let mut actor = StrategyActor::new(strategy, rx, risk_tx.clone());
+                    if let Some(s) = &sizing_tx {
+                        actor = actor.with_sizing_tx(s.clone());
+                    }
+                    if let Some(m) = &metrics {
+                        actor = actor.with_metrics(Arc::clone(m));
+                    }
+                    Some(tokio::spawn(async move { actor.run().await }))
+                }),
+                shutdown_msg: || StrategyMsg::Shutdown,
+            }));
+        }
 
-        // 3. RiskActor
-        let risk_actor = RiskActor::new(risk_engine.clone(), risk_rx, exec_tx.clone())
-            .with_metrics(Arc::clone(&metrics))
-            .with_audit_ledger(Arc::clone(&audit_ledger));
-        let risk_handle = tokio::spawn(async move { risk_actor.run().await });
+        // 3. PositionSizingActor
+        if let (Some(mailbox), Some(portfolio)) = (sizing_box, config.sizing_portfolio.clone()) {
+            let risk_tx = risk_tx.clone();
+            slots.push(Box::new(Slot {
+                kind: ActorKind::Sizing,
+                mailbox,
+                spawner: Box::new(move |rx| {
+                    let actor = PositionSizingActor::new(rx, risk_tx.clone(), portfolio.clone());
+                    Some(tokio::spawn(async move { actor.run().await }))
+                }),
+                shutdown_msg: || PositionSizingMsg::Shutdown,
+            }));
+        }
 
-        // 4. ExecutionActor
-        let exec_actor = ExecutionActor::new(
-            broker,
-            exec_rx,
-            Some(risk_tx.clone()),
-            Some(strat_tx.clone()),
-        )
-        .with_metrics(Arc::clone(&metrics))
-        .with_audit_ledger(Arc::clone(&audit_ledger));
-        let exec_handle = tokio::spawn(async move { exec_actor.run().await });
+        // 4. RiskActor: the in-flight ack set survives restarts so a retry of an
+        // order with an unknown outcome stays a refused duplicate.
+        {
+            let in_flight: Arc<Mutex<HashSet<Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
+            let exec_tx = exec_tx.clone();
+            let engine = risk_engine.clone();
+            let metrics = metrics.clone();
+            let audit = audit.clone();
+            slots.push(Box::new(Slot {
+                kind: ActorKind::Risk,
+                mailbox: risk_box,
+                spawner: Box::new(move |rx| {
+                    let mut actor = RiskActor::new(engine.clone(), rx, exec_tx.clone())
+                        .with_in_flight(Arc::clone(&in_flight));
+                    if let Some(m) = &metrics {
+                        actor = actor.with_metrics(Arc::clone(m));
+                    }
+                    if let Some(a) = &audit {
+                        actor = actor.with_audit_ledger(Arc::clone(a));
+                    }
+                    Some(tokio::spawn(async move { actor.run().await }))
+                }),
+                shutdown_msg: || RiskMsg::Shutdown,
+            }));
+        }
+
+        // 5. ExecutionActor
+        {
+            let risk_tx = risk_tx.clone();
+            let strat_tx = strat_tx.clone();
+            let metrics = metrics.clone();
+            let audit = audit.clone();
+            slots.push(Box::new(Slot {
+                kind: ActorKind::Execution,
+                mailbox: exec_box,
+                spawner: Box::new(move |rx| {
+                    let mut actor = ExecutionActor::new(
+                        Arc::clone(&broker),
+                        rx,
+                        Some(risk_tx.clone()),
+                        Some(strat_tx.clone()),
+                    );
+                    if let Some(m) = &metrics {
+                        actor = actor.with_metrics(Arc::clone(m));
+                    }
+                    if let Some(a) = &audit {
+                        actor = actor.with_audit_ledger(Arc::clone(a));
+                    }
+                    Some(tokio::spawn(async move { actor.run().await }))
+                }),
+                shutdown_msg: || ExecutionMsg::Shutdown,
+            }));
+        }
+
+        let shared = Arc::new(Shared {
+            restarts: Default::default(),
+            failed: Default::default(),
+            strategy: AtomicU8::new(encode_strategy(&config.restart_strategy)),
+        });
+        let monitor = Monitor::new(
+            slots,
+            config.policy,
+            Arc::clone(&shared),
+            risk_engine.clone(),
+        );
+        let (cmd_tx, cmd_rx) = mpsc::channel(8);
+        let monitor = tokio::spawn(monitor.run(cmd_rx));
 
         Self {
             market_data_tx: md_tx,
@@ -230,19 +911,11 @@ impl Supervisor {
             risk_tx,
             risk_control: risk_engine,
             execution_tx: exec_tx,
+            sizing_tx,
             broadcast_rx,
-            md_handle,
-            strat_handle,
-            risk_handle,
-            exec_handle,
-            sizing_tx: None,
-            sizing_handle: None,
-            restart_strategy: RestartStrategy::OneForOne,
-            md_restarts: 0,
-            strat_restarts: 0,
-            risk_restarts: 0,
-            exec_restarts: 0,
-            sizing_restarts: 0,
+            shared,
+            cmd_tx,
+            monitor,
         }
     }
 
@@ -281,140 +954,72 @@ impl Supervisor {
         self.broadcast_rx.resubscribe()
     }
 
-    /// Perform a graceful staged shutdown and drain across all actors.
-    /// Handles in-flight orders and respects the configured restart strategy.
-    pub async fn shutdown_gracefully(mut self, timeout: Duration) -> Result<(), String> {
-        info!("Supervisor starting staged graceful drain and shutdown");
-
-        // Stage 1: Market data drain - stop accepting new ticks, drain existing
-        let _ = self.market_data_tx.send(MarketDataMsg::Shutdown).await;
-
-        // Stage 2: Strategy drain
-        let _ = self.strategy_tx.send(StrategyMsg::Shutdown).await;
-
-        // Stage 2b: Sizing drain if present
-        if let Some(ref tx) = self.sizing_tx {
-            let _ = tx.send(PositionSizingMsg::Shutdown).await;
+    /// Abort a running actor as if it crashed (chaos/administrative control);
+    /// the monitor then restarts it per policy.
+    pub async fn kill_actor(&self, actor_name: &str) -> Result<(), SupervisorError> {
+        let kind = ActorKind::from_name(actor_name)
+            .ok_or_else(|| SupervisorError::UnknownActor(actor_name.to_string()))?;
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Kill { kind, reply })
+            .await
+            .map_err(|_| SupervisorError::MonitorStopped)?;
+        match rx.await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SupervisorError::UnknownActor(actor_name.to_string())),
+            Err(_) => Err(SupervisorError::MonitorStopped),
         }
+    }
 
-        // Stage 3: Risk drain
-        let _ = self.risk_tx.send(RiskMsg::Shutdown).await;
+    /// Whether the supervisor gave up restarting this actor.
+    pub fn is_failed(&self, actor_name: &str) -> bool {
+        ActorKind::from_name(actor_name)
+            .is_some_and(|k| self.shared.failed[k.index()].load(Ordering::Relaxed))
+    }
 
-        // Stage 4: Execution drain - ensure all in-flight orders are handled
-        let _ = self.execution_tx.send(ExecutionMsg::Shutdown).await;
-
-        let sizing_fut = self.sizing_handle.take();
-
-        let shutdown_future = async {
-            let (r1, r2, r3, r4) = tokio::join!(
-                self.md_handle,
-                self.strat_handle,
-                self.risk_handle,
-                self.exec_handle
-            );
-            if let Err(e) = r1 {
-                warn!("MarketDataActor exited with error: {e}");
-            }
-            if let Err(e) = r2 {
-                warn!("StrategyActor exited with error: {e}");
-            }
-            if let Err(e) = r3 {
-                warn!("RiskActor exited with error: {e}");
-            }
-            if let Err(e) = r4 {
-                warn!("ExecutionActor exited with error: {e}");
-            }
-            if let Some(sh) = sizing_fut {
-                if let Err(e) = sh.await {
-                    warn!("PositionSizingActor exited with error: {e}");
-                }
-            }
-        };
-
-        match tokio::time::timeout(timeout, shutdown_future).await {
-            Ok(_) => {
-                info!("Supervisor: all actors drained and stopped cleanly");
-                Ok(())
-            }
-            Err(_) => {
-                error!("Supervisor: shutdown timed out, draining aborted");
-                Err("shutdown timed out".into())
-            }
-        }
+    /// Perform a graceful staged shutdown and drain across all actors; on
+    /// timeout the remaining actors are aborted and named in the error.
+    pub async fn shutdown_gracefully(self, timeout: Duration) -> Result<(), ShutdownError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Shutdown { timeout, reply })
+            .await
+            .map_err(|_| ShutdownError::MonitorStopped)?;
+        let result = rx.await.map_err(|_| ShutdownError::MonitorStopped)?;
+        let _ = self.monitor.await;
+        result
     }
 
     /// Get configured restart strategy.
-    pub fn restart_strategy(&self) -> &RestartStrategy {
-        &self.restart_strategy
+    pub fn restart_strategy(&self) -> RestartStrategy {
+        if self.shared.strategy.load(Ordering::Relaxed) == 1 {
+            RestartStrategy::AllForOne
+        } else {
+            RestartStrategy::OneForOne
+        }
     }
 
     /// Set restart strategy dynamically.
-    pub fn set_restart_strategy(&mut self, strategy: RestartStrategy) {
-        self.restart_strategy = strategy;
-    }
-
-    /// Restart a specific actor handle and update supervision state.
-    pub fn restart_actor_handle(&mut self, actor_name: &str, new_handle: JoinHandle<ActorStatus>) {
-        self.increment_restarts(actor_name);
-        match self.restart_strategy {
-            RestartStrategy::OneForOne => {
-                match actor_name {
-                    "market_data" => self.md_handle = new_handle,
-                    "strategy" => self.strat_handle = new_handle,
-                    "risk" => self.risk_handle = new_handle,
-                    "execution" => self.exec_handle = new_handle,
-                    "position_sizing" => self.sizing_handle = Some(new_handle),
-                    _ => {}
-                }
-                info!(
-                    "Supervisor: restarted {} under OneForOne strategy",
-                    actor_name
-                );
-            }
-            RestartStrategy::AllForOne => {
-                match actor_name {
-                    "market_data" => self.md_handle = new_handle,
-                    "strategy" => self.strat_handle = new_handle,
-                    "risk" => self.risk_handle = new_handle,
-                    "execution" => self.exec_handle = new_handle,
-                    "position_sizing" => self.sizing_handle = Some(new_handle),
-                    _ => {}
-                }
-                info!("Supervisor: AllForOne restart triggered by {}", actor_name);
-            }
-        }
-    }
-
-    fn increment_restarts(&mut self, actor_name: &str) {
-        match actor_name {
-            "market_data" => self.md_restarts += 1,
-            "strategy" => self.strat_restarts += 1,
-            "risk" => self.risk_restarts += 1,
-            "execution" => self.exec_restarts += 1,
-            "position_sizing" => self.sizing_restarts += 1,
-            _ => {}
-        }
+    pub fn set_restart_strategy(&self, strategy: RestartStrategy) {
+        self.shared
+            .strategy
+            .store(encode_strategy(&strategy), Ordering::Relaxed);
     }
 
     /// Return tuple of restart counts: (market_data, strategy, risk, execution).
     pub fn restart_counts(&self) -> (usize, usize, usize, usize) {
         (
-            self.md_restarts,
-            self.strat_restarts,
-            self.risk_restarts,
-            self.exec_restarts,
+            self.restart_count("market_data"),
+            self.restart_count("strategy"),
+            self.restart_count("risk"),
+            self.restart_count("execution"),
         )
     }
 
     /// Per-actor restart count query.
     pub fn restart_count(&self, actor_name: &str) -> usize {
-        match actor_name {
-            "market_data" => self.md_restarts,
-            "strategy" => self.strat_restarts,
-            "risk" => self.risk_restarts,
-            "execution" => self.exec_restarts,
-            "position_sizing" => self.sizing_restarts,
-            _ => 0,
-        }
+        ActorKind::from_name(actor_name)
+            .map(|k| self.shared.restarts[k.index()].load(Ordering::Relaxed))
+            .unwrap_or(0)
     }
 }

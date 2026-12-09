@@ -42,5 +42,8 @@ pub use python::{PythonExecutionError, PythonStrategyActor, PythonStrategyEngine
 pub use risk::{DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, RiskActor};
 pub use sizing::PositionSizingActor;
 pub use strategy::{Strategy, StrategyActor};
-pub use supervisor::{RestartStrategy, Supervisor};
+pub use supervisor::{
+    RestartStrategy, ShutdownError, SupervisionPolicy, Supervisor, SupervisorConfig,
+    SupervisorError,
+};
 pub use tracing_spans::*;

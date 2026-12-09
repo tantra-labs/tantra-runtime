@@ -72,6 +72,13 @@ impl RiskActor {
         self
     }
 
+    /// Share the in-flight ack set with a predecessor, so a retry of an order whose
+    /// outcome is unknown stays a refused duplicate across a supervised restart.
+    pub fn with_in_flight(mut self, in_flight: Arc<Mutex<HashSet<Uuid>>>) -> Self {
+        self.in_flight = in_flight;
+        self
+    }
+
     /// Override how long to wait for a broker ack before replying `OutcomeUnknown`.
     pub fn with_ack_timeout(mut self, d: Duration) -> Self {
         self.ack_timeout = d;

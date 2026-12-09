@@ -20,7 +20,7 @@ Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors,
 | [0032](../gaps/0032-jobs-single-runner-and-ist-cron.md) | Jobs registry single JSON file; UTC-only cron | deployment | high |
 | [0033](../gaps/0033-audit-ledger-unification.md) | Audit ledger SQLite-only, divergent schemas, not tamper-evident | design-flaw | high |
 | 0034 (closed 2026-12-09) | Execution actor discards OMS transitions and audit errors | design-flaw | medium |
-| [0035](../gaps/0035-strategy-actor-backpressure.md) | Bar drops, ignored send errors, no panic isolation in `StrategyActor` | design-flaw | medium |
+| 0035 (closed 2026-12-09) | Bar drops, ignored send errors, no panic isolation in `StrategyActor` | design-flaw | medium |
 | [0036](../gaps/0036-portfolio-actor-bounded-history.md) | `PortfolioActor` unbounded `fills_history` | design-flaw | medium |
 | [0037](../gaps/0037-backtest-qty-truncation-and-venue-fees.md) | Backtest quantity truncation and NSE fees for all venues | design-flaw | medium |
 
