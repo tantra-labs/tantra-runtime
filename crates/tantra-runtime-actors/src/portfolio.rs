@@ -2,13 +2,13 @@
 //! and integration with the double-entry ledger.
 
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
 use tantra_ledger::journal::{Transaction, post_transaction};
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
-    PositionSide as PortfolioPositionSide, TaxSummary, compute_capital_gains,
+    PositionSide as PortfolioPositionSide, TaxSummary,
 };
 use tantra_runtime_persistence::SqliteAuditLedger;
 use tokio::sync::mpsc;
@@ -18,6 +18,9 @@ use crate::messages::{
     ActorStatus, FeeBreakdown, PortfolioError, PortfolioMsg, PortfolioSettleResult,
     PortfolioSnapshot, PortfolioUpdate,
 };
+
+/// Default bound on retained per-fill history entries.
+pub const DEFAULT_HISTORY_CAPACITY: usize = 100_000;
 
 /// Portfolio actor managing position tracking and tax-lot accounting.
 pub struct PortfolioActor {
@@ -29,8 +32,9 @@ pub struct PortfolioActor {
     ///
     /// Each entry keeps only the traded instrument's position as of that fill
     /// (not the whole account), so memory is O(fills), not O(fills x positions).
-    /// Still unbounded and not persisted: runtime gap 0036.
-    fills_history: Vec<(
+    /// Bounded ring (`history_capacity`, oldest evicted first); not persisted
+    /// (remainder of runtime gap 0036).
+    fills_history: VecDeque<(
         Option<HeldPosition>,
         InstrumentId,
         PortfolioPositionSide,
@@ -38,6 +42,12 @@ pub struct PortfolioActor {
         Price,
         chrono::NaiveDate,
     )>,
+    /// Maximum retained `fills_history` entries.
+    history_capacity: usize,
+    /// Fills evicted from `fills_history` (tax summary covers only the retained window).
+    evicted_fills: u64,
+    /// Running realized PnL over every fill (independent of history eviction).
+    realized_total: Money,
     /// Corporate actions to apply
     corporate_actions: Vec<CorporateAction>,
     /// Connected ledger for double-entry accounting
@@ -64,7 +74,10 @@ impl PortfolioActor {
         Self {
             portfolio,
             marks: Marks::new(),
-            fills_history: Vec::new(),
+            fills_history: VecDeque::new(),
+            history_capacity: DEFAULT_HISTORY_CAPACITY,
+            evicted_fills: 0,
+            realized_total: Money::zero(initial_cash.currency()),
             corporate_actions: Vec::new(),
             audit_ledger: None,
             status: ActorStatus::Starting,
@@ -77,6 +90,17 @@ impl PortfolioActor {
     pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
         self.audit_ledger = Some(audit_ledger);
         self
+    }
+
+    /// Bound the retained fill history (minimum 1); oldest entries are evicted.
+    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
+        self.history_capacity = capacity.max(1);
+        self
+    }
+
+    /// Number of fills evicted from the bounded history so far.
+    pub fn evicted_fills(&self) -> u64 {
+        self.evicted_fills
     }
 
     /// Run the portfolio actor event loop.
@@ -126,8 +150,13 @@ impl PortfolioActor {
         self.status
     }
 
+    /// Number of fills currently retained in the bounded history.
+    pub fn fills_retained(&self) -> usize {
+        self.fills_history.len()
+    }
+
     /// Process a fill from the execution layer.
-    fn process_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
+    pub fn process_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
         // Convert FillReport to portfolio types
         let instrument = fill.instrument.clone();
         let side = match fill.side {
@@ -164,7 +193,15 @@ impl PortfolioActor {
         self.record_fill_ledger(fill, &fees, &realized_pnl)?;
 
         // Add to fills history for tax summary / realized PnL.
-        self.fills_history.push((
+        self.realized_total = self
+            .realized_total
+            .checked_add(realized_pnl)
+            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
+        if self.fills_history.len() >= self.history_capacity {
+            self.fills_history.pop_front();
+            self.evicted_fills += 1;
+        }
+        self.fills_history.push_back((
             position_after,
             instrument.clone(),
             side,
@@ -262,16 +299,25 @@ impl PortfolioActor {
         _fees: &FeeBreakdown,
         _realized_pnl: &Money,
     ) -> Result<(), PortfolioError> {
-        let tx = Transaction {
-            id: fill.fill_id.clone(),
-            timestamp: fill.timestamp,
-            debits: BTreeMap::new(),
-            credits: BTreeMap::new(),
-            description: format!("Fill {:?} {} {}", fill.side, fill.quantity, fill.instrument),
+        use tantra_ledger::journal::AccountCode;
+        // Principal leg only: holdings against broker cash, in the fill's currency
+        // (statutory fee legs are future ledger-integration work).
+        let notional = fill.price.value() * fill.quantity.value();
+        let holdings = AccountCode::new("Assets:Holdings:EquityDelivery");
+        let cash = AccountCode::new(AccountCode::CASH_AT_BROKER);
+        let (debit, credit) = match fill.side {
+            OrderSide::Buy => (holdings, cash),
+            OrderSide::Sell => (cash, holdings),
         };
+        let tx = Transaction::try_new(
+            fill.fill_id.clone(),
+            fill.timestamp,
+            BTreeMap::from([(debit, notional)]),
+            BTreeMap::from([(credit, notional)]),
+            format!("Fill {:?} {} {}", fill.side, fill.quantity, fill.instrument),
+        )
+        .map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
 
-        // In a full implementation, this would create proper debit/credit entries
-        // For now, validate the transaction structure
         post_transaction(&tx).map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
 
         Ok(())
@@ -291,7 +337,11 @@ impl PortfolioActor {
         let currency = cash.map_or(tantra_core::Currency::Inr, |c| c.currency());
         let cash = cash.unwrap_or(Money::zero(currency));
         let mut total_unrealized = Money::zero(currency);
-        let mut total_realized = Money::zero(currency);
+        let total_realized = if self.realized_total.currency() == currency {
+            self.realized_total
+        } else {
+            Money::zero(currency)
+        };
 
         for account in self.portfolio.accounts.values() {
             for pos in &account.positions {
@@ -304,14 +354,6 @@ impl PortfolioActor {
                         account.cash.currency(),
                     ))?;
                 }
-            }
-        }
-
-        // Get realized PnL from fills history
-        for (position, _instrument, _side, fill_qty, fill_price, fill_date) in &self.fills_history {
-            if let Some(pos) = position {
-                let (pnl, _) = compute_capital_gains(pos, *fill_qty, *fill_price, *fill_date);
-                total_realized = total_realized.checked_add(pnl)?;
             }
         }
 

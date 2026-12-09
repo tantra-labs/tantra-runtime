@@ -6,9 +6,7 @@
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-actors/src/portfolio.rs:30,170`: `fills_history.push((account.clone(), ...))` per fill, iterated again at `:297` for the tax summary.
-- `crates/tantra-runtime-actors/src/portfolio.rs:130`: `fill.quantity.0.try_into().unwrap_or(0)` turns a fractional or overflowing quantity into a zero-quantity fill silently.
-- `crates/tantra-runtime-actors/src/portfolio.rs:156`: `.get_mut("default").unwrap()`, a production `unwrap`.
+- `crates/tantra-runtime-actors/src/portfolio.rs`: `fills_history` (bounded ring now) is in memory only; see Progress.
 
 ## Why
 
@@ -16,18 +14,14 @@ Memory grows O(fills x positions) per day and the history is not persisted, so p
 
 ## How to close it
 
-1. Store only fill ids and tax lots (or read from `SqlxPositionStore`) instead of cloning whole accounts per fill; bound the history with a ring or make it persistence-backed.
-2. Introduce `PortfolioError::InvalidQuantity` and reject fractional/overflowing quantities explicitly (or support them where the instrument allows) instead of `unwrap_or(0)`.
-3. Remove the `unwrap` at `:156`.
-4. Does not re-file the known `is_delivery` or `"default"` account items.
+Persist and replay the fill history (see Progress).
 
 **Verification**: proptest in `crates/tantra-runtime-actors/tests/` on fill sequences asserting bounded memory and quantity round-trip; test for the invalid-quantity error; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
 
-## Progress (2026-12-08)
+## Progress (2026-12-09)
 
-- Item 2 done: fractional/overflowing quantities are rejected with `PortfolioError::InvalidQuantity` (no more `unwrap_or(0)`); ledger refusals map to `PortfolioError::InvalidFill`.
-- Item 3 done: no `unwrap` on the `"default"` account.
-- Item 1 partial: each history entry now stores only the traded instrument's `HeldPosition` instead of the whole `AccountState` (O(fills), not O(fills x positions)). Still open: bound/persist the history (ring or `PortfolioEvent` log via `tantra-runtime-persistence`; the ledger `PortfolioState::{apply, from_events, to_snapshot}` from `tantra-ledger` gap 0019 are the building blocks).
+- Done: `InvalidQuantity` / `InvalidFill` (no `unwrap_or(0)`), no `unwrap` on the `"default"` account, per-fill entries hold only the traded `HeldPosition`, the history is a bounded ring (`with_history_capacity`, default `DEFAULT_HISTORY_CAPACITY`; oldest evicted, `evicted_fills()` counts them), realized PnL is a running total independent of eviction, and the ledger `Transaction` is built with `Transaction::try_new` (gap 0058 c).
+- Still open: the history is not persisted, so portfolio state is lost on actor restart and the tax summary only covers the retained window. Close by persisting a `PortfolioEvent` log via `tantra-runtime-persistence` (ledger `PortfolioState::{apply, from_events, to_snapshot}` from `tantra-ledger` gap 0019 are the building blocks) and rebuilding on start.
 
 ## Related
 
