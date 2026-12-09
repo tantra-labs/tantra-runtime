@@ -2,7 +2,10 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures::FutureExt;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -47,7 +50,14 @@ pub struct StrategyActor<S: Strategy> {
     sizing_tx: Option<mpsc::Sender<PositionSizingMsg>>,
     status: ActorStatus,
     metrics: Option<Arc<MetricsCollector>>,
+    /// Messages whose handler panicked and were skipped.
+    dead_letters: Arc<AtomicU64>,
+    /// Consecutive handler panics that halt the algo.
+    max_consecutive_failures: u32,
 }
+
+/// Default number of consecutive handler panics before the algo is halted.
+pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u32 = 5;
 
 impl<S: Strategy> StrategyActor<S> {
     /// Create a new strategy actor.
@@ -63,7 +73,20 @@ impl<S: Strategy> StrategyActor<S> {
             sizing_tx: None,
             status: ActorStatus::Starting,
             metrics: None,
+            dead_letters: Arc::new(AtomicU64::new(0)),
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
         }
+    }
+
+    /// Halt the algo after `n` consecutive poisoned messages (minimum 1).
+    pub fn with_max_consecutive_failures(mut self, n: u32) -> Self {
+        self.max_consecutive_failures = n.max(1);
+        self
+    }
+
+    /// Shared dead-letter counter (poison messages skipped); clone before `run`.
+    pub fn dead_letter_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dead_letters)
     }
 
     /// Attach a position sizing actor sender for dynamic position sizing chaining.
@@ -92,6 +115,7 @@ impl<S: Strategy> StrategyActor<S> {
         );
         self.status = ActorStatus::Running;
 
+        let mut consecutive_failures: u32 = 0;
         while let Some(msg) = self.rx.recv().await {
             let start = Instant::now();
             let msg_kind = match &msg {
@@ -103,27 +127,66 @@ impl<S: Strategy> StrategyActor<S> {
             let proc_span = span_actor_process_message("strategy", msg_kind, None);
             let _enter_proc = proc_span.enter();
 
-            match msg {
-                StrategyMsg::OnTick(tick) => {
-                    let orders = self.strategy.on_tick(&tick).await;
-                    for order in orders {
-                        self.submit_to_pipeline(order).await;
-                    }
-                }
-                StrategyMsg::OnBar(bar) => {
-                    let orders = self.strategy.on_bar(&bar).await;
-                    for order in orders {
-                        self.submit_to_pipeline(order).await;
-                    }
-                }
-                StrategyMsg::OnFill(fill) => {
-                    self.strategy.on_fill(&fill).await;
-                }
+            // Per-message panic isolation: a poison message is skipped and
+            // counted; repeated failures halt the algo (gap 0035).
+            let outcome: Option<Result<Vec<OrderRequest>, ()>> = match msg {
+                StrategyMsg::OnTick(tick) => Some(
+                    AssertUnwindSafe(self.strategy.on_tick(&tick))
+                        .catch_unwind()
+                        .await
+                        .map_err(|_| ()),
+                ),
+                StrategyMsg::OnBar(bar) => Some(
+                    AssertUnwindSafe(self.strategy.on_bar(&bar))
+                        .catch_unwind()
+                        .await
+                        .map_err(|_| ()),
+                ),
+                StrategyMsg::OnFill(fill) => Some(
+                    AssertUnwindSafe(self.strategy.on_fill(&fill))
+                        .catch_unwind()
+                        .await
+                        .map(|()| Vec::new())
+                        .map_err(|_| ()),
+                ),
                 StrategyMsg::Shutdown => {
                     info!("StrategyActor received shutdown signal");
                     self.status = ActorStatus::Draining;
                     break;
                 }
+            };
+
+            match outcome {
+                Some(Ok(orders)) => {
+                    consecutive_failures = 0;
+                    for order in orders {
+                        self.submit_to_pipeline(order).await;
+                    }
+                }
+                Some(Err(())) => {
+                    consecutive_failures += 1;
+                    self.dead_letters.fetch_add(1, Ordering::Relaxed);
+                    error!(
+                        strategy = self.strategy.name(),
+                        kind = msg_kind,
+                        consecutive_failures,
+                        "strategy handler panicked; message dead-lettered"
+                    );
+                    if let Some(ref m) = self.metrics {
+                        m.record_actor_error("strategy", "panic");
+                    }
+                    if consecutive_failures >= self.max_consecutive_failures {
+                        error!(
+                            algo_id = self.strategy.algo_id(),
+                            "halting algo after consecutive strategy failures"
+                        );
+                        self.status = ActorStatus::Errored(format!(
+                            "halted after {consecutive_failures} consecutive handler panics"
+                        ));
+                        return self.status;
+                    }
+                }
+                None => {}
             }
 
             if let Some(ref m) = self.metrics {
