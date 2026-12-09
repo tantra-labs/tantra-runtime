@@ -16,7 +16,7 @@ Ledger can privatise `OrderEntry` fields now; `Transaction` fields wait on (c).
 
 - (c) `crates/tantra-runtime-actors/src/portfolio.rs` (~265) still builds a `Transaction` literal (file is in flight under gap 0036).
 - (d) No use of `JournalStore::with_limits` (`trade_journal.rs` ~375 uses `JournalStore::new()`), `DoubleEntryLedger::with_max_transactions`, archive hooks (`archive_closed_trades_before`, `archive_notes_before`), day-end `OrderStateMachine::archive_terminal`, or `adjust_lot_for_demerger_with_policy`.
-- (e) `RuntimeNseCalendar` shims in `tantra-runtime-api-rest/src/experimental_analysis.rs` (~65, 1100, 1615, 2052, 2265) and `strategy_loop.rs`.
+- (e) `RuntimeNseCalendar` now implements core `TradingCalendar` by delegation (fixes the workspace build against `MarketCalendar: TradingCalendar`); the wrapper itself (it only adds `session()`) remains, in `tantra-runtime-api-rest/src/experimental_analysis.rs` (~65, 1100, 1615, 2052, 2265) and `strategy_loop.rs`.
 - (f) `market_feed::wire::Bar` (legacy f64 type from `tantra-market-store`) in runtime-api-rest `screener.rs`, `catalog.rs`, `bar_pump.rs`, `market.rs`, `state.rs` and `tests/chat_projection_tests.rs`.
 
 ## How to close it

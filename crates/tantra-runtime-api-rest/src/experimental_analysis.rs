@@ -64,17 +64,40 @@ use crate::{ApiJson, AppState};
 
 pub(crate) struct RuntimeNseCalendar(pub(crate) NseTradingCalendar);
 
-impl MarketCalendar for RuntimeNseCalendar {
-    fn session(&self) -> Session {
-        Session::regular()
+impl tantra_core::TradingCalendar for RuntimeNseCalendar {
+    fn is_trading_day(&self, date: NaiveDate) -> bool {
+        self.0.is_trading_day(date)
     }
 
     fn is_holiday(&self, date: NaiveDate) -> bool {
         self.0.is_holiday(date)
     }
 
-    fn is_trading_day(&self, date: NaiveDate) -> bool {
-        self.0.is_trading_day(date)
+    #[allow(deprecated)]
+    fn session_for_date(&self, date: NaiveDate) -> Option<tantra_core::SessionWindow> {
+        tantra_core::TradingCalendar::session_for_date(&self.0, date)
+    }
+
+    fn sessions_for_date(&self, date: NaiveDate) -> Vec<tantra_core::SessionWindow> {
+        tantra_core::TradingCalendar::sessions_for_date(&self.0, date)
+    }
+
+    fn holidays(&self) -> Vec<NaiveDate> {
+        tantra_core::TradingCalendar::holidays(&self.0)
+    }
+
+    fn timezone_offset(&self) -> chrono::FixedOffset {
+        tantra_core::TradingCalendar::timezone_offset(&self.0)
+    }
+
+    fn venue_tz(&self) -> &'static str {
+        tantra_core::TradingCalendar::venue_tz(&self.0)
+    }
+}
+
+impl MarketCalendar for RuntimeNseCalendar {
+    fn session(&self) -> Session {
+        Session::regular()
     }
 }
 
