@@ -522,14 +522,15 @@ impl<S: Strategy> BacktestEngine<S> {
             tantra_ledger::journal::AccountCode::new("Equity:Contributions"),
             amt,
         );
-        let tx = Transaction {
-            id: format!("deposit-{}", event.installment),
-            timestamp: ts,
+        // `try_new` validates (balanced, known accounts); an invalid entry is not journaled.
+        if let Ok(tx) = Transaction::try_new(
+            format!("deposit-{}", event.installment),
+            ts,
             debits,
             credits,
-            description: format!("SIP contribution #{}", event.installment),
-        };
-        if post_transaction(&tx).is_ok() {
+            format!("SIP contribution #{}", event.installment),
+        ) && post_transaction(&tx).is_ok()
+        {
             self.ledger_transactions.push(tx);
         }
     }
@@ -1402,14 +1403,14 @@ impl<S: Strategy> BacktestEngine<S> {
             }
         }
 
-        let tx = Transaction {
-            id: fill_id.to_string(),
+        if let Ok(tx) = Transaction::try_new(
+            fill_id.to_string(),
             timestamp,
             debits,
             credits,
-            description: format!("Backtest {:?} fill {}", side, fill_id),
-        };
-        if post_transaction(&tx).is_ok() {
+            format!("Backtest {:?} fill {}", side, fill_id),
+        ) && post_transaction(&tx).is_ok()
+        {
             self.ledger_transactions.push(tx);
         }
     }

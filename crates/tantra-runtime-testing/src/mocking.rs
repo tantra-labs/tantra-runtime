@@ -43,6 +43,7 @@ impl MarketDataFeed for MockMarketFeed {
             connected: false,
             last_heartbeat: None,
             rtt_ms: None,
+            last_tick_age: None,
             dropped_count: 0,
             reconnect_count: 0,
         }

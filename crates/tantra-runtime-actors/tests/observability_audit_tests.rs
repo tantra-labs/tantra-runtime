@@ -306,9 +306,20 @@ async fn test_actor_runtime_with_observability_and_audit() {
     // - Broker ack
     // - Cancellation
     // - Risk refusal (out of band)
+    // - Risk breach event (previously dropped: its insert violated NOT NULL and the error
+    //   was swallowed, runtime gap 0034)
     // - Fill
     let count = audit_ledger.count().await.unwrap();
-    assert_eq!(count, 5, "Audit ledger must record all 5 lifecycle events");
+    assert_eq!(count, 6, "Audit ledger must record all 6 lifecycle events");
+    assert_eq!(
+        audit_ledger
+            .query_by_event_type("risk_breach")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(audit_ledger.verify_chain().await.unwrap(), 6);
 
     let refusals = audit_ledger
         .query_by_event_type("risk_refusal")
