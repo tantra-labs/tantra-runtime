@@ -21,7 +21,9 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 use tantra_core::{ClientOrderId, FeeBreakdown, Money, OrderStatus, Price, Quantity};
-use tantra_ledger::oms::{OrderEntry, OrderStateMachine, TransitionError, platform_order_id};
+use tantra_ledger::oms::{
+    OrderEntry, OrderEntryParts, OrderStateMachine, TransitionError, platform_order_id,
+};
 use thiserror::Error;
 
 /// Default bound on the number of orders [`restore_oms`] loads.
@@ -191,7 +193,7 @@ fn restore_entry(
 
     let (total_fees, total_commission) = restore_fees(fills, unparsed_fees);
     let client_order_id = ClientOrderId::from_uuid(uuid);
-    Ok(OrderEntry {
+    OrderEntry::restore(OrderEntryParts {
         client_order_id,
         client_order_uuid: uuid,
         order_id: platform_order_id(uuid),
@@ -208,6 +210,7 @@ fn restore_entry(
             .map(|f| f.trade_id.clone())
             .collect::<BTreeSet<_>>(),
     })
+    .map_err(|_| corrupt("inconsistent order entry"))
 }
 
 /// `FillStore::insert` promotes an order to `filled` but never records

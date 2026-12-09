@@ -16,7 +16,7 @@ async fn setup() -> Database {
         .await
         .expect("connect sqlite::memory:");
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=11).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=14).collect::<Vec<i64>>());
     db
 }
 
@@ -274,4 +274,47 @@ async fn concurrent_upserts_return_existing_row_without_duplicates() {
     assert!(seen_ids.iter().all(|id| *id == cid));
     // Exactly one row persisted — unique violation absorbed, no duplicates.
     assert_eq!(count_order(&db, &cid).await, 1);
+}
+
+#[tokio::test]
+async fn prune_terminal_before_removes_only_old_terminal_orders() {
+    use chrono::{Duration, Utc};
+    use tantra_core::OrderStatus;
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    tantra_runtime_persistence::migrate(&db).await.unwrap();
+    let store = OrderStore::new(&db);
+    let ts = Utc::now() - Duration::days(10);
+    let mk = |n: u128| {
+        tantra_core::OrderRequest::with_id(
+            tantra_core::uuid::Uuid::from_u128(n),
+            tantra_core::InstrumentId::try_new(tantra_core::Exchange::Nse, "TCS").unwrap(),
+            tantra_core::OrderSide::Buy,
+            tantra_core::OrderType::Market,
+            tantra_core::Quantity::from_u64(1),
+            "algo",
+        )
+        .with_client_id("c")
+    };
+    let done = mk(1);
+    let live = mk(2);
+    store.upsert(&done, ts).await.unwrap();
+    store.upsert(&live, ts).await.unwrap();
+    let cid = done.client_order_id.to_string();
+    store
+        .update_status(&cid, OrderStatus::PendingNew, OrderStatus::Rejected, ts)
+        .await
+        .unwrap();
+    let removed = store
+        .prune_terminal_before(Utc::now() - Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(store.get_by_client_order_id(&cid).await.unwrap().is_none());
+    assert!(
+        store
+            .get_by_client_order_id(&live.client_order_id.to_string())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

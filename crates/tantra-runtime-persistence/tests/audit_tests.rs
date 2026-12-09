@@ -139,3 +139,97 @@ async fn test_sqlite_sebi_audit_ledger_lifecycle() {
     let lines: Vec<&str> = ndjson_str.trim().split('\n').collect();
     assert_eq!(lines.len(), 6);
 }
+
+use tantra_runtime_persistence::{AuditError, Database, GENESIS_HASH};
+
+fn sample_request(n: u128) -> OrderRequest {
+    OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(n),
+        InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
+        OrderSide::Buy,
+        OrderType::Market,
+        Quantity::from_u64(1),
+        "algo-chain",
+    )
+    .with_client_id("client-chain")
+}
+
+async fn seeded_ledger() -> SqliteAuditLedger {
+    let ledger = SqliteAuditLedger::new_in_memory().await.unwrap();
+    for n in 1..=3 {
+        ledger
+            .record_order_attempt(&sample_request(n))
+            .await
+            .unwrap();
+    }
+    ledger
+}
+
+fn sqlite_pool(ledger: &SqliteAuditLedger) -> &sqlx::SqlitePool {
+    match ledger.database() {
+        Database::Sqlite(p) => p,
+        Database::Postgres(_) => panic!("expected sqlite"),
+    }
+}
+
+#[tokio::test]
+async fn chain_links_rows_and_verifies() {
+    let ledger = seeded_ledger().await;
+    let rows = ledger.query_all().await.unwrap();
+    assert_eq!(rows[0].prev_hash, GENESIS_HASH);
+    assert_eq!(rows[1].prev_hash, rows[0].row_hash);
+    assert_eq!(rows[2].prev_hash, rows[1].row_hash);
+    assert_eq!(ledger.verify_chain().await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn update_and_delete_are_rejected_by_triggers() {
+    let ledger = seeded_ledger().await;
+    let pool = sqlite_pool(&ledger);
+    let upd = sqlx::query("UPDATE sebi_audit_ledger SET status = 'x' WHERE id = 1")
+        .execute(pool)
+        .await;
+    assert!(upd.unwrap_err().to_string().contains("append-only"));
+    let del = sqlx::query("DELETE FROM sebi_audit_ledger WHERE id = 1")
+        .execute(pool)
+        .await;
+    assert!(del.unwrap_err().to_string().contains("append-only"));
+    assert_eq!(ledger.verify_chain().await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn tampered_row_is_detected() {
+    let ledger = seeded_ledger().await;
+    let pool = sqlite_pool(&ledger);
+    // A privileged attacker bypasses the trigger; the chain must still expose the edit.
+    sqlx::query("DROP TRIGGER sebi_audit_ledger_no_update")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sebi_audit_ledger SET quantity = '999' WHERE id = 2")
+        .execute(pool)
+        .await
+        .unwrap();
+    match ledger.verify_chain().await.unwrap_err() {
+        AuditError::ChainBroken { id, .. } => assert_eq!(id, 2),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn removed_row_is_detected() {
+    let ledger = seeded_ledger().await;
+    let pool = sqlite_pool(&ledger);
+    sqlx::query("DROP TRIGGER sebi_audit_ledger_no_delete")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM sebi_audit_ledger WHERE id = 2")
+        .execute(pool)
+        .await
+        .unwrap();
+    match ledger.verify_chain().await.unwrap_err() {
+        AuditError::ChainBroken { id, .. } => assert_eq!(id, 3),
+        other => panic!("unexpected {other:?}"),
+    }
+}

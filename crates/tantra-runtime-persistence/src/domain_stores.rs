@@ -22,10 +22,10 @@ use tantra_ledger::repository::{
 };
 use tantra_ledger::{MatchedLot, TaxLot};
 
-use crate::Database;
 use crate::orders::{OrderStore, OrderStoreError};
 use crate::positions::{PositionStore, PositionStoreError};
 use crate::traders::{TraderStore, TraderStoreError};
+use crate::{Database, with_executor};
 
 /// Concrete SQL-backed order repository implementing `tantra_ledger::repository::OrderRepository`.
 #[derive(Debug, Clone)]
@@ -92,6 +92,88 @@ impl SqlxOrderStore {
         }
         Ok(())
     }
+
+    /// Durable optimistic-concurrency version of an order (`0` when absent), read from the
+    /// relational `orders.version` column (runtime gap 0057).
+    pub async fn durable_order_version(
+        &self,
+        id: &ClientOrderId,
+    ) -> Result<RecordVersion, DomainError> {
+        let cid = id.to_string();
+        let v: Option<i64> = with_executor!(&self.db, |ex| {
+            sqlx::query_scalar("SELECT version FROM orders WHERE client_order_id = $1")
+                .bind(&cid)
+                .fetch_optional(ex)
+                .await
+        })
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(v.map_or(0, |v| v.max(0) as RecordVersion))
+    }
+
+    /// Write-through versioned save: the compare-and-set runs against the relational row
+    /// (`UPDATE .. SET version = version + 1 WHERE client_order_id = $ AND version = $`), so
+    /// a stale writer in another process or after a restart is rejected with
+    /// [`DomainError::ConcurrencyConflict`]. The in-process cache is updated only after the
+    /// durable write succeeds. `expected_version == 0` creates the row when absent.
+    pub async fn save_order_expecting_durable(
+        &self,
+        record: &OrderRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let storage = |e: &dyn std::fmt::Display| DomainError::Storage(e.to_string());
+        let cid = record.client_order_id.to_string();
+        if expected_version == 0 {
+            let store = OrderStore::new(&self.db);
+            let client_order_id = uuid::Uuid::parse_str(&cid).map_err(|e| storage(&e))?;
+            let algo_id = record
+                .algo_id
+                .as_ref()
+                .map(|a| a.as_str())
+                .unwrap_or("default");
+            let mut req = tantra_core::OrderRequest::with_id(
+                client_order_id,
+                record.instrument.clone(),
+                record.side,
+                record.order_type,
+                record.quantity,
+                algo_id,
+            )
+            .with_client_id(record.account_id.as_str());
+            req.tif = record.time_in_force;
+            store
+                .upsert(&req, record.created_at)
+                .await
+                .map_err(|e| storage(&e))?;
+        }
+        let affected = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "UPDATE orders SET broker_order_id = $1, status = $2, updated_at = $3, \
+                 version = version + 1 WHERE client_order_id = $4 AND version = $5",
+            )
+            .bind(record.broker_order_id.as_deref())
+            .bind(crate::orders::status_str(record.status))
+            .bind(record.updated_at)
+            .bind(&cid)
+            .bind(expected_version as i64)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })
+        .map_err(|e| storage(&e))?;
+        if affected == 0 {
+            let current = self.durable_order_version(&record.client_order_id).await?;
+            return Err(DomainError::ConcurrencyConflict(format!(
+                "order {cid}: expected version {expected_version}, current is {current}"
+            )));
+        }
+        let next = expected_version + 1;
+        let mut guard = self
+            .cache
+            .write()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        guard.insert(record.client_order_id, (record.clone(), next));
+        Ok(next)
+    }
 }
 
 impl OrderRepository for SqlxOrderStore {
@@ -121,9 +203,9 @@ impl OrderRepository for SqlxOrderStore {
         Ok(guard.get(id).map_or(0, |(_, v)| *v))
     }
 
-    /// Cache-level optimistic concurrency (the check and write happen under
-    /// one lock). The relational `orders` row has no version column yet:
-    /// `tantra-runtime/docs/gaps/0057-durable-record-versions.md`.
+    /// Cache-level optimistic concurrency (the check and write happen under one lock). The
+    /// sync trait cannot await the database; use
+    /// [`SqlxOrderStore::save_order_expecting_durable`] for the cross-process check.
     fn save_order_expecting(
         &mut self,
         record: &OrderRecord,
@@ -287,6 +369,77 @@ impl SqlxAccountStore {
             .await?;
         Ok(())
     }
+
+    /// Durable optimistic-concurrency version of an account (`0` when absent), read from
+    /// the relational `traders.version` column (runtime gap 0057).
+    pub async fn durable_account_version(
+        &self,
+        id: &AccountId,
+    ) -> Result<RecordVersion, DomainError> {
+        let v: Option<i64> = with_executor!(&self.db, |ex| {
+            sqlx::query_scalar("SELECT version FROM traders WHERE client_id = $1")
+                .bind(id.as_str())
+                .fetch_optional(ex)
+                .await
+        })
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(v.map_or(0, |v| v.max(0) as RecordVersion))
+    }
+
+    /// Write-through versioned save against `traders.version`; see
+    /// [`SqlxOrderStore::save_order_expecting_durable`]. `expected_version == 0` creates the
+    /// row when absent.
+    pub async fn save_account_expecting_durable(
+        &self,
+        account: &AccountRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let storage = |e: &dyn std::fmt::Display| DomainError::Storage(e.to_string());
+        if expected_version == 0 {
+            self.persist_to_db(account).await.map_err(|e| storage(&e))?;
+        }
+        let client_id = account.account_id.as_str();
+        let capital = account.cash.amount().to_string();
+        let affected = match &self.db {
+            Database::Postgres(pool) => sqlx::query(
+                "UPDATE traders SET capital = $1::DECIMAL, updated_at = $2, \
+                     version = version + 1 WHERE client_id = $3 AND version = $4",
+            )
+            .bind(&capital)
+            .bind(account.updated_at)
+            .bind(client_id)
+            .bind(expected_version as i64)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected()),
+            Database::Sqlite(pool) => sqlx::query(
+                "UPDATE traders SET capital = $1, updated_at = $2, \
+                     version = version + 1 WHERE client_id = $3 AND version = $4",
+            )
+            .bind(&capital)
+            .bind(account.updated_at.to_rfc3339())
+            .bind(client_id)
+            .bind(expected_version as i64)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected()),
+        }
+        .map_err(|e| storage(&e))?;
+        if affected == 0 {
+            let current = self.durable_account_version(&account.account_id).await?;
+            return Err(DomainError::ConcurrencyConflict(format!(
+                "account {}: expected version {expected_version}, current is {current}",
+                account.account_id
+            )));
+        }
+        let next = expected_version + 1;
+        let mut guard = self
+            .cache
+            .write()
+            .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
+        guard.insert(account.account_id.clone(), (account.clone(), next));
+        Ok(next)
+    }
 }
 
 impl AccountRepository for SqlxAccountStore {
@@ -316,8 +469,8 @@ impl AccountRepository for SqlxAccountStore {
         Ok(guard.get(id).map_or(0, |(_, v)| *v))
     }
 
-    /// Cache-level optimistic concurrency; see
-    /// `tantra-runtime/docs/gaps/0057-durable-record-versions.md`.
+    /// Cache-level optimistic concurrency; use
+    /// [`SqlxAccountStore::save_account_expecting_durable`] for the cross-process check.
     fn save_account_expecting(
         &mut self,
         account: &AccountRecord,

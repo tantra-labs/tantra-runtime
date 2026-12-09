@@ -7,6 +7,7 @@
 //! passed explicitly as [`chrono::DateTime<Utc>`] parameters — the store layer
 //! never reads a clock implicitly in domain arithmetic.
 
+pub mod approvals;
 pub mod audit;
 pub mod correlation;
 pub mod decisions;
@@ -24,7 +25,8 @@ pub mod risk_snapshots;
 pub mod sessions;
 pub mod traders;
 
-pub use audit::{AuditError, AuditLedgerRecord, SqliteAuditLedger};
+pub use approvals::{ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval};
+pub use audit::{AuditError, AuditLedger, AuditLedgerRecord, GENESIS_HASH, SqliteAuditLedger};
 pub use correlation::{
     CorrelationClock, CorrelationStoreError, CorrelationWriter, SqlxOrderCorrelationStore,
 };

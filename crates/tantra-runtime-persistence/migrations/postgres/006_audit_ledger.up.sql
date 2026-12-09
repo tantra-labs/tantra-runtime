@@ -1,22 +1,40 @@
--- Create audit ledger table for SEBI compliance
+-- SEBI regulatory audit ledger: append-only and hash-chained (runtime gap 0033).
+-- Same logical shape on SQLite and PostgreSQL; BEFORE UPDATE/DELETE triggers raise.
 CREATE TABLE IF NOT EXISTS sebi_audit_ledger (
-    id SERIAL PRIMARY KEY,
-    transaction_id UUID NOT NULL,
-    timestamp TIMESTAMPTZ NOT NULL,
-    description TEXT NOT NULL,
-    debit_account TEXT NOT NULL,
-    credit_account TEXT NOT NULL,
-    amount NUMERIC(18, 8) NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'INR',
-    client_id TEXT,
-    algo_id TEXT,
-    instrument TEXT,
-    order_id TEXT,
-    fill_id TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id BIGSERIAL PRIMARY KEY,
+    timestamp_ms BIGINT NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    algo_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    client_order_id TEXT NOT NULL,
+    broker_order_id TEXT,
+    exchange_order_id TEXT,
+    instrument TEXT NOT NULL,
+    side TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    price TEXT,
+    status TEXT NOT NULL,
+    refusal_reason TEXT,
+    latency_us BIGINT,
+    metadata_json TEXT,
+    prev_hash TEXT NOT NULL,
+    row_hash TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sebi_audit_prev_hash ON sebi_audit_ledger(prev_hash);
+CREATE INDEX IF NOT EXISTS idx_sebi_audit_algo ON sebi_audit_ledger(algo_id);
+CREATE INDEX IF NOT EXISTS idx_sebi_audit_correlation ON sebi_audit_ledger(correlation_id);
+CREATE INDEX IF NOT EXISTS idx_sebi_audit_ts ON sebi_audit_ledger(timestamp_ms);
+CREATE INDEX IF NOT EXISTS idx_sebi_audit_event ON sebi_audit_ledger(event_type);
 
-CREATE INDEX IF NOT EXISTS idx_audit_ledger_transaction_id ON sebi_audit_ledger(transaction_id);
-CREATE INDEX IF NOT EXISTS idx_audit_ledger_timestamp ON sebi_audit_ledger(timestamp);
-CREATE INDEX IF NOT EXISTS idx_audit_ledger_client_id ON sebi_audit_ledger(client_id);
-CREATE INDEX IF NOT EXISTS idx_audit_ledger_instrument ON sebi_audit_ledger(instrument);
+CREATE OR REPLACE FUNCTION sebi_audit_ledger_immutable() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'sebi_audit_ledger is append-only: % forbidden', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER sebi_audit_ledger_no_mutation
+BEFORE UPDATE OR DELETE ON sebi_audit_ledger
+FOR EACH ROW EXECUTE FUNCTION sebi_audit_ledger_immutable();

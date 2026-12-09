@@ -39,7 +39,7 @@ struct EmbeddedMigration {
     down: &'static str,
 }
 
-/// PostgreSQL migration set (includes the postgres-only `audit_ledger`).
+/// PostgreSQL migration set.
 const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
     EmbeddedMigration {
         version: 1,
@@ -113,11 +113,22 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/012_risk_snapshots.up.sql"),
         down: include_str!("../migrations/postgres/012_risk_snapshots.down.sql"),
     },
+    EmbeddedMigration {
+        version: 13,
+        name: "013_record_versions",
+        up: include_str!("../migrations/postgres/013_record_versions.up.sql"),
+        down: include_str!("../migrations/postgres/013_record_versions.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 14,
+        name: "014_approval_queue",
+        up: include_str!("../migrations/postgres/014_approval_queue.up.sql"),
+        down: include_str!("../migrations/postgres/014_approval_queue.down.sql"),
+    },
 ];
 
-/// SQLite migration set. The audit ledger is intentionally absent: on SQLite
-/// the `sebi_audit_ledger` runtime table is owned and created by
-/// [`crate::audit::SqliteAuditLedger`] itself.
+/// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
+/// `migrations_tests`), so `schema_migrations` agree across backends.
 const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
     EmbeddedMigration {
         version: 1,
@@ -151,41 +162,71 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
     },
     EmbeddedMigration {
         version: 6,
-        name: "006_agent_chat",
-        up: include_str!("../migrations/sqlite/006_agent_chat.up.sql"),
-        down: include_str!("../migrations/sqlite/006_agent_chat.down.sql"),
+        name: "006_audit_ledger",
+        up: include_str!("../migrations/sqlite/006_audit_ledger.up.sql"),
+        down: include_str!("../migrations/sqlite/006_audit_ledger.down.sql"),
     },
     EmbeddedMigration {
         version: 7,
-        name: "007_portfolios",
-        up: include_str!("../migrations/sqlite/007_portfolios.up.sql"),
-        down: include_str!("../migrations/sqlite/007_portfolios.down.sql"),
+        name: "007_agent_chat",
+        up: include_str!("../migrations/sqlite/007_agent_chat.up.sql"),
+        down: include_str!("../migrations/sqlite/007_agent_chat.down.sql"),
     },
     EmbeddedMigration {
         version: 8,
-        name: "008_research_dossiers",
-        up: include_str!("../migrations/sqlite/008_research_dossiers.up.sql"),
-        down: include_str!("../migrations/sqlite/008_research_dossiers.down.sql"),
+        name: "008_portfolios",
+        up: include_str!("../migrations/sqlite/008_portfolios.up.sql"),
+        down: include_str!("../migrations/sqlite/008_portfolios.down.sql"),
     },
     EmbeddedMigration {
         version: 9,
-        name: "009_portfolio_document_extras",
-        up: include_str!("../migrations/sqlite/009_portfolio_document_extras.up.sql"),
-        down: include_str!("../migrations/sqlite/009_portfolio_document_extras.down.sql"),
+        name: "009_research_dossiers",
+        up: include_str!("../migrations/sqlite/009_research_dossiers.up.sql"),
+        down: include_str!("../migrations/sqlite/009_research_dossiers.down.sql"),
     },
     EmbeddedMigration {
         version: 10,
-        name: "010_order_correlation",
-        up: include_str!("../migrations/sqlite/010_order_correlation.up.sql"),
-        down: include_str!("../migrations/sqlite/010_order_correlation.down.sql"),
+        name: "010_portfolio_document_extras",
+        up: include_str!("../migrations/sqlite/010_portfolio_document_extras.up.sql"),
+        down: include_str!("../migrations/sqlite/010_portfolio_document_extras.down.sql"),
     },
     EmbeddedMigration {
         version: 11,
-        name: "011_risk_snapshots",
-        up: include_str!("../migrations/sqlite/011_risk_snapshots.up.sql"),
-        down: include_str!("../migrations/sqlite/011_risk_snapshots.down.sql"),
+        name: "011_order_correlation",
+        up: include_str!("../migrations/sqlite/011_order_correlation.up.sql"),
+        down: include_str!("../migrations/sqlite/011_order_correlation.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 12,
+        name: "012_risk_snapshots",
+        up: include_str!("../migrations/sqlite/012_risk_snapshots.up.sql"),
+        down: include_str!("../migrations/sqlite/012_risk_snapshots.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 13,
+        name: "013_record_versions",
+        up: include_str!("../migrations/sqlite/013_record_versions.up.sql"),
+        down: include_str!("../migrations/sqlite/013_record_versions.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 14,
+        name: "014_approval_queue",
+        up: include_str!("../migrations/sqlite/014_approval_queue.up.sql"),
+        down: include_str!("../migrations/sqlite/014_approval_queue.down.sql"),
     },
 ];
+
+/// `(version, name)` of every embedded migration for one backend, ascending.
+///
+/// Both backends must list the same logical versions (asserted by `migrations_tests`).
+pub fn embedded_versions(sqlite: bool) -> Vec<(i64, &'static str)> {
+    let set = if sqlite {
+        SQLITE_MIGRATIONS
+    } else {
+        POSTGRES_MIGRATIONS
+    };
+    set.iter().map(|m| (m.version, m.name)).collect()
+}
 
 /// Select the migration set matching the database backend.
 fn migrations_for(db: &Database) -> &'static [EmbeddedMigration] {

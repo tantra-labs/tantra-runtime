@@ -285,6 +285,24 @@ impl OrderStore {
         Self { db: db.clone() }
     }
 
+    /// Retention: delete terminal orders (`filled`, `cancelled`, `rejected`, `expired`) last
+    /// updated before `cutoff`; returns the number removed. Fills and audit rows are kept.
+    pub async fn prune_terminal_before(
+        &self,
+        cutoff: DateTime<Utc>,
+    ) -> Result<u64, OrderStoreError> {
+        Ok(with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "DELETE FROM orders WHERE status IN ('filled', 'cancelled', 'rejected', 'expired') \
+                 AND updated_at < $1",
+            )
+            .bind(cutoff)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?)
+    }
+
     /// Idempotent upsert keyed on `client_order_id`.
     ///
     /// If the order already exists the existing row is returned unchanged;
