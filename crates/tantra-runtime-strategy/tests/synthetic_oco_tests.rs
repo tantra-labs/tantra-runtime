@@ -23,7 +23,8 @@ use tantra_research::{PlannedTarget, TradePlan, TrailRule, TrailSpec};
 use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_strategy::{
     DispatchError, Dispatcher, OcoAction, PaperAdapter, SyntheticOco, child_client_id,
-    entry_client_id, plan_to_spec, plan_to_spec_with_id, stop_leg_client_id, target_leg_client_id,
+    entry_client_id, plan_to_spec, plan_to_spec_with_id, stop_leg_client_id,
+    stop_leg_client_id_versioned, target_leg_client_id,
 };
 
 /// Fixed injected timestamps keep every lifecycle byte-deterministic.
@@ -267,7 +268,10 @@ fn full_long_lifecycle_target_fill_oco_cancel_trail_stop_trigger() {
     assert_ne!(new_stop_id, stop_id);
     let orders = paper_view.orders();
     let rearmed = orders.get(new_stop_id).expect("re-armed stop");
-    assert_eq!(rearmed.client_order_id, stop_leg_client_id(&bracket_id));
+    assert_eq!(
+        rearmed.client_order_id,
+        stop_leg_client_id_versioned(&bracket_id, 1)
+    );
     assert_eq!(
         rearmed.quantity,
         qty(20),
@@ -510,4 +514,107 @@ fn dispatch_bracket_halted_risk_gate_refuses_entry() {
         other => panic!("expected RiskRefusal, got {other:?}"),
     }
     assert_eq!(paper_view.orders().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Trail atomicity (runtime gap 0031): a stop always rests, or the tracker is
+// unchanged, whichever broker step fails.
+// ---------------------------------------------------------------------------
+
+mod trail_atomicity {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tantra_core::OrderRequest;
+    use tantra_runtime_strategy::{BrokerAdapter, TrailError};
+
+    /// Paper venue whose submit/cancel can be made to fail on demand.
+    struct Flaky {
+        inner: PaperAdapter,
+        fail_submit: AtomicBool,
+        fail_cancel: AtomicBool,
+    }
+
+    impl BrokerAdapter for Flaky {
+        fn broker_name(&self) -> &'static str {
+            "flaky"
+        }
+        fn submit_order(&self, o: &OrderRequest, now: DateTime<Utc>) -> Result<String, String> {
+            if self.fail_submit.load(Ordering::SeqCst) {
+                return Err("submit down".into());
+            }
+            self.inner.submit_order(o, now)
+        }
+        fn cancel_order(&self, id: &str, now: DateTime<Utc>) -> Result<(), String> {
+            if self.fail_cancel.load(Ordering::SeqCst) {
+                return Err("cancel down".into());
+            }
+            self.inner.cancel_order(id, now)
+        }
+    }
+
+    fn armed() -> (Flaky, PaperAdapter) {
+        let paper = PaperAdapter::new(dec("1000000.00"));
+        paper.set_market_price(nifty(), dec("100.00"));
+        let view = paper.clone();
+        (
+            Flaky {
+                inner: paper,
+                fail_submit: AtomicBool::new(false),
+                fail_cancel: AtomicBool::new(false),
+            },
+            view,
+        )
+    }
+
+    #[test]
+    fn failed_replacement_submit_rolls_back_and_keeps_old_stop() {
+        let (flaky, _view) = armed();
+        let spec = plan_to_spec(&long_plan()).unwrap();
+        let mut oco = SyntheticOco::new(spec, &flaky, 7, at(1000)).unwrap();
+        oco.submit_entry(at(1001)).unwrap();
+        oco.on_entry_fill(price("100.00"), qty(30), at(1002))
+            .unwrap();
+        let old = oco.bracket().stop_broker_id().unwrap().to_string();
+        let events_before = oco.events().len();
+
+        flaky.fail_submit.store(true, Ordering::SeqCst);
+        let err = oco.trail_stop(price("98.00"), at(1003)).unwrap_err();
+        assert!(matches!(err, TrailError::ReplacementRejected(_)), "{err:?}");
+
+        assert_eq!(oco.resting_stop(), price("95.00"), "tracker rolled back");
+        assert_eq!(oco.events().len(), events_before, "no phantom event");
+        assert_eq!(oco.bracket().stop_broker_id(), Some(old.as_str()));
+        assert_eq!(oco.bracket().stop_version(), 0);
+
+        // Resumable: the same trail succeeds once the broker recovers.
+        flaky.fail_submit.store(false, Ordering::SeqCst);
+        oco.trail_stop(price("98.00"), at(1004)).unwrap();
+        assert_eq!(oco.resting_stop(), price("98.00"));
+    }
+
+    #[test]
+    fn failed_old_stop_cancel_leaves_new_stop_resting_and_queues_retry() {
+        let (flaky, view) = armed();
+        let spec = plan_to_spec(&long_plan()).unwrap();
+        let mut oco = SyntheticOco::new(spec, &flaky, 8, at(1000)).unwrap();
+        oco.submit_entry(at(1001)).unwrap();
+        oco.on_entry_fill(price("100.00"), qty(30), at(1002))
+            .unwrap();
+        let old = oco.bracket().stop_broker_id().unwrap().to_string();
+
+        flaky.fail_cancel.store(true, Ordering::SeqCst);
+        let err = oco.trail_stop(price("98.00"), at(1003)).unwrap_err();
+        assert!(matches!(err, TrailError::StaleCancelPending(_)), "{err:?}");
+
+        let new = oco.bracket().stop_broker_id().expect("new stop rests");
+        assert_ne!(new, old);
+        assert_eq!(oco.resting_stop(), price("98.00"));
+        assert_eq!(oco.bracket().stale_stop_ids(), std::slice::from_ref(&old));
+        assert!(view.orders().contains_key(new));
+
+        // The next trail retries the stale cancel first.
+        flaky.fail_cancel.store(false, Ordering::SeqCst);
+        oco.trail_stop(price("99.00"), at(1004)).unwrap();
+        assert!(oco.bracket().stale_stop_ids().is_empty());
+    }
 }

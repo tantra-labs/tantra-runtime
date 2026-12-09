@@ -175,6 +175,37 @@ pub fn stop_leg_client_id(bracket_id: &str) -> Uuid {
     child_client_id(bracket_id, "stop")
 }
 
+/// The stop leg's client order id for trail generation `version`.
+///
+/// Version 0 is the initial stop ([`stop_leg_client_id`]). Each trail submits
+/// the replacement stop under the next version (`#stop.{n}`) *before* the old
+/// stop is cancelled, so a broker that dedups on `client_order_id` accepts the
+/// replacement and a resting stop exists at every instant.
+pub fn stop_leg_client_id_versioned(bracket_id: &str, version: u32) -> Uuid {
+    if version == 0 {
+        stop_leg_client_id(bracket_id)
+    } else {
+        child_client_id(bracket_id, &format!("stop.{version}"))
+    }
+}
+
+/// Failure of [`SyntheticOco::trail_stop`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TrailError {
+    /// The bracket refused the move (widening, closed, unfilled).
+    #[error("{0}")]
+    Bracket(String),
+    /// Submitting the replacement stop failed; the old stop still rests and
+    /// the tracker is unchanged.
+    #[error("stop child resubmission failed: {0}")]
+    ReplacementRejected(String),
+    /// The replacement stop rests and the tracker advanced, but cancelling the
+    /// superseded stop failed; the old order id is queued for retry (resumed on
+    /// the next trail or bar) and must be reconciled against the broker.
+    #[error("stop sibling cancel failed (retry queued): {0}")]
+    StaleCancelPending(String),
+}
+
 /// A target leg's deterministic client order id.
 pub fn target_leg_client_id(bracket_id: &str, index: usize) -> Uuid {
     child_client_id(bracket_id, &format!("target{index}"))
@@ -203,6 +234,10 @@ pub struct SyntheticBracket {
     /// Broker order ids of the target children, parallel to `spec.targets`
     /// (filled/cancelled legs become `None`).
     target_broker_ids: Vec<Option<String>>,
+    /// Trail generation of the resting stop (client id `#stop.{n}`; 0 = initial).
+    stop_version: u32,
+    /// Superseded stop orders whose cancel failed and must be retried.
+    stale_stop_ids: Vec<String>,
 }
 
 impl SyntheticBracket {
@@ -226,6 +261,8 @@ impl SyntheticBracket {
             entry_broker_id: None,
             stop_broker_id: None,
             target_broker_ids,
+            stop_version: 0,
+            stale_stop_ids: Vec::new(),
         })
     }
 
@@ -267,6 +304,16 @@ impl SyntheticBracket {
     /// Broker order id of the resting stop child, while it rests.
     pub fn stop_broker_id(&self) -> Option<&str> {
         self.stop_broker_id.as_deref()
+    }
+
+    /// Superseded stop orders whose cancel failed and is queued for retry.
+    pub fn stale_stop_ids(&self) -> &[String] {
+        &self.stale_stop_ids
+    }
+
+    /// Trail generation of the resting stop (0 = initial stop).
+    pub fn stop_version(&self) -> u32 {
+        self.stop_version
     }
 
     /// Broker order ids of the target children, parallel to the spec's target
@@ -493,6 +540,7 @@ impl<'a> SyntheticOco<'a> {
             if let Some(stop_id) = self.bracket.stop_broker_id.take() {
                 let _ = self.broker.cancel_order(&stop_id, ts);
             }
+            self.flush_stale_stops(ts);
             self.cancel_remaining_targets(ts);
             self.bracket
                 .tracker
@@ -531,6 +579,7 @@ impl<'a> SyntheticOco<'a> {
             if let Some(stop_id) = self.bracket.stop_broker_id.take() {
                 let _ = self.broker.cancel_order(&stop_id, ts);
             }
+            self.flush_stale_stops(ts);
             // Shrink any remaining target order that can no longer fill.
             self.shrink_remaining_targets(ts);
             self.accrue_pnl(target_price, target_qty);
@@ -546,42 +595,65 @@ impl<'a> SyntheticOco<'a> {
     /// Trail the resting stop to `new_stop` (a never-widening move) and push
     /// the move to the broker.
     ///
-    /// The sync [`BrokerAdapter`] port has no modify verb, so the broker-side
-    /// update is modelled as **cancel + resubmit** of the `#stop` child with
-    /// the same deterministic client order id (never a fresh UUID) and the
-    /// remaining open quantity.
+    /// The sync [`BrokerAdapter`] port has no modify verb, so the move is
+    /// **submit-new-then-cancel-old**: the replacement stop is submitted under
+    /// the next versioned client id (`#stop.{n}`) first, so a resting stop
+    /// exists at every instant. If the replacement is rejected the tracker is
+    /// rolled back and the old stop is untouched. If only the old stop's cancel
+    /// fails, the new stop rests, the tracker stays advanced, and the stale
+    /// order id is queued for retry ([`SyntheticBracket::stale_stop_ids`]).
     ///
     /// # Errors
-    /// - [`BracketError::StopWidening`] (`"stop move widens risk: ..."`) when
-    ///   the move would widen risk.
-    /// - [`BracketError::NotActive`] when the bracket is closed or unfilled.
-    /// - The broker rejection when a cancel/resubmit fails.
-    pub fn trail_stop(&mut self, new_stop: Price, ts: DateTime<Utc>) -> Result<(), String> {
+    /// See [`TrailError`].
+    pub fn trail_stop(&mut self, new_stop: Price, ts: DateTime<Utc>) -> Result<(), TrailError> {
+        self.flush_stale_stops(ts);
         let qty = self.bracket.open_qty();
+        let snapshot = self.bracket.tracker.clone();
         self.bracket
             .tracker
             .modify_stop(new_stop, Some(qty), ts)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| TrailError::Bracket(e.to_string()))?;
 
-        if let Some(old_id) = self.bracket.stop_broker_id.take() {
-            self.broker
-                .cancel_order(&old_id, ts)
-                .map_err(|e| format!("stop sibling cancel failed: {e}"))?;
+        let next_version = self.bracket.stop_version + 1;
+        let req = self.stop_child_request_versioned(next_version);
+        let new_id = match self.broker.submit_order(&req, ts) {
+            Ok(id) => id,
+            Err(e) => {
+                self.bracket.tracker = snapshot;
+                return Err(TrailError::ReplacementRejected(e));
+            }
+        };
+        let old = self.bracket.stop_broker_id.replace(new_id);
+        self.bracket.stop_version = next_version;
+        if let Some(old_id) = old
+            && let Err(e) = self.broker.cancel_order(&old_id, ts)
+        {
+            self.bracket.stale_stop_ids.push(old_id);
+            return Err(TrailError::StaleCancelPending(e));
         }
-        let req = self.stop_child_request();
-        let new_id = self
-            .broker
-            .submit_order(&req, ts)
-            .map_err(|e| format!("stop child resubmission failed: {e}"))?;
-        self.bracket.stop_broker_id = Some(new_id);
         Ok(())
+    }
+
+    /// Retry cancelling superseded stops; failures stay queued.
+    fn flush_stale_stops(&mut self, ts: DateTime<Utc>) {
+        let pending = std::mem::take(&mut self.bracket.stale_stop_ids);
+        for id in pending {
+            if self.broker.cancel_order(&id, ts).is_err() {
+                self.bracket.stale_stop_ids.push(id);
+            }
+        }
     }
 
     /// Build the resting stop child order (exit side, current resting stop,
     /// remaining open quantity, deterministic `#stop` client id).
     fn stop_child_request(&self) -> OrderRequest {
+        self.stop_child_request_versioned(self.bracket.stop_version)
+    }
+
+    /// [`Self::stop_child_request`] under an explicit trail generation.
+    fn stop_child_request_versioned(&self, version: u32) -> OrderRequest {
         OrderRequest::with_id(
-            stop_leg_client_id(&self.bracket.bracket_id),
+            stop_leg_client_id_versioned(&self.bracket.bracket_id, version),
             self.bracket.spec.entry.instrument.clone(),
             self.bracket.spec.entry.side.opposite(),
             OrderType::StopLoss(self.bracket.resting_stop()),
