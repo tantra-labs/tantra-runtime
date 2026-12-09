@@ -1,30 +1,30 @@
-# 0033 — SEBI audit ledger is SQLite-only, outside migrations, schema-divergent and not tamper-evident
+# 0033 — Audit sink port, WAL implementation and retention (remainder of the SEBI audit ledger unification)
 
-**Status**: open
-**Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
+**Status**: partially closed 2026-12-09 (see "Done"); open items below.
+**Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0013](../plans/0013-engine-design-review-2026-11.md)
+
+## Done (this repo)
+
+- `sebi_audit_ledger` is owned by migration `006_audit_ledger` on both backends with one logical shape; the orphan double-entry SQLite `006` file is deleted.
+- SQLite and PostgreSQL migration sets list identical logical versions (`migrations_tests::backends_share_identical_logical_migration_versions`); SQLite chat moved 6 -> 7.
+- `AuditLedger` (alias `SqliteAuditLedger`) runs over either `Database`, rows are hash-chained (`prev_hash`/`row_hash`, unique `prev_hash` so the chain cannot fork) and `verify_chain()` detects edited/removed rows; `BEFORE UPDATE/DELETE` triggers raise (SQLite trigger, PostgreSQL plpgsql trigger). Tests: `audit_tests.rs`. The PostgreSQL path is written but not exercised in CI (no server).
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-persistence/src/audit.rs:77,95` defines a concrete `SqliteAuditLedger` with its own `init_schema`, created outside the migration runner (`crates/tantra-runtime-persistence/src/migrations.rs:88-90`). The Supervisor API takes `Arc<SqliteAuditLedger>` (`crates/tantra-runtime-actors/src/supervisor.rs`, `spawn_with_observability`).
-- `crates/tantra-runtime-persistence/migrations/sqlite/006_audit_ledger.up.sql` is an orphan file defining a different `sebi_audit_ledger` (double-entry columns `debit_account`, `amount`) from the runtime table in `audit.rs`. The Postgres `006_audit_ledger` is a third shape.
-- Migration versions differ per backend: SQLite chat=6, Postgres chat=7 (`crates/tantra-runtime-persistence/src/migrations.rs:83,124`), so `schema_migrations` disagree.
-- No `UPDATE`/`DELETE` triggers and no hash chaining exist in the persistence crate, while `tantra-exec` ships a hash-chained fsynced audit WAL.
-
-## Why
-
-"Append-only" is a comment, not an invariant. Postgres deployments have no audit sink via the actors at all, and retention/export for a SEBI inspection cannot be guaranteed. Two diverging audit trails (runtime table and exec WAL) cannot be reconciled.
+- The Supervisor and actors still take `Arc<SqliteAuditLedger>` (a concrete type), because the `AuditSink` port does not exist yet in a provider crate (`crates/tantra-runtime-actors/src/{supervisor,execution,risk,portfolio}.rs`).
+- No implementation over the `tantra-exec` hash-chained WAL, so the runtime table and the exec WAL remain two trails.
+- No backup/retention/export job and no operator chain-verification command (`AuditLedger::verify_chain` and `export_ndjson` exist as library calls only).
 
 ## How to close it
 
-1. Define an `AuditSink` port in `tantra-core` or `tantra-exec-core` (provider repo `tantra-exec`); the Supervisor and `ExecutionActor` depend on the trait, not `SqliteAuditLedger`.
-2. Implement it over the `tantra-exec` hash-chained WAL and over a SQLite/Postgres table with `BEFORE UPDATE/DELETE` triggers that raise.
-3. Unify migration numbering across backends and delete the orphan SQLite `006` file; bring the audit table under the migration runner.
-4. Add a backup/retention/export job and a chain-verification command.
+1. Define an `AuditSink` port in `tantra-exec-core` (provider repo `tantra-exec`); switch the Supervisor/actors to `Arc<dyn AuditSink>`.
+2. Implement it over the `tantra-exec` WAL as well as over `AuditLedger`.
+3. Add a backup/retention/export job and a chain-verification command.
 
-**Verification**: golden-vector test for chain verification (tamper a row, expect detection); trigger tests asserting `UPDATE`/`DELETE` fail on both backends; migration test asserting identical logical versions; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-persistence --profile prod`, `make prod`.
+**Verification**: reconciliation test between the WAL and the table; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-persistence --profile prod`, `make prod`.
 
 ## Related
 
-- Root gap 0023 (tamper-evident audit unification); `tantra-exec` gap 0009 (audit WAL integrity); [0034](0034-discarded-oms-and-audit-errors.md) (audit write failures swallowed).
+- Root gap 0023 (tamper-evident audit unification); `tantra-exec` gap 0009 (audit WAL integrity); closed runtime gap 0034 (audit write failures no longer swallowed).
 - Root plan 0019 §4.2 (hook not linked into a binary).
