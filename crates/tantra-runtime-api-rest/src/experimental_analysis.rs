@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -12,7 +11,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Timelike as _, Utc};
-use serde_json::json;
 use tantra_agent_chat_tools::ports::error::PortError;
 use tantra_agent_chat_tools::ports::study::{
     StudyProbabilityLevel, StudyReader, StudySummarySnapshot,
@@ -56,57 +54,15 @@ use crate::market::{
     ApiQuery, failure, instrument_not_found, port_failure, success, unprocessable,
 };
 use crate::{ApiJson, AppState};
+pub(crate) use tantra_runtime_engine::research::strategy_runner::{
+    invalid_field, parse_study_instrument_id,
+};
 use tantra_runtime_engine::runtime::market_feed::ports::{
     BarReader, BarRequest, ChainReader as _, InstrumentMaster, QuoteReader, TradeReader as _,
 };
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
 };
-
-pub(crate) fn invalid_field(field: &str, reason: &str, message: impl Into<String>) -> ErrorDetail {
-    ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message)
-        .with_context(json!({ "field": field, "reason": reason }))
-}
-
-pub(crate) fn parse_study_instrument_id(raw: &str) -> Result<InstrumentId, ErrorDetail> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(invalid_field(
-            "instrument_id",
-            "missing_instrument_id",
-            "instrument_id cannot be empty",
-        ));
-    }
-    if let Some((ex_str, sym_str)) = trimmed.split_once(':') {
-        let ex_str = ex_str.trim();
-        let sym_str = sym_str.trim();
-        if !ex_str.is_empty() && !sym_str.is_empty() {
-            if let Ok(exchange) = Exchange::from_str(ex_str) {
-                return InstrumentId::try_new(exchange, sym_str).map_err(|_| {
-                    invalid_field(
-                        "instrument_id",
-                        "invalid_instrument_id",
-                        format!(
-                            "instrument_id {trimmed:?} must be EXCHANGE:SYMBOL or SYMBOL.EXCHANGE"
-                        ),
-                    )
-                });
-            }
-            return Err(invalid_field(
-                "instrument_id",
-                "invalid_exchange",
-                format!("unknown exchange {ex_str:?} in instrument_id {trimmed:?}"),
-            ));
-        }
-    }
-    tantra_runtime_api::parse_instrument_id(trimmed).map_err(|_| {
-        invalid_field(
-            "instrument_id",
-            "invalid_instrument_id",
-            format!("instrument_id {trimmed:?} must be EXCHANGE:SYMBOL or SYMBOL.EXCHANGE"),
-        )
-    })
-}
 
 pub(crate) fn parse_date_range(
     start_raw: &str,

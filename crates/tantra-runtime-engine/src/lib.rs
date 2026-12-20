@@ -9,6 +9,7 @@ pub mod chat;
 pub mod exec;
 pub mod jobs;
 pub mod portfolio;
+pub mod research;
 pub mod runtime;
 pub mod strategy;
 pub mod testing;

@@ -108,7 +108,6 @@ pub use routes::{
 };
 pub use state::{AppState, LoopSessionStore};
 pub use strategy_loop::RuntimeStrategyLoopPort;
-pub use strategy_loop::RuntimeStrategyRunner;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
 pub use tantra_runtime_engine::exec::chat_portfolio::{
@@ -126,6 +125,7 @@ pub use tantra_runtime_engine::portfolio::portfolio_valuation::value_document;
 pub use tantra_runtime_engine::portfolio::profile_store::{
     DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source,
 };
+pub use tantra_runtime_engine::research::strategy_runner::RuntimeStrategyRunner;
 pub use tantra_runtime_engine::runtime::approval::ApprovalQueue;
 pub use tantra_runtime_engine::runtime::catalog::{
     CATALOG_DIR, CatalogBars, CatalogLoadError, load_catalog, load_lakehouse_v3,
