@@ -55,7 +55,7 @@ use crate::market::{
 };
 use crate::{ApiJson, AppState};
 pub(crate) use tantra_runtime_engine::research::strategy_runner::{
-    invalid_field, parse_study_instrument_id,
+    invalid_field, parse_study_instrument_id, to_domain_asset_class, to_domain_roll_mode,
 };
 use tantra_runtime_engine::runtime::market_feed::ports::{
     BarReader, BarRequest, ChainReader as _, InstrumentMaster, QuoteReader, TradeReader as _,
@@ -303,17 +303,6 @@ pub(crate) async fn load_intraday_study_bars(
     dedup.into_values().collect()
 }
 
-pub(crate) fn to_domain_asset_class(v: StudyAssetClass) -> DomainAssetClass {
-    match v {
-        StudyAssetClass::Index => DomainAssetClass::Index,
-        StudyAssetClass::FnoStock => DomainAssetClass::FnoStock,
-        StudyAssetClass::Etf => DomainAssetClass::Etf,
-        StudyAssetClass::Equity => DomainAssetClass::Equity,
-        StudyAssetClass::Forex => DomainAssetClass::Forex,
-        StudyAssetClass::Commodity => DomainAssetClass::Commodity,
-    }
-}
-
 fn to_domain_schedule(v: PeriodScheduleKind) -> DomainSchedule {
     match v {
         PeriodScheduleKind::WeeklyExpiry => DomainSchedule::WeeklyExpiry,
@@ -339,14 +328,6 @@ fn to_domain_calc(v: ReturnCalcKind) -> DomainCalc {
         ReturnCalcKind::OpenToClose => DomainCalc::OpenToClose,
         ReturnCalcKind::HighToLow => DomainCalc::HighToLow,
         ReturnCalcKind::CloseToClose => DomainCalc::CloseToClose,
-    }
-}
-
-pub(crate) fn to_domain_roll_mode(v: RollBasisMode) -> DomainRollMode {
-    match v {
-        RollBasisMode::GrossSpot => DomainRollMode::GrossSpot,
-        RollBasisMode::IncludeRollBasis => DomainRollMode::IncludeRollBasis,
-        RollBasisMode::NetAfterSpreadAndCosts => DomainRollMode::NetAfterSpreadAndCosts,
     }
 }
 

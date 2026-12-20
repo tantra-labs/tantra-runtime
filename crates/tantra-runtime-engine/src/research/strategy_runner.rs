@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use tantra_market_compute::finance::studies::RollBasisMode as DomainRollMode;
+use tantra_runtime_api::{RollBasisMode, StudyAssetClass};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -865,5 +867,24 @@ impl StrategyRunner for RuntimeStrategyRunner {
             },
             "hedge": map_hedge_dto(&hedge, live_chain.len()),
         }))
+    }
+}
+
+pub fn to_domain_asset_class(v: StudyAssetClass) -> DomainAssetClass {
+    match v {
+        StudyAssetClass::Index => DomainAssetClass::Index,
+        StudyAssetClass::FnoStock => DomainAssetClass::FnoStock,
+        StudyAssetClass::Etf => DomainAssetClass::Etf,
+        StudyAssetClass::Equity => DomainAssetClass::Equity,
+        StudyAssetClass::Forex => DomainAssetClass::Forex,
+        StudyAssetClass::Commodity => DomainAssetClass::Commodity,
+    }
+}
+
+pub fn to_domain_roll_mode(v: RollBasisMode) -> DomainRollMode {
+    match v {
+        RollBasisMode::GrossSpot => DomainRollMode::GrossSpot,
+        RollBasisMode::IncludeRollBasis => DomainRollMode::IncludeRollBasis,
+        RollBasisMode::NetAfterSpreadAndCosts => DomainRollMode::NetAfterSpreadAndCosts,
     }
 }
