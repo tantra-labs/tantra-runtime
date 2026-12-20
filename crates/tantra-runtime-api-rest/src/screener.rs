@@ -12,9 +12,7 @@ use axum::{extract::State, response::Response};
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::{Bar, Price, Quantity};
 use tantra_runtime_api::wire::{BarAggregation, BarSpecification, PriceType};
-use tantra_runtime_api::{
-    ScreenerQuery, ScreenerResponse, ScreenerResultRow, check_scan_budget, check_screener_rows,
-};
+use tantra_runtime_api::{ScreenerQuery, ScreenerResponse, ScreenerResultRow, check_scan_budget};
 
 use crate::AppState;
 use crate::market::{
@@ -68,7 +66,9 @@ fn to_core_bar(bar: &crate::market_feed::wire::Bar, interval: tantra_core::Timef
 ///
 /// An unknown instrument is a 404 and a metric a bar dataset cannot compute is a 422
 /// (`reason: unsupported_metric`): a partial or empty answer is never passed off as a result.
-/// Over the row or bar limits the answer is a 422 `too_many_rows`; there is no pagination.
+/// Matches are paged by `limit` (default and maximum `MAX_SCREENER_ROWS`) and `cursor`; a
+/// further page sets `truncated` and `next_cursor`. Over the bar budget the answer is a 422
+/// `too_many_rows` (narrow the universe or page with a smaller `limit`).
 pub(crate) async fn get_screener_scan(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<ScreenerQuery>,
@@ -85,7 +85,14 @@ pub(crate) async fn get_screener_scan(
     };
     let mut rows: Vec<ScreenerResultRow> = Vec::new();
     let mut bars_read = 0usize;
+    let mut next_cursor: Option<String> = None;
     for id in &resolved.universe {
+        // The universe is sorted by canonical text, so a cursor is a simple lower bound.
+        if let Some(cursor) = &resolved.cursor
+            && id.to_string().as_str() <= cursor.as_str()
+        {
+            continue;
+        }
         match state.instruments.get_instrument(id).await {
             Ok(Some(_)) => {}
             Ok(None) => return instrument_not_found(id),
@@ -113,13 +120,27 @@ pub(crate) async fn get_screener_scan(
         }
         let core_bars: Vec<Bar> = bars.iter().map(|b| to_core_bar(b, interval)).collect();
         match resolved.evaluate(id, &core_bars) {
-            Ok(Some(row)) => rows.push(row),
+            Ok(Some(row)) => {
+                if rows.len() == resolved.limit {
+                    // One match past the page proves there is a next page.
+                    next_cursor = rows.last().map(|r| {
+                        format!(
+                            "{}.{}",
+                            r.instrument_id.symbol(),
+                            r.instrument_id.exchange()
+                        )
+                    });
+                    break;
+                }
+                rows.push(row);
+            }
             Ok(None) => {}
             Err(detail) => return unprocessable(detail),
         }
-        if let Err(detail) = check_screener_rows(rows.len()) {
-            return unprocessable(detail);
-        }
     }
-    success(ScreenerResponse { rows })
+    success(ScreenerResponse {
+        rows,
+        truncated: next_cursor.is_some(),
+        next_cursor,
+    })
 }

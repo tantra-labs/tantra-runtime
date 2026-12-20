@@ -2,27 +2,10 @@
 
 **Status**: open
 
-## What's stubbed or hardcoded
+## What is left
 
-`GET /api/v2/screener/scans` accepts a universe of up to `MAX_SCREENER_UNIVERSE` (1000)
-instruments but answers a 422 `too_many_rows` once more than `MAX_SCREENER_ROWS` (500) match
-(`tantra-runtime-api/src/screener.rs`, `tantra-runtime-api-rest/src/screener.rs`). There is no
-`limit`/sort or cursor, so an unfiltered or loose scan over a large universe can never succeed.
+Paging landed (commit cited in the README): `ScreenerQuery.limit` (1..=`MAX_SCREENER_ROWS`, default 500) and `cursor` (exclusive `SYMBOL.EXCHANGE` lower bound over the id-ordered universe); `ScreenerResponse` carries `truncated` and `next_cursor`. More than 500 matches is now a first page, not a 422. The 1000-id universe cap and the bar budget (`MAX_SCREENER_BARS`) are unchanged.
 
-The `tantra-ui-web` screener works around it by sending only the first 500 catalog instruments
-(`src/lib/tantra-screener-client.ts`, `MAX_SCREENER_UNIVERSE = 500`): the local catalog holds
-~3,768 NSE equities, so most of the market is never screened.
-
-## Why
-
-Before the workaround, every unfiltered screener load (1000-instrument universe) was a 422,
-and the web client fell back to its offline sample rows (the "Live → Sample" badge flip).
-
-## How to close it
-
-- Add a bounded `limit` (≤ `MAX_SCREENER_ROWS`) plus a deterministic sort key, or a cursor
-  over instrument-id order, to `ScreenerQuery`; return the first page instead of a 422 when the
-  match count exceeds the page size, and report `truncated`/`next_cursor` in `ScreenerResponse`.
-- Let the universe be selected server-side (index/classification) so clients need not ship
-  1000 ids in a query string.
-- Then raise or remove the web client's 500 cap and drop its citation of this gap.
+1. **Server-side universe selection**: clients still ship up to 1000 ids in a query string. Resolve a named universe (index/classification, e.g. `index:NIFTY50`) through the classifications reader (see gap [0044](0044-cashflow-backtest-follow-ups.md) item 2 and [0056](0056-parameterized-portfolio-backtest-and-rebalance-api.md)).
+2. **No sort key**: rows stay in instrument-id order; a metric-ranked top-N is not offered.
+3. **Consumer `tantra-ui-web`** (`src/lib/tantra-screener-client.ts`, `MAX_SCREENER_UNIVERSE = 500`): raise the cap, page via `next_cursor`, drop its citation of this gap.

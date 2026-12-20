@@ -95,6 +95,14 @@ pub struct ScreenerQuery {
     /// latest held when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_of: Option<String>,
+    /// Page size: at most this many matching rows are returned (default and maximum
+    /// `MAX_SCREENER_ROWS`). More matches set `truncated` and a `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Resume after this instrument id (a previous response's `next_cursor`); rows are in
+    /// canonical instrument-id order, so the next page holds only ids sorting after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// Depth (order book) query parameters.

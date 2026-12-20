@@ -112,7 +112,7 @@ pub use run_resolve::{
 pub use runs::{MANIFEST_VERSION, RunEvent, RunKind, RunManifest, TransitionError};
 pub use screener::{
     DEFAULT_SCREENER_TIMEFRAME, MAX_SCREENER_BARS, MAX_SCREENER_ROWS, MAX_SCREENER_UNIVERSE,
-    ResolvedScreenerQuery, check_scan_budget, check_screener_rows,
+    ResolvedScreenerQuery, check_scan_budget,
 };
 pub use shared_ledger::{ClosedLotEntry, SharedLedger};
 pub use strategies::{

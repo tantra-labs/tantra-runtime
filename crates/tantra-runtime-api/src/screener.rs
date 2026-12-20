@@ -33,8 +33,8 @@ pub const DEFAULT_SCREENER_TIMEFRAME: &str = "1d";
 /// The most instruments one scan may name.
 pub const MAX_SCREENER_UNIVERSE: usize = 1_000;
 
-/// The most matching rows one scan may return; there is no pagination, so the caller narrows the
-/// universe or the filter.
+/// The most matching rows one page of a scan may return (also the default page size); further
+/// matches are reached with `cursor`.
 pub const MAX_SCREENER_ROWS: usize = 500;
 
 /// The most bars one scan may read in total across the universe.
@@ -54,6 +54,10 @@ pub struct ResolvedScreenerQuery {
     pub spec: BarSpecification,
     /// Exclusive end of the bars read: just past `as_of`, or `None` for all history.
     pub to: Option<DateTime<Utc>>,
+    /// Page size (1..=[`MAX_SCREENER_ROWS`]).
+    pub limit: usize,
+    /// Canonical id text after which the page starts (exclusive), when resuming.
+    pub cursor: Option<String>,
 }
 
 fn filter_error(error: &ScreenerError) -> ErrorDetail {
@@ -160,20 +164,6 @@ pub fn check_scan_budget(bars_read: usize) -> Result<(), ErrorDetail> {
     ))
 }
 
-/// Rejects a scan with more than [`MAX_SCREENER_ROWS`] matches.
-pub fn check_screener_rows(rows: usize) -> Result<(), ErrorDetail> {
-    if rows <= MAX_SCREENER_ROWS {
-        return Ok(());
-    }
-    Err(too_many(
-        "universe",
-        MAX_SCREENER_ROWS,
-        format!(
-            "the scan matched {rows} instruments, over the limit of {MAX_SCREENER_ROWS}; narrow the universe or the filter"
-        ),
-    ))
-}
-
 /// Normalizes REST query JSON numbers inside predicate `value` / `value_upper` fields into exact
 /// decimal strings (`Value::Number` -> `Value::String(n.to_string())`) so REST callers like
 /// `?filters={"operator":"AND","items":[{"key":"close","op":"gt","value":150.0}]}` interoperate
@@ -263,7 +253,41 @@ impl ScreenerQuery {
             }
         }
         let metric_keys = group_metric_keys(&filters).map_err(|e| filter_error(&e))?;
+        let limit = match self.limit {
+            None => MAX_SCREENER_ROWS,
+            Some(0) => {
+                return Err(invalid(
+                    "limit",
+                    "invalid_limit",
+                    "`limit` must be at least 1".to_owned(),
+                ));
+            }
+            Some(n) if n as usize > MAX_SCREENER_ROWS => {
+                return Err(too_many(
+                    "limit",
+                    MAX_SCREENER_ROWS,
+                    format!("`limit` {n} is over the page maximum of {MAX_SCREENER_ROWS}"),
+                ));
+            }
+            Some(n) => n as usize,
+        };
+        let cursor = match self.cursor.as_deref() {
+            None => None,
+            Some(text) => Some(
+                parse_instrument_id(text)
+                    .map_err(|_| {
+                        invalid(
+                            "cursor",
+                            "invalid_cursor",
+                            format!("`cursor` {text:?} is not SYMBOL.EXCHANGE"),
+                        )
+                    })?
+                    .to_string(),
+            ),
+        };
         Ok(ResolvedScreenerQuery {
+            limit,
+            cursor,
             universe,
             filters,
             metric_keys,

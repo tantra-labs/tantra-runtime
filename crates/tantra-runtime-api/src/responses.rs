@@ -62,6 +62,12 @@ pub struct ScreenerResultRow {
 pub struct ScreenerResponse {
     /// Matching instruments in instrument-id order.
     pub rows: Vec<ScreenerResultRow>,
+    /// True when more instruments match beyond this page; pass `next_cursor` to continue.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Instrument id to pass as `cursor` for the next page; present only when `truncated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// One side of the order book.

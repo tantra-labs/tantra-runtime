@@ -247,17 +247,88 @@ async fn an_oversized_universe_is_422_too_many_rows() {
     );
 }
 
-#[tokio::test]
-async fn too_many_matches_is_422_too_many_rows_not_a_truncated_list() {
-    let count = tantra_runtime_api::MAX_SCREENER_ROWS + 1;
-    let slices: Vec<_> = (0..count)
+fn many(
+    count: usize,
+) -> (
+    Vec<tantra_runtime_api_rest::market_feed::ColumnarSlice>,
+    Vec<String>,
+) {
+    let slices = (0..count)
         .map(|i| daily(&format!("S{i:04}"), &[10.0]))
         .collect();
-    let ids: Vec<String> = (0..count).map(|i| format!("S{i:04}.NSE")).collect();
+    let ids = (0..count).map(|i| format!("S{i:04}.NSE")).collect();
+    (slices, ids)
+}
+
+#[tokio::test]
+async fn more_matches_than_the_page_cap_return_a_first_page_with_a_cursor() {
+    let count = tantra_runtime_api::MAX_SCREENER_ROWS + 1;
+    let (slices, ids) = many(count);
     let query = json!({"universe": json!(ids).to_string()});
     let (status, body) = scan(app_with(slices), query).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["error"]["context"]["reason"], "too_many_rows");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = body["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), tantra_runtime_api::MAX_SCREENER_ROWS);
+    assert_eq!(body["data"]["truncated"], true);
+    assert_eq!(body["data"]["next_cursor"], "S0499.NSE");
+}
+
+#[tokio::test]
+async fn pages_by_cursor_cover_every_match_exactly_once() {
+    let (slices, ids) = many(5);
+    let app = app_with(slices);
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut query = json!({"universe": json!(ids).to_string(), "limit": "2"});
+        if let Some(c) = &cursor {
+            query["cursor"] = json!(c);
+        }
+        let (status, body) = scan(app.clone(), query).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        pages += 1;
+        for row in body["data"]["rows"].as_array().unwrap() {
+            seen.push(format!(
+                "{}.{}",
+                row["instrument_id"]["symbol"].as_str().unwrap(),
+                row["instrument_id"]["exchange"].as_str().unwrap()
+            ));
+        }
+        match body["data"]["next_cursor"].as_str() {
+            Some(next) => {
+                assert_eq!(body["data"]["truncated"], true);
+                cursor = Some(next.to_owned());
+            }
+            None => {
+                assert_eq!(body["data"]["truncated"], false);
+                break;
+            }
+        }
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(seen, ids);
+}
+
+#[tokio::test]
+async fn an_invalid_limit_or_cursor_is_422() {
+    let (slices, ids) = many(2);
+    let app = app_with(slices);
+    for (extra_key, extra_val, field) in [
+        ("limit", json!("0"), "limit"),
+        (
+            "limit",
+            json!((tantra_runtime_api::MAX_SCREENER_ROWS + 1).to_string()),
+            "limit",
+        ),
+        ("cursor", json!("not an id"), "cursor"),
+    ] {
+        let mut query = json!({"universe": json!(ids).to_string()});
+        query[extra_key] = extra_val;
+        let (status, body) = scan(app.clone(), query).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["context"]["field"], field);
+    }
 }
 
 #[tokio::test]
