@@ -17,8 +17,8 @@ use tantra_agent_chat_tools::ports::trade_intent::{
 };
 use tantra_risk::SharedRiskEngine;
 use tantra_runtime_jobs::{
-    ApprovalPolicy, AsyncFileJobRegistry, CronSchedule, FileJobRegistry, JobRegistry, JobSpec,
-    JobStatus,
+    ApprovalPolicy, AsyncFileJobRegistry, CapScope, CronSchedule, FileJobRegistry, JobRegistry,
+    JobSpec, JobStatus, PendingCap, RegistryError,
 };
 
 /// Cron that never fires (31 Feb) — intent jobs are not scheduled; an operator executes them.
@@ -194,37 +194,32 @@ impl TradeIntentSink for FeedTradeIntentSink {
             );
         }
 
-        let all_jobs = registry
-            .list_jobs()
-            .await
-            .map_err(|e| PortError::internal(e.to_string()))?;
-        let pending: Vec<JobSpec> = all_jobs
-            .into_iter()
-            .filter(|j| {
-                j.status == JobStatus::PendingApproval
-                    && j.metadata.get("kind").map(String::as_str) == Some("trade-intent")
-            })
-            .collect();
-        if pending.len() >= MAX_PENDING_INTENTS {
-            return Ok(rejected(format!(
-                "too many pending trade intents ({MAX_PENDING_INTENTS}); approve or reject some first"
-            )));
-        }
-        if let Some(session) = &origin.session_id {
-            let in_session = pending
-                .iter()
-                .filter(|j| j.metadata.get("session_id") == Some(session))
-                .count();
-            if in_session >= MAX_PENDING_INTENTS_PER_SESSION {
+        // Atomic cap check + insert: concurrent intents can never exceed the caps.
+        let cap = PendingCap {
+            kind: "trade-intent".to_string(),
+            max_total: MAX_PENDING_INTENTS,
+            max_per_session: MAX_PENDING_INTENTS_PER_SESSION,
+        };
+        let id = match registry.add_job_capped(spec, &cap).await {
+            Ok(id) => id,
+            Err(RegistryError::CapExceeded {
+                scope: CapScope::Total,
+                ..
+            }) => {
+                return Ok(rejected(format!(
+                    "too many pending trade intents ({MAX_PENDING_INTENTS}); approve or reject some first"
+                )));
+            }
+            Err(RegistryError::CapExceeded {
+                scope: CapScope::Session,
+                ..
+            }) => {
                 return Ok(rejected(format!(
                     "too many pending trade intents for this session ({MAX_PENDING_INTENTS_PER_SESSION}); wait for operator review"
                 )));
             }
-        }
-        let id = registry
-            .add_job(spec)
-            .await
-            .map_err(|e| PortError::internal(e.to_string()))?;
+            Err(e) => return Err(PortError::internal(e.to_string())),
+        };
         Ok(TradeIntentStatus {
             intent_id: Some(id.to_string()),
             state: TradeIntentState::PendingApproval,

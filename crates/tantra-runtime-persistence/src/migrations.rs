@@ -147,6 +147,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/015_jobs.up.sql"),
         down: include_str!("../migrations/postgres/015_jobs.down.sql"),
     },
+    EmbeddedMigration {
+        version: 16,
+        name: "016_job_intent_columns",
+        up: include_str!("../migrations/postgres/016_job_intent_columns.up.sql"),
+        down: include_str!("../migrations/postgres/016_job_intent_columns.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -241,6 +247,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "015_jobs",
         up: include_str!("../migrations/sqlite/015_jobs.up.sql"),
         down: include_str!("../migrations/sqlite/015_jobs.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 16,
+        name: "016_job_intent_columns",
+        up: include_str!("../migrations/sqlite/016_job_intent_columns.up.sql"),
+        down: include_str!("../migrations/sqlite/016_job_intent_columns.down.sql"),
     },
 ];
 

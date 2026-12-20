@@ -312,3 +312,49 @@ async fn test_async_file_job_registry_runs_via_spawn_blocking() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn test_async_file_registry_capped_adds_are_atomic_under_concurrency() {
+    use tantra_runtime_jobs::{
+        AsyncFileJobRegistry, CapScope, JobRegistry, PendingCap, RegistryError,
+    };
+
+    let temp_dir = TempDir::new().unwrap();
+    let registry = std::sync::Arc::new(
+        AsyncFileJobRegistry::load_or_create(temp_dir.path().join("jobs.json"))
+            .await
+            .unwrap(),
+    );
+    let cap = PendingCap {
+        kind: "trade-intent".into(),
+        max_total: 4,
+        max_per_session: 2,
+    };
+    let mut tasks = Vec::new();
+    for i in 0..16 {
+        let reg = registry.clone();
+        let cap = cap.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut spec = JobSpec::new(
+                format!("intent-{i}"),
+                CronSchedule::new("0 8 * * 1-5").unwrap(),
+            )
+            .with_metadata("kind", "trade-intent")
+            .with_metadata("session_id", format!("s{}", i % 4));
+            spec.status = JobStatus::PendingApproval;
+            reg.add_job_capped(spec, &cap).await
+        }));
+    }
+    let mut ok = 0;
+    for t in tasks {
+        match t.await.unwrap() {
+            Ok(_) => ok += 1,
+            Err(RegistryError::CapExceeded { scope, .. }) => {
+                assert!(matches!(scope, CapScope::Total | CapScope::Session));
+            }
+            Err(e) => panic!("unexpected {e}"),
+        }
+    }
+    assert_eq!(ok, 4);
+    assert_eq!(registry.approvals_queue().await.unwrap().len(), 4);
+}

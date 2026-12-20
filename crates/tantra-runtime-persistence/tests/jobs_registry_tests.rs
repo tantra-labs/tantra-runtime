@@ -14,8 +14,8 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_runtime_jobs::{
-    BudgetUsage, CronSchedule, FencingError, JobBudgets, JobRegistry, JobSpec, JobStatus,
-    JobWorker, RegistryError, WorkerOutcome,
+    BudgetUsage, CapScope, CronSchedule, FencingError, JobBudgets, JobRegistry, JobSpec, JobStatus,
+    JobWorker, PendingCap, RegistryError, WorkerOutcome,
 };
 use tantra_runtime_persistence::{Database, SqlxJobRegistry, migrate};
 
@@ -442,5 +442,110 @@ async fn record_usage_does_not_overwrite_concurrent_pause() {
         assert_eq!(job.status, JobStatus::Paused, "pause lost in race {i}");
         assert_eq!(job.usage.accrued_inr, dec!(1));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn intent_spec(name: &str, session: &str) -> JobSpec {
+    let mut spec = JobSpec::new(name, cron())
+        .with_metadata("kind", "trade-intent")
+        .with_metadata("session_id", session);
+    spec.status = JobStatus::PendingApproval;
+    spec
+}
+
+#[tokio::test]
+async fn concurrent_capped_adds_never_exceed_total_or_session_caps() {
+    let (reg_a, reg_b, _url, dir) = shared_sqlite_pair().await;
+    let reg_a = Arc::new(reg_a);
+    let reg_b = Arc::new(reg_b);
+    let cap = PendingCap {
+        kind: "trade-intent".into(),
+        max_total: 6,
+        max_per_session: 3,
+    };
+
+    // 24 racing adds from 4 sessions across two connections: per-session cap 3 is
+    // hit first for each session, then the total cap of 6 stops the rest.
+    let mut tasks = Vec::new();
+    for i in 0..24 {
+        let reg = if i % 2 == 0 {
+            reg_a.clone()
+        } else {
+            reg_b.clone()
+        };
+        let cap = cap.clone();
+        tasks.push(tokio::spawn(async move {
+            reg.add_job_capped(
+                intent_spec(&format!("intent-{i}"), &format!("s{}", i % 4)),
+                &cap,
+            )
+            .await
+        }));
+    }
+    let mut ok = 0;
+    for t in tasks {
+        match t.await.unwrap() {
+            Ok(_) => ok += 1,
+            Err(RegistryError::CapExceeded { .. }) => {}
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+    assert_eq!(ok, 6);
+    let pending = reg_a.approvals_queue().await.unwrap();
+    assert_eq!(pending.len(), 6);
+    for s in 0..4 {
+        let n = pending
+            .iter()
+            .filter(|j| j.metadata.get("session_id") == Some(&format!("s{s}")))
+            .count();
+        assert!(n <= 3, "session s{s} has {n}");
+    }
+
+    // Total cap reported as Total once full.
+    let err = reg_a
+        .add_job_capped(intent_spec("one-more", "fresh"), &cap)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RegistryError::CapExceeded {
+            scope: CapScope::Total,
+            limit: 6
+        }
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn capped_add_reports_session_scope_and_ignores_other_kinds() {
+    let (reg, _b, _url, dir) = shared_sqlite_pair().await;
+    let cap = PendingCap {
+        kind: "trade-intent".into(),
+        max_total: 10,
+        max_per_session: 1,
+    };
+    reg.add_job_capped(intent_spec("a", "s1"), &cap)
+        .await
+        .unwrap();
+    let err = reg
+        .add_job_capped(intent_spec("b", "s1"), &cap)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RegistryError::CapExceeded {
+            scope: CapScope::Session,
+            limit: 1
+        }
+    ));
+    reg.add_job_capped(intent_spec("c", "s2"), &cap)
+        .await
+        .unwrap();
+    // Duplicate name stays a typed error, not a cap error.
+    let dup = reg
+        .add_job_capped(intent_spec("c", "s3"), &cap)
+        .await
+        .unwrap_err();
+    assert!(matches!(dup, RegistryError::JobAlreadyExists(_)));
     let _ = std::fs::remove_dir_all(&dir);
 }

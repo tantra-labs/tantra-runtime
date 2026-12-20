@@ -274,6 +274,31 @@ impl JobSpec {
     }
 }
 
+/// Metadata key classifying a job (e.g. `trade-intent`); capped by [`PendingCap`].
+pub const META_KIND: &str = "kind";
+/// Metadata key naming the originating chat session; capped per session by [`PendingCap`].
+pub const META_SESSION_ID: &str = "session_id";
+
+/// Which cap a rejected [`JobRegistry::add_job_capped`] call hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapScope {
+    /// Total pending jobs of the kind.
+    Total,
+    /// Pending jobs of the kind for the job's session.
+    Session,
+}
+
+/// Caps on `PendingApproval` jobs of one `kind`, enforced atomically at insert.
+#[derive(Debug, Clone)]
+pub struct PendingCap {
+    /// Value of the `kind` metadata entry the cap applies to.
+    pub kind: String,
+    /// Maximum pending jobs of this kind across all sessions.
+    pub max_total: usize,
+    /// Maximum pending jobs of this kind per `session_id` metadata value.
+    pub max_per_session: usize,
+}
+
 /// Errors returned by the persistent job registry.
 #[derive(Debug, Error)]
 pub enum RegistryError {
@@ -291,6 +316,15 @@ pub enum RegistryError {
 
     #[error("Invalid job state transition: {0}")]
     InvalidState(String),
+
+    /// An insert was refused because a pending-job cap was already reached.
+    #[error("pending job cap exceeded ({scope:?}, limit {limit})")]
+    CapExceeded {
+        /// Which cap was hit.
+        scope: CapScope,
+        /// The configured limit.
+        limit: usize,
+    },
 
     /// The worker's lease was lost (expired, stolen, or fence mismatch) while a job ran.
     #[error("Lease lost for job {job_id}: {reason}")]
@@ -322,6 +356,12 @@ pub enum RegistryError {
 pub trait JobRegistry: Send + Sync {
     /// Registers a new job specification.
     async fn add_job(&self, spec: JobSpec) -> Result<Uuid, RegistryError>;
+
+    /// Registers `spec` only if the pending-job counts for `cap` are still under
+    /// their limits, atomically (concurrent callers can never exceed the caps).
+    /// Counts jobs in `PendingApproval` whose `kind` metadata equals `cap.kind`
+    /// (and, for the session cap, whose `session_id` equals the spec's).
+    async fn add_job_capped(&self, spec: JobSpec, cap: &PendingCap) -> Result<Uuid, RegistryError>;
 
     /// Retrieves a job specification by ID.
     async fn get_job(&self, id: &Uuid) -> Result<Option<JobSpec>, RegistryError>;
@@ -472,6 +512,39 @@ impl FileJobRegistry {
         self.jobs.insert(id, spec);
         self.save()?;
         Ok(id)
+    }
+
+    /// Registers `spec` if the pending caps in `cap` allow it (see [`JobRegistry::add_job_capped`]).
+    pub fn add_job_capped(
+        &mut self,
+        spec: JobSpec,
+        cap: &PendingCap,
+    ) -> Result<Uuid, RegistryError> {
+        let pending = |j: &&JobSpec| {
+            j.status == JobStatus::PendingApproval
+                && j.metadata.get(META_KIND).map(String::as_str) == Some(cap.kind.as_str())
+        };
+        if self.jobs.values().filter(pending).count() >= cap.max_total {
+            return Err(RegistryError::CapExceeded {
+                scope: CapScope::Total,
+                limit: cap.max_total,
+            });
+        }
+        if let Some(session) = spec.metadata.get(META_SESSION_ID) {
+            let in_session = self
+                .jobs
+                .values()
+                .filter(pending)
+                .filter(|j| j.metadata.get(META_SESSION_ID) == Some(session))
+                .count();
+            if in_session >= cap.max_per_session {
+                return Err(RegistryError::CapExceeded {
+                    scope: CapScope::Session,
+                    limit: cap.max_per_session,
+                });
+            }
+        }
+        self.add_job(spec)
     }
 
     /// Retrieves an immutable reference to a job specification by ID.
@@ -759,6 +832,12 @@ impl AsyncFileJobRegistry {
 impl JobRegistry for AsyncFileJobRegistry {
     async fn add_job(&self, spec: JobSpec) -> Result<Uuid, RegistryError> {
         self.run_blocking(move |reg| reg.add_job(spec)).await
+    }
+
+    async fn add_job_capped(&self, spec: JobSpec, cap: &PendingCap) -> Result<Uuid, RegistryError> {
+        let cap = cap.clone();
+        self.run_blocking(move |reg| reg.add_job_capped(spec, &cap))
+            .await
     }
 
     async fn get_job(&self, id: &Uuid) -> Result<Option<JobSpec>, RegistryError> {

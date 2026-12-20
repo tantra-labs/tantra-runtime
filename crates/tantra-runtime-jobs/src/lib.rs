@@ -23,8 +23,9 @@ pub use fencing::{FencingError, FencingLease};
 pub use job::{CancellableJob, Job, ProgressJob};
 pub use pool::{BoundedWorkerPool, PoolError, SweepContext, WorkerPoolConfig};
 pub use registry::{
-    ApprovalPolicy, AsyncFileJobRegistry, DEFAULT_MAX_CONSECUTIVE_FAILURES, EXPIRED_LEASE_ERROR,
-    FileJobRegistry, JobRegistry, JobSpec, JobStatus, MissedPolicy, RegistryError,
+    ApprovalPolicy, AsyncFileJobRegistry, CapScope, DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    EXPIRED_LEASE_ERROR, FileJobRegistry, JobRegistry, JobSpec, JobStatus, META_KIND,
+    META_SESSION_ID, MissedPolicy, PendingCap, RegistryError,
 };
 pub use scheduler::{
     CronSchedule, CronScheduleError, DEFAULT_CRON_TZ, JobScheduler, SchedulerError, SchedulerState,

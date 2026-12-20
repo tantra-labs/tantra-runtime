@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tantra_runtime_jobs::{
-    ApprovalPolicy, BudgetUsage, EXPIRED_LEASE_ERROR, FencingError, FencingLease, JobRegistry,
-    JobSpec, JobStatus, RegistryError,
+    ApprovalPolicy, BudgetUsage, CapScope, EXPIRED_LEASE_ERROR, FencingError, FencingLease,
+    JobRegistry, JobSpec, JobStatus, META_KIND, META_SESSION_ID, PendingCap, RegistryError,
 };
 use uuid::Uuid;
 
@@ -36,6 +36,73 @@ fn cas_exhausted(id: &Uuid) -> RegistryError {
 struct Snapshot {
     job: JobSpec,
     raw_json: String,
+}
+
+const INSERT_COLUMNS: &str = "id, name, status, enabled, fencing_counter, \
+    lease_id, lease_worker_id, lease_granted_at, lease_expires_at, lease_expires_at_ms, \
+    lease_ttl_secs, created_at, last_run_at, next_run_at, spec_json, kind, session_id";
+const INSERT_VALUES: &str =
+    "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17";
+
+/// Flattened insert parameters for one `scheduled_jobs` row.
+struct JobRow {
+    id: String,
+    status: &'static str,
+    enabled: i32,
+    fencing_counter: i64,
+    lease_id: Option<String>,
+    lease_worker: Option<String>,
+    lease_granted: Option<DateTime<Utc>>,
+    lease_expires: Option<DateTime<Utc>>,
+    lease_expires_ms: Option<i64>,
+    lease_ttl: Option<i64>,
+    spec_json: String,
+    kind: Option<String>,
+    session_id: Option<String>,
+}
+
+impl JobRow {
+    fn from_spec(spec: &JobSpec) -> Result<Self, RegistryError> {
+        let lease = spec.active_lease.as_ref();
+        Ok(Self {
+            id: spec.id.to_string(),
+            status: status_as_str(spec.status),
+            enabled: i32::from(spec.enabled),
+            fencing_counter: spec.fencing_counter as i64,
+            lease_id: lease.map(|l| l.lease_id.to_string()),
+            lease_worker: lease.map(|l| l.worker_id.clone()),
+            lease_granted: lease.map(|l| l.granted_at),
+            lease_expires: lease.map(|l| l.expires_at),
+            lease_expires_ms: lease.map(|l| l.expires_at.timestamp_millis()),
+            lease_ttl: lease.map(|l| l.ttl_secs as i64),
+            spec_json: serde_json::to_string(spec)?,
+            kind: spec.metadata.get(META_KIND).cloned(),
+            session_id: spec.metadata.get(META_SESSION_ID).cloned(),
+        })
+    }
+}
+
+/// Binds `$1..=$17` (see [`INSERT_VALUES`]) of a `scheduled_jobs` insert.
+macro_rules! bind_job_row {
+    ($q:expr, $row:expr, $spec:expr) => {
+        $q.bind(&$row.id)
+            .bind(&$spec.name)
+            .bind($row.status)
+            .bind($row.enabled)
+            .bind($row.fencing_counter)
+            .bind($row.lease_id.as_deref())
+            .bind($row.lease_worker.as_deref())
+            .bind($row.lease_granted)
+            .bind($row.lease_expires)
+            .bind($row.lease_expires_ms)
+            .bind($row.lease_ttl)
+            .bind($spec.created_at)
+            .bind($spec.last_run_at)
+            .bind($spec.next_run_at)
+            .bind(&$row.spec_json)
+            .bind($row.kind.as_deref())
+            .bind($row.session_id.as_deref())
+    };
 }
 
 fn db_err(e: sqlx::Error) -> RegistryError {
@@ -161,6 +228,35 @@ impl SqlxJobRegistry {
                 .map(|r| from_row(&r))
                 .transpose(),
         }
+    }
+
+    async fn count_pending(
+        &self,
+        kind: &str,
+        session: Option<&str>,
+    ) -> Result<usize, RegistryError> {
+        let n: i64 = match session {
+            None => with_executor!(&self.db, |ex| {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'PendingApproval' AND kind = $1",
+                )
+                .bind(kind)
+                .fetch_one(ex)
+                .await
+            }),
+            Some(sess) => with_executor!(&self.db, |ex| {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'PendingApproval' \
+                     AND kind = $1 AND session_id = $2",
+                )
+                .bind(kind)
+                .bind(sess)
+                .fetch_one(ex)
+                .await
+            }),
+        }
+        .map_err(db_err)?;
+        Ok(n.max(0) as usize)
     }
 
     /// Reads a job together with the raw `spec_json` it was parsed from.
@@ -297,59 +393,92 @@ impl SqlxJobRegistry {
 #[async_trait]
 impl JobRegistry for SqlxJobRegistry {
     async fn add_job(&self, spec: JobSpec) -> Result<Uuid, RegistryError> {
-        let id = spec.id;
-        let id_str = id.to_string();
-        let name = spec.name.clone();
-        let status = status_as_str(spec.status);
-        let enabled: i32 = if spec.enabled { 1 } else { 0 };
-        let fencing_counter = spec.fencing_counter as i64;
-        let (lease_id, lease_worker, lease_granted, lease_expires, lease_expires_ms, lease_ttl) =
-            match &spec.active_lease {
-                Some(l) => (
-                    Some(l.lease_id.to_string()),
-                    Some(l.worker_id.clone()),
-                    Some(l.granted_at),
-                    Some(l.expires_at),
-                    Some(l.expires_at.timestamp_millis()),
-                    Some(l.ttl_secs as i64),
-                ),
-                None => (None, None, None, None, None, None),
-            };
-        let spec_json = serde_json::to_string(&spec)?;
-
+        let row = JobRow::from_spec(&spec)?;
+        let sql = format!("INSERT INTO scheduled_jobs ({INSERT_COLUMNS}) VALUES ({INSERT_VALUES})");
         let res = with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "INSERT INTO scheduled_jobs (
-                    id, name, status, enabled, fencing_counter,
-                    lease_id, lease_worker_id, lease_granted_at, lease_expires_at,
-                    lease_expires_at_ms, lease_ttl_secs,
-                    created_at, last_run_at, next_run_at, spec_json
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-            )
-            .bind(&id_str)
-            .bind(&name)
-            .bind(status)
-            .bind(enabled)
-            .bind(fencing_counter)
-            .bind(lease_id)
-            .bind(lease_worker)
-            .bind(lease_granted)
-            .bind(lease_expires)
-            .bind(lease_expires_ms)
-            .bind(lease_ttl)
-            .bind(spec.created_at)
-            .bind(spec.last_run_at)
-            .bind(spec.next_run_at)
-            .bind(&spec_json)
-            .execute(ex)
-            .await
-            .map(|r| r.rows_affected())
+            bind_job_row!(sqlx::query(&sql), &row, &spec)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected())
         });
-
         match res {
-            Ok(_) => Ok(id),
+            Ok(_) => Ok(spec.id),
             Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                Err(RegistryError::JobAlreadyExists(name))
+                Err(RegistryError::JobAlreadyExists(spec.name))
+            }
+            Err(e) => Err(db_err(e)),
+        }
+    }
+
+    async fn add_job_capped(&self, spec: JobSpec, cap: &PendingCap) -> Result<Uuid, RegistryError> {
+        let row = JobRow::from_spec(&spec)?;
+        // One conditional INSERT ... SELECT: the cap check and the insert are a single
+        // statement, so concurrent callers cannot both observe room for one slot.
+        let session_clause = if row.session_id.is_some() {
+            " AND (SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'PendingApproval' \
+             AND kind = $18 AND session_id = $20) < $21"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "INSERT INTO scheduled_jobs ({INSERT_COLUMNS}) SELECT {INSERT_VALUES} \
+             WHERE (SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'PendingApproval' \
+             AND kind = $18) < $19{session_clause}"
+        );
+        let kind = cap.kind.clone();
+        let max_total = cap.max_total as i64;
+        let max_session = cap.max_per_session as i64;
+
+        let res = match &self.db {
+            Database::Postgres(pool) => {
+                // Serialize cappers across processes; READ COMMITTED then sees the
+                // latest committed rows when the statement runs.
+                let mut tx = pool.begin().await.map_err(db_err)?;
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('scheduled_jobs_pending_cap'))")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                let q = bind_job_row!(sqlx::query(&sql), &row, &spec)
+                    .bind(&kind)
+                    .bind(max_total);
+                let q = match &row.session_id {
+                    Some(sess) => q.bind(sess).bind(max_session),
+                    None => q,
+                };
+                let r = q.execute(&mut *tx).await.map(|r| r.rows_affected());
+                if r.is_ok() {
+                    tx.commit().await.map_err(db_err)?;
+                }
+                r
+            }
+            Database::Sqlite(pool) => {
+                let q = bind_job_row!(sqlx::query(&sql), &row, &spec)
+                    .bind(&kind)
+                    .bind(max_total);
+                let q = match &row.session_id {
+                    Some(sess) => q.bind(sess).bind(max_session),
+                    None => q,
+                };
+                q.execute(pool).await.map(|r| r.rows_affected())
+            }
+        };
+        match res {
+            Ok(1) => Ok(spec.id),
+            Ok(_) => {
+                // Refused by the cap condition; report which one (informational re-count).
+                let total = self.count_pending(&kind, None).await?;
+                let scope = if total >= cap.max_total {
+                    (CapScope::Total, cap.max_total)
+                } else {
+                    (CapScope::Session, cap.max_per_session)
+                };
+                Err(RegistryError::CapExceeded {
+                    scope: scope.0,
+                    limit: scope.1,
+                })
+            }
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                Err(RegistryError::JobAlreadyExists(spec.name))
             }
             Err(e) => Err(db_err(e)),
         }
