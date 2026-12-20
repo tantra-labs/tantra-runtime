@@ -17,7 +17,7 @@
 - `crates/tantra-runtime-api-rest/src/orders.rs` `OrderLedger` (orders, refusals, owners) is three unbounded in-memory maps; a restart loses idempotency keys, so a client retry of `POST /orders` after a crash can re-place the order. `state.rs` documents "a restart empties it".
 - `crates/tantra-runtime-api-rest/src/exec.rs` `ledger_to_broker`, `broker_to_ledger`, `cum_qty`, `last_seen_fills` are unbounded and unpersisted.
 - `state.rs`: `chat_sessions` in-memory fallback; `strategy_loops`.
-- No `jobs` table (see [0032](0032-jobs-single-runner-and-ist-cron.md)); a halt on one replica is not seen by another until restart (no `LISTEN/NOTIFY` or polling).
+- The `jobs` table exists (migration 015, gap 0032 closed); a halt on one replica is not seen by another until restart (no `LISTEN/NOTIFY` or polling).
 
 ## How to close it
 
