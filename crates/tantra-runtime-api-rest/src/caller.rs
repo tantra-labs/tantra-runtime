@@ -13,7 +13,7 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 use crate::auth::{AuthEnforced, TokenInfo};
 use crate::market::failure;
-use crate::profile_store::DEFAULT_USER_ID;
+use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
 
 /// The user a request acts for, resolved from the auth middleware's output.
 ///

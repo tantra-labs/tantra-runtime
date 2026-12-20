@@ -10,7 +10,7 @@ use tantra_runtime_api::{ErrorDetail, Event, Message};
 /// its own instrument, side, price, quantity and timestamp, so — unlike the old
 /// `tantra_runtime_api` journal event model this replaced — no correlation with an earlier order
 /// record is needed to resolve a fill's context.
-pub(crate) fn trades_from_journal(
+pub fn trades_from_journal(
     records: &[Message],
     _currency: Currency,
 ) -> Result<Vec<Trade>, ErrorDetail> {

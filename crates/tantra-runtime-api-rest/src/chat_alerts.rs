@@ -22,7 +22,7 @@ use serde_json::Value;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertStatus, AlertWriter, PriceAlert};
 use tantra_agent_chat_tools::ports::error::PortError;
 
-use crate::profile_store::{DEFAULT_USER_ID, Profile, ProfileStore};
+use tantra_runtime_engine::portfolio::profile_store::{DEFAULT_USER_ID, Profile, ProfileStore};
 
 /// Chat-agent price-alert store backed by the per-user profile file.
 ///

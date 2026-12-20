@@ -4,7 +4,7 @@
 //! `PUT` of the current state is a no-op that answers `previous == state`.
 //!
 //! A change is logged through `tracing` and, when [`AppState::with_operator_journal`] set a
-//! path, appended to that NDJSON journal ([`crate::operator_journal`]); the auth audit log
+//! path, appended to that NDJSON journal ([`tantra_runtime_engine::runtime::operator_journal`]); the auth audit log
 //! records who called which route, not bodies, so the reason and the caller's identity go
 //! there. A no-op is not journaled.
 
@@ -49,7 +49,7 @@ pub(crate) async fn put_trading_state(
             let (to, why) = (request.state, request.reason.clone());
             // Sync file append: off the async workers (gap 0025).
             let _ = tokio::task::spawn_blocking(move || {
-                crate::operator_journal::record_change(
+                tantra_runtime_engine::runtime::operator_journal::record_change(
                     &path,
                     at,
                     previous,

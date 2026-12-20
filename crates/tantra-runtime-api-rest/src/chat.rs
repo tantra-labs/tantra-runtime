@@ -440,7 +440,7 @@ pub fn chat_scope_name(caller_id: &str, workspace: Option<&str>) -> String {
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .unwrap_or("default");
-    if caller_id == crate::profile_store::DEFAULT_USER_ID {
+    if caller_id == tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID {
         workspace.to_owned()
     } else {
         format!("{caller_id}/{workspace}")

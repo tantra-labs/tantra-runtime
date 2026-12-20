@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, Semaphore};
 
 use crate::auth::TokenInfo;
 use crate::market::error;
-use crate::profile_store::DEFAULT_USER_ID;
+use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
 
 /// Limits applied by [`request_limits`] and [`ComputePool`].
 #[derive(Clone, Copy, Debug)]

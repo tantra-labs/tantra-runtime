@@ -18,8 +18,8 @@ use tantra_runtime_api::{
     RunKind, RunManifest, RunStatus, SCHEMA_VERSION, StrategyIr,
 };
 
-use crate::journal::NdjsonJournal;
-use crate::retention::{RetentionPolicy, evictions};
+use crate::runtime::journal::NdjsonJournal;
+use crate::runtime::retention::{RetentionPolicy, evictions};
 
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_TMP: &str = "manifest.json.tmp";

@@ -65,7 +65,11 @@ impl ApprovalQueue {
     ///
     /// Returns the queue position (1-indexed) on success, or an error if the queue is full.
     pub fn enqueue(&self, order_id: OrderId, request: OrdersRequest) -> Result<usize, ErrorDetail> {
-        self.enqueue_owned(order_id, request, crate::profile_store::DEFAULT_USER_ID)
+        self.enqueue_owned(
+            order_id,
+            request,
+            crate::portfolio::profile_store::DEFAULT_USER_ID,
+        )
     }
 
     /// Queues a new order for approval, remembering the `owner` caller that placed it.

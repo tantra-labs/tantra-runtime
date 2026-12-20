@@ -1552,7 +1552,9 @@ pub(crate) async fn post_approve_order_by_id(
 /// risk stage bypassing the queue.
 async fn approve_with(
     state: Arc<AppState>,
-    pick: impl FnOnce(&crate::approval::ApprovalQueue) -> Option<(OrdersRequest, String)>,
+    pick: impl FnOnce(
+        &tantra_runtime_engine::runtime::approval::ApprovalQueue,
+    ) -> Option<(OrdersRequest, String)>,
 ) -> Response {
     if let Some(queue) = &state.approval_queue {
         if let Some((req, owner)) = pick(queue) {
@@ -1712,7 +1714,7 @@ async fn gate_and_record(
 
 fn reject_with(
     state: Arc<AppState>,
-    pick: impl FnOnce(&crate::approval::ApprovalQueue) -> Option<OrdersRequest>,
+    pick: impl FnOnce(&tantra_runtime_engine::runtime::approval::ApprovalQueue) -> Option<OrdersRequest>,
 ) -> Response {
     if let Some(queue) = &state.approval_queue {
         if pick(queue).is_some() {

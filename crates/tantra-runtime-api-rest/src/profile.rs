@@ -1,7 +1,7 @@
 //! `/profile` routes: the caller's own profile, its named layouts and its modules.
 //!
 //! The user is the validated token's `token_id` when auth is on, else
-//! [`DEFAULT_USER_ID`](crate::profile_store::DEFAULT_USER_ID). A
+//! [`DEFAULT_USER_ID`](tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID). A
 //! token can therefore only ever reach its own profile; there is no user id in any path. Sub-
 //! resource writes go through [`ProfileStore::update`], so each is one atomic read-modify-write
 //! that bumps the revision once. `PUT /profile` is a compare-and-swap on the body's `revision`.
@@ -19,8 +19,8 @@ use tantra_runtime_api::{
 use tracing::error;
 
 use crate::market::{error, failure, success};
-use crate::profile_store::Result;
 use crate::{ApiJson, AppState, Module, Profile, ProfileError, ProfileStore};
+use tantra_runtime_engine::portfolio::profile_store::Result;
 
 pub(crate) use crate::caller::Caller;
 

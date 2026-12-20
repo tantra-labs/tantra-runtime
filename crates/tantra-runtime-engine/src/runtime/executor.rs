@@ -6,7 +6,7 @@
 //! `tantra-runtime-engine` (`backtest`) ([`BacktestEngine`]): it reads the run's bars
 //! through the canonical [`tantra_core::BarReader`] port, builds the strategy
 //! from the [`StrategyRegistry`], and runs the engine over the bars. The
-//! engine drives the same [`tantra_runtime_engine::strategy::StrategyRunner`] the live
+//! engine drives the same [`crate::strategy::StrategyRunner`] the live
 //! and paper paths use, so a backtest gets the identical pre-trade risk
 //! gating, warm-up-bar suppression, statutory fee computation
 //! (`tantra_ledger::journal::TaxCalculator`), T+1 settlement timing and
@@ -40,6 +40,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::backtest::calendar::NseTradingCalendar;
+use crate::backtest::catalog::{CatalogError, CatalogLoader};
+use crate::backtest::engine::{BacktestConfig, BacktestEngine, BacktestResult};
+use crate::backtest::events::MarketEvent;
+use crate::backtest::sim::latency::NetworkLatency;
+use crate::backtest::sim::mis::MisSquareOffManager;
+use crate::backtest::sim::slippage::SlippageModel;
+use crate::strategy::config::{AccountConfig, ExecutionConfig, FillModel};
+use crate::strategy::{DynStrategy, SmaCrossover, Strategy};
 use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
@@ -56,17 +65,8 @@ use tantra_runtime_api::{
     ResolvedBacktest, ResolvedRequest, ResultCache, RunExecutor, RunJob, RunOutcome,
     SweepReportResponse, parse_instrument_id, parse_timeframe, unknown_strategy,
 };
-use tantra_runtime_engine::backtest::calendar::NseTradingCalendar;
-use tantra_runtime_engine::backtest::catalog::{CatalogError, CatalogLoader};
-use tantra_runtime_engine::backtest::engine::{BacktestConfig, BacktestEngine, BacktestResult};
-use tantra_runtime_engine::backtest::events::MarketEvent;
-use tantra_runtime_engine::backtest::sim::latency::NetworkLatency;
-use tantra_runtime_engine::backtest::sim::mis::MisSquareOffManager;
-use tantra_runtime_engine::backtest::sim::slippage::SlippageModel;
-use tantra_runtime_engine::strategy::config::{AccountConfig, ExecutionConfig, FillModel};
-use tantra_runtime_engine::strategy::{DynStrategy, SmaCrossover, Strategy};
 
-use crate::registry::StrategyRegistry;
+use crate::runtime::registry::StrategyRegistry;
 
 /// Runs a resolved backtest or sweep job on the real `tantra-runtime-engine` (`backtest`) engine.
 ///
@@ -173,7 +173,7 @@ impl BacktestExecutor {
         }
     }
 
-    pub(crate) fn account_currency(&self) -> Result<Currency, ErrorDetail> {
+    pub fn account_currency(&self) -> Result<Currency, ErrorDetail> {
         match self.account.currency.as_str() {
             "INR" => Ok(Currency::Inr),
             other => Err(ErrorDetail::new(
@@ -308,11 +308,10 @@ impl BacktestExecutor {
                 .map_err(|e| invalid("cashflow_schedule", "invalid_schedule", e.to_string()))?;
         }
         engine.try_run_events(events).map_err(|e| match e {
-            tantra_runtime_engine::backtest::BacktestError::UnsupportedJurisdiction {
-                error,
-                ..
-            } => port_error(error),
-            tantra_runtime_engine::backtest::BacktestError::Quantity(q) => {
+            crate::backtest::BacktestError::UnsupportedJurisdiction { error, .. } => {
+                port_error(error)
+            }
+            crate::backtest::BacktestError::Quantity(q) => {
                 invalid("quantity", "invalid_quantity", q.to_string())
             }
             other => ErrorDetail::new(ErrorCode::InternalError, other.to_string()),
@@ -603,10 +602,10 @@ fn port_error(e: PortError) -> ErrorDetail {
 }
 
 /// Upper bound on the instruments of one backtest universe.
-pub(crate) const MAX_UNIVERSE_INSTRUMENTS: usize = 50;
+pub const MAX_UNIVERSE_INSTRUMENTS: usize = 50;
 
 /// The instruments of a comma-separated universe, in the order given.
-pub(crate) fn parse_universe(universe: &str) -> Result<Vec<InstrumentId>, ErrorDetail> {
+pub fn parse_universe(universe: &str) -> Result<Vec<InstrumentId>, ErrorDetail> {
     let bad = |reason: &str, why: &str| {
         invalid(
             "universe",

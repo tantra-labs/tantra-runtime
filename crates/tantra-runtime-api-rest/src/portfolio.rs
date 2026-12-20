@@ -1,7 +1,7 @@
 //! `/portfolio` routes: the caller's own valued portfolio and its parts.
 //!
 //! The user is the validated token's `token_id` when auth is on, else
-//! [`DEFAULT_USER_ID`](crate::profile_store::DEFAULT_USER_ID); there is no user id in any path, so
+//! [`DEFAULT_USER_ID`](tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID); there is no user id in any path, so
 //! a token can only ever read its own portfolio (ADR 0032 §1).
 //!
 //! `GET /portfolio`, `/accounts`, `/positions` and `/holdings` load the caller's stored

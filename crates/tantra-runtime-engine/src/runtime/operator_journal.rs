@@ -33,7 +33,7 @@ struct Change<'a> {
 /// Appends one `trading_state.change` record to `path`, creating it if needed.
 ///
 /// Call only for a real change (`from != to`). A write failure is logged, not returned.
-pub(crate) fn record_change(
+pub fn record_change(
     path: &Path,
     at: chrono::DateTime<chrono::Utc>,
     from: TradingState,

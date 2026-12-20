@@ -23,7 +23,7 @@ use tantra_runtime_persistence::portfolios::{
     is_valid_user_id,
 };
 
-use crate::user_doc;
+use tantra_runtime_engine::portfolio::user_doc;
 
 /// Largest serialized portfolio a user may store in a file, in bytes.
 pub const MAX_PORTFOLIO_BYTES: usize = 2 * 1024 * 1024;

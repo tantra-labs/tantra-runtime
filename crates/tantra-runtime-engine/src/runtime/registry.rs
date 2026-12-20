@@ -2,14 +2,14 @@
 //!
 //! A strategy with no entry here is refused at admission with a typed 422, not at run time.
 
+use crate::strategy::{
+    BuyAndHold, RsiReversal, SipRebalancer, SmaCrossover, Strategy, StrategyIr, StrategyManifest,
+    Subscriptions, TimeframeSpec, Universe,
+};
 use serde_json::json;
 use tantra_core::InstrumentId;
 use tantra_runtime_api::parse_timeframe;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
-use tantra_runtime_engine::strategy::{
-    BuyAndHold, RsiReversal, SipRebalancer, SmaCrossover, Strategy, StrategyIr, StrategyManifest,
-    Subscriptions, TimeframeSpec, Universe,
-};
 
 /// Order quantity of every registered strategy until strategy parameters are on the wire.
 fn default_quantity() -> tantra_core::Quantity {
@@ -23,9 +23,9 @@ fn default_quantity() -> tantra_core::Quantity {
 /// mapped onto some other unit.
 fn to_strategy_aggregation(
     aggregation: tantra_runtime_api::wire::BarAggregation,
-) -> Result<tantra_runtime_engine::strategy::BarAggregation, ErrorDetail> {
+) -> Result<crate::strategy::BarAggregation, ErrorDetail> {
+    use crate::strategy::BarAggregation as Strategy;
     use tantra_runtime_api::wire::BarAggregation as Api;
-    use tantra_runtime_engine::strategy::BarAggregation as Strategy;
     match aggregation {
         Api::Second => Ok(Strategy::Second),
         Api::Minute => Ok(Strategy::Minute),

@@ -15,10 +15,10 @@ use std::sync::Mutex;
 
 pub use tantra_runtime_api::{Module, Profile, Source};
 
-use crate::user_doc;
+use crate::portfolio::user_doc;
 
 /// The user id used when authentication is off.
-pub const DEFAULT_USER_ID: &str = crate::user_doc::DEFAULT_USER_ID;
+pub const DEFAULT_USER_ID: &str = crate::portfolio::user_doc::DEFAULT_USER_ID;
 
 /// Largest serialized profile a user may store, in bytes.
 pub const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;

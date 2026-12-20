@@ -51,7 +51,7 @@ fn to_library_error(e: StrategyLoopPortError) -> LibraryPortError {
 }
 
 fn caller() -> Caller {
-    Caller(crate::profile_store::DEFAULT_USER_ID.to_string())
+    Caller(tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID.to_string())
 }
 
 /// In-process [`IndicatorLibraryPort`] over the `/studies/library/*`, `/studies/indicators/compute`

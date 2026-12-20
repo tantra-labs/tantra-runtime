@@ -23,9 +23,9 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 use crate::caller::Caller;
 use crate::chat::chat_scope_name;
 use crate::market::{ApiQuery, failure, success};
-use crate::profile_store::DEFAULT_USER_ID;
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{ApiJson, AppState, RouteScope};
+use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
 
 /// Maximum number of threads returned by `GET /api/v2/chat/threads`.
 const MAX_THREAD_LIST_LIMIT: usize = 200;

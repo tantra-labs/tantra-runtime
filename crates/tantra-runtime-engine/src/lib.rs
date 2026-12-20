@@ -6,5 +6,7 @@
 pub mod actors;
 pub mod backtest;
 pub mod jobs;
+pub mod portfolio;
+pub mod runtime;
 pub mod strategy;
 pub mod testing;

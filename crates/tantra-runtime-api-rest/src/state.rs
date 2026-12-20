@@ -146,7 +146,7 @@ pub struct AppState {
     /// Session-scoped and in memory: it is a plain pure value from `tantra-api`, not a port,
     /// because it holds no external resource and nothing else implements it. Clones of the
     /// state share it.
-    pub strategies: Arc<crate::caller_strategies::CallerStrategies>,
+    pub strategies: Arc<tantra_runtime_engine::runtime::caller_strategies::CallerStrategies>,
     /// Bounded FIFO store for interactive strategy loop refinement sessions.
     pub strategy_loops: LoopSessionStore,
     /// The run service behind `/backtests` and `/journals`; `None` until a journals root is
@@ -201,7 +201,7 @@ pub struct AppState {
     /// one (a stale save would otherwise overwrite a just-persisted halt).
     pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wall clock for handlers (gap 0025); the system clock unless a test injects one.
-    pub clock: Arc<dyn crate::clock::WallClock>,
+    pub clock: Arc<dyn tantra_runtime_engine::runtime::clock::WallClock>,
     /// Admission for CPU-heavy study handlers (gap 0019).
     pub compute: crate::limits::ComputePool,
     /// Approval queue for order placements (E5-S4).
@@ -216,7 +216,7 @@ pub struct AppState {
     /// decision 3). `GET /orders` reads it; a restart empties it.
     pub orders: OrderLedger,
     /// The default caller's `tantra-exec-paper` exchange (backed by `paper_accounts` for
-    /// [`DEFAULT_USER_ID`](crate::profile_store::DEFAULT_USER_ID); plan 0005 D1, T14.5).
+    /// [`DEFAULT_USER_ID`](tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID); plan 0005 D1, T14.5).
     pub(crate) exec: crate::exec::ExecGateway,
     /// Per-caller paper accounts (`(OrderLedger, ExecGateway)`), seeded with
     /// `DEFAULT_USER_ID` sharing `orders` and `exec`.
@@ -264,7 +264,7 @@ pub struct AppState {
     data_commit: Option<ManifestCommit>,
     /// Supervised client for the Python library MCP server (opt-in via
     /// `TANTRA_LIBRARY_MCP_CMD`); `None` makes `/studies/library/*` answer 503.
-    library: Option<Arc<crate::library_client::LibraryMcpClient>>,
+    library: Option<Arc<tantra_runtime_engine::runtime::library_client::LibraryMcpClient>>,
 }
 
 impl AppState {
@@ -283,7 +283,7 @@ impl AppState {
         let orders = OrderLedger::default();
         let exec = crate::exec::ExecGateway::default_sim();
         let paper_accounts = crate::exec::CallerPaperAccounts::seeded(
-            crate::profile_store::DEFAULT_USER_ID,
+            tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
             orders.clone(),
             exec.clone(),
         );
@@ -320,7 +320,7 @@ impl AppState {
             risk_snapshots: None,
             risk_persist_lock: Arc::default(),
             compute: crate::limits::ComputePool::default(),
-            clock: Arc::new(crate::clock::SystemWallClock),
+            clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
             approval_queue: None,
             journal: None,
             orders: orders.clone(),
@@ -441,7 +441,10 @@ impl AppState {
     }
 
     /// Injects the wall clock handlers read (tests use a fixed clock).
-    pub fn with_clock(mut self, clock: Arc<dyn crate::clock::WallClock>) -> Self {
+    pub fn with_clock(
+        mut self,
+        clock: Arc<dyn tantra_runtime_engine::runtime::clock::WallClock>,
+    ) -> Self {
         self.clock = clock;
         self
     }
@@ -454,10 +457,12 @@ impl AppState {
 
     /// Replaces the strategy catalog (seeded for the default user).
     pub fn with_strategies(mut self, strategies: StrategyCatalog) -> Self {
-        self.strategies = Arc::new(crate::caller_strategies::CallerStrategies::seeded(
-            crate::profile_store::DEFAULT_USER_ID,
-            strategies,
-        ));
+        self.strategies = Arc::new(
+            tantra_runtime_engine::runtime::caller_strategies::CallerStrategies::seeded(
+                tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
+                strategies,
+            ),
+        );
         self
     }
 
@@ -531,7 +536,7 @@ impl AppState {
     /// `/trade-journal/*` (annotations, metrics, calendar, comparison).
     pub fn with_journal_store(mut self, store: JournalStore) -> Self {
         self.journal = Some(Arc::new(crate::trade_journal::CallerJournals::seeded(
-            crate::profile_store::DEFAULT_USER_ID,
+            tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
             store,
         )));
         self
@@ -544,7 +549,7 @@ impl AppState {
         let initial_cash = exchange.cash();
         self.exec = crate::exec::ExecGateway::with_exchange(exchange);
         self.paper_accounts = crate::exec::CallerPaperAccounts::seeded_with_cash(
-            crate::profile_store::DEFAULT_USER_ID,
+            tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
             self.orders.clone(),
             self.exec.clone(),
             initial_cash,
@@ -762,14 +767,16 @@ impl AppState {
     /// and `/studies/signal-study`.
     pub fn with_library_client(
         mut self,
-        client: Arc<crate::library_client::LibraryMcpClient>,
+        client: Arc<tantra_runtime_engine::runtime::library_client::LibraryMcpClient>,
     ) -> Self {
         self.library = Some(client);
         self
     }
 
     /// The library MCP client, when configured.
-    pub fn library(&self) -> Option<&Arc<crate::library_client::LibraryMcpClient>> {
+    pub fn library(
+        &self,
+    ) -> Option<&Arc<tantra_runtime_engine::runtime::library_client::LibraryMcpClient>> {
         self.library.as_ref()
     }
 
@@ -799,10 +806,12 @@ impl AppState {
 
     /// Replaces the strategy catalog (for a non-default capacity).
     pub fn with_strategy_catalog(mut self, catalog: StrategyCatalog) -> Self {
-        self.strategies = Arc::new(crate::caller_strategies::CallerStrategies::seeded(
-            crate::profile_store::DEFAULT_USER_ID,
-            catalog,
-        ));
+        self.strategies = Arc::new(
+            tantra_runtime_engine::runtime::caller_strategies::CallerStrategies::seeded(
+                tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
+                catalog,
+            ),
+        );
         self
     }
 

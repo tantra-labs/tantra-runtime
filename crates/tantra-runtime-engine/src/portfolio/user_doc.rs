@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::warn;
 
 /// The user id used when authentication is off.
-pub(crate) const DEFAULT_USER_ID: &str = "default";
+pub const DEFAULT_USER_ID: &str = "default";
 
 /// Longest accepted user id, in bytes.
-pub(crate) const MAX_USER_ID_LEN: usize = 64;
+pub const MAX_USER_ID_LEN: usize = 64;
 
 /// Accept only `[A-Za-z0-9_-]`, 1..=64 bytes.
-pub(crate) fn is_valid_user_id(user_id: &str) -> bool {
+pub fn is_valid_user_id(user_id: &str) -> bool {
     (1..=MAX_USER_ID_LEN).contains(&user_id.len())
         && user_id
             .bytes()
@@ -30,7 +30,7 @@ pub(crate) fn is_valid_user_id(user_id: &str) -> bool {
 }
 
 /// The file `dir/<user_id>.json`, or an error when `user_id` is not a valid user id.
-pub(crate) fn path_for(dir: &Path, user_id: &str) -> Option<PathBuf> {
+pub fn path_for(dir: &Path, user_id: &str) -> Option<PathBuf> {
     is_valid_user_id(user_id).then(|| dir.join(format!("{user_id}.json")))
 }
 
@@ -40,7 +40,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Write to a uniquely named temp file beside `path`, sync it, then rename over `path`. The temp
 /// name carries the pid and a counter so concurrent writers never share a file; it is removed
 /// if any step fails.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(
         ".{}-{}.tmp",
@@ -64,7 +64,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Create `dir` (and parents) if missing, syncing it and its parent so the new directory
 /// survives a crash.
-pub(crate) fn create_dir_durable(dir: &Path) -> std::io::Result<()> {
+pub fn create_dir_durable(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -78,7 +78,7 @@ pub(crate) fn create_dir_durable(dir: &Path) -> std::io::Result<()> {
 
 /// `fsync` a directory so renames and creations inside it are durable. A no-op off unix, where
 /// directories cannot be opened for syncing.
-pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         fs::File::open(dir)?.sync_all()
@@ -92,7 +92,7 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Move a document that no longer parses aside to `<name>.corrupt-<unix_ts>`, so the user starts
 /// over on the next read; warn either way, naming `kind` ("profile", "portfolio").
-pub(crate) fn quarantine_corrupt(path: &Path, kind: &str, error: &serde_json::Error) {
+pub fn quarantine_corrupt(path: &Path, kind: &str, error: &serde_json::Error) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

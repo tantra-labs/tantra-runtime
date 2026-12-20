@@ -17,10 +17,10 @@ use serde_json::{Map, Value, json};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 use crate::caller::Caller;
-use crate::library_client::LibraryError;
 use crate::market::{ApiQuery, error, failure, success};
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{ApiJson, AppState, RouteScope, experimental_analysis};
+use tantra_runtime_engine::runtime::library_client::LibraryError;
 
 /// Maximum request body for the library routes.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;

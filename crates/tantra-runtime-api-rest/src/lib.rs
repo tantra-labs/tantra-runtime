@@ -25,14 +25,12 @@ use tower_http::{
 };
 
 mod alerts_routes;
-mod approval;
 mod auth;
 mod bar_pump;
 pub mod bootstrap;
 mod caller;
-mod caller_strategies;
-pub mod clock;
-pub use caller_strategies::CallerStrategies;
+pub use tantra_runtime_engine::runtime::caller_strategies::CallerStrategies;
+pub use tantra_runtime_engine::runtime::{clock, library_client};
 mod catalog;
 pub mod chat;
 pub mod chat_adapters;
@@ -54,11 +52,8 @@ pub mod dossier_sink;
 mod dossier_store;
 pub mod dossiers;
 mod exec;
-mod executor;
 mod experimental_analysis;
 mod ingest;
-mod journal;
-pub mod library_client;
 mod library_routes;
 pub mod limits;
 mod market;
@@ -66,7 +61,6 @@ pub mod market_feed;
 mod mcp_ports;
 mod mcp_route;
 pub mod openapi;
-mod operator_journal;
 mod options_chain;
 pub mod orders;
 pub mod paper_serve;
@@ -77,19 +71,14 @@ mod portfolio_store;
 mod portfolio_valuation;
 mod probes;
 mod profile;
-mod profile_store;
 pub mod quant_adapters;
-mod registry;
 mod reports;
-mod retention;
 pub mod risk_persistence;
 pub mod risk_reference;
 mod route_table;
 pub mod routes;
-mod run_store;
 mod runs;
 mod screener;
-mod service;
 mod state;
 mod strategy_loop;
 mod stream;
@@ -97,14 +86,11 @@ mod streams;
 pub mod ticks_file;
 mod tool_runtime;
 mod trade_journal;
-mod trades;
 mod trading_state;
 mod universes;
-mod user_doc;
 pub mod v2;
 mod v2_canonical;
 
-pub use approval::ApprovalQueue;
 pub use auth::{
     AuthConfig, AuthLayer, FileTokenStore, JwtClaims, JwtConfig, RouteScope, TokenInfo, scope_for,
     unscoped_routes,
@@ -130,8 +116,6 @@ pub use chat_threads::{
 };
 pub use dispatch::{DispatchError, build_target, dispatch, dispatch_stream};
 pub use dossier_store::FileDossierStore;
-pub use executor::BacktestExecutor;
-pub use journal::{FileJournalWriter, NdjsonJournal, recover_interrupted_runs};
 pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};
 pub use mcp_route::{MAX_MCP_SESSIONS_PER_CALLER, McpSessions};
 pub use orders::OrderLedger;
@@ -142,23 +126,32 @@ pub use portfolio_risk_series::{
 };
 pub use portfolio_store::{FilePortfolioStore, PortfolioImportReport};
 pub use portfolio_valuation::value_document;
-pub use profile_store::{DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source};
-pub use registry::StrategyRegistry;
-pub use retention::{RetentionPolicy, evictions};
 pub use route_table::RouteEntry;
 pub use routes::{
     get_capabilities, get_health, get_orders, get_strategies, get_sweep_by_id,
     post_close_positions, post_orders, post_strategies, post_sweeps, post_verify_strategy,
-};
-pub use run_store::{OsEntropy, RecoveryReport, RunClock, RunEntropy, RunStore, SystemClock};
-pub use service::{
-    DEFAULT_MAX_QUEUED, DEFAULT_SHUTDOWN_GRACE, RunService, RunServiceConfig, ShutdownReport,
 };
 pub use state::{AppState, LoopSessionStore};
 pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use strategy_loop::RuntimeStrategyRunner;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
+pub use tantra_runtime_engine::portfolio::profile_store::{
+    DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source,
+};
+pub use tantra_runtime_engine::runtime::approval::ApprovalQueue;
+pub use tantra_runtime_engine::runtime::executor::BacktestExecutor;
+pub use tantra_runtime_engine::runtime::journal::{
+    FileJournalWriter, NdjsonJournal, recover_interrupted_runs,
+};
+pub use tantra_runtime_engine::runtime::registry::StrategyRegistry;
+pub use tantra_runtime_engine::runtime::retention::{RetentionPolicy, evictions};
+pub use tantra_runtime_engine::runtime::run_store::{
+    OsEntropy, RecoveryReport, RunClock, RunEntropy, RunStore, SystemClock,
+};
+pub use tantra_runtime_engine::runtime::service::{
+    DEFAULT_MAX_QUEUED, DEFAULT_SHUTDOWN_GRACE, RunService, RunServiceConfig, ShutdownReport,
+};
 pub use tantra_runtime_persistence::portfolios::{
     PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
     PortfolioRepository, SqlxPortfolioStore,

@@ -789,7 +789,7 @@ fn live_side(side: OrderSide) -> &'static str {
 /// Shared-ledger account id of the paper account owned by `owner` (`"rest-api"` for the default
 /// user, `"rest-api:<owner>"` otherwise).
 pub(crate) fn shared_account_id_for(owner: &str) -> AccountId {
-    if owner == crate::profile_store::DEFAULT_USER_ID {
+    if owner == tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID {
         AccountId::from(REST_ALGO_ID)
     } else {
         AccountId::from(format!("{REST_ALGO_ID}:{owner}"))

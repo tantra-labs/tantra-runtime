@@ -13,10 +13,10 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 use crate::caller::RunAccess;
 use crate::market::{error, success};
-use crate::registry::StrategyRegistry;
-use crate::service::resolve_strategy;
-use crate::trades::trades_from_journal;
 use crate::{ApiJson, AppState};
+use tantra_runtime_engine::runtime::registry::StrategyRegistry;
+use tantra_runtime_engine::runtime::service::resolve_strategy;
+use tantra_runtime_engine::runtime::trades::trades_from_journal;
 
 fn respond<T: serde::Serialize>(result: Result<T, ErrorDetail>) -> Response {
     match result {
@@ -31,7 +31,7 @@ fn not_found() -> ErrorDetail {
 
 /// Loads run `id` only if `access` may see it; a foreign run answers exactly like a missing one.
 fn load_visible(
-    runs: &crate::service::RunService,
+    runs: &tantra_runtime_engine::runtime::service::RunService,
     access: &RunAccess,
     id: &str,
     kind: Option<RunKind>,
