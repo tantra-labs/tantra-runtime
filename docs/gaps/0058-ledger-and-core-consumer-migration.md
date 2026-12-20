@@ -16,7 +16,7 @@
 Ledger can privatise `OrderEntry` and `Transaction` fields now.
 
 - (d) No use of `JournalStore::with_limits` (`trade_journal.rs` ~375 uses `JournalStore::new()`), `DoubleEntryLedger::with_max_transactions`, archive hooks (`archive_closed_trades_before`, `archive_notes_before`), day-end `OrderStateMachine::archive_terminal`, or `adjust_lot_for_demerger_with_policy`.
-- (f) `market_feed::wire::Bar` (legacy f64 type from `tantra-market-store`) in runtime-api-rest `screener.rs`, `catalog.rs`, `bar_pump.rs`, `market.rs`, `state.rs` and `tests/chat_projection_tests.rs`.
+- (f) `market_feed::wire::Bar` (legacy f64 type from `tantra-market-store`) in runtime-api-rest `screener.rs`, engine `runtime/catalog.rs`, `bar_pump.rs`, `market.rs`, `state.rs` and `tests/chat_projection_tests.rs`.
 
 ## How to close it
 

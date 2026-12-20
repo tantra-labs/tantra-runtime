@@ -488,3 +488,31 @@ pub(crate) fn capability_manifest() -> tantra_runtime_api::CapabilityManifest {
         features: std::collections::BTreeMap::new(),
     }
 }
+
+/// Axum router serving `GET /metrics` in Prometheus format for `collector` (the HTTP surface of
+/// the engine's `MetricsCollector`, kept out of the engine so it stays free of axum).
+pub fn metrics_router(
+    collector: Arc<tantra_runtime_engine::actors::metrics::MetricsCollector>,
+) -> Router {
+    Router::new().route(
+        "/metrics",
+        axum::routing::get(move || {
+            let collector = Arc::clone(&collector);
+            async move {
+                match collector.export_metrics() {
+                    Ok(text) => (
+                        StatusCode::OK,
+                        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+                        text,
+                    )
+                        .into_response(),
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Metrics export failed: {e}"),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    )
+}

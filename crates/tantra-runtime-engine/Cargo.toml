@@ -43,7 +43,6 @@ toml.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 prometheus.workspace = true
-axum.workspace = true
 arrow.workspace = true
 parquet.workspace = true
 anyhow.workspace = true

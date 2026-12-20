@@ -266,33 +266,6 @@ impl MetricsCollector {
             .set(otr);
     }
 
-    /// Create an Axum router serving `GET /metrics` in Prometheus format.
-    pub fn router(self: std::sync::Arc<Self>) -> axum::Router {
-        use axum::response::IntoResponse;
-        let collector = std::sync::Arc::clone(&self);
-        axum::Router::new().route(
-            "/metrics",
-            axum::routing::get(move || {
-                let collector = std::sync::Arc::clone(&collector);
-                async move {
-                    match collector.export_metrics() {
-                        Ok(text) => (
-                            axum::http::StatusCode::OK,
-                            [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-                            text,
-                        )
-                            .into_response(),
-                        Err(e) => (
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("Metrics export failed: {e}"),
-                        )
-                            .into_response(),
-                    }
-                }
-            }),
-        )
-    }
-
     /// Export all collected metrics in Prometheus plain text format.
     pub fn export_metrics(&self) -> Result<String, prometheus::Error> {
         let encoder = TextEncoder::new();
