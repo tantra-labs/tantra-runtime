@@ -219,10 +219,10 @@ pub struct AppState {
     pub orders: OrderLedger,
     /// The default caller's `tantra-exec-paper` exchange (backed by `paper_accounts` for
     /// [`DEFAULT_USER_ID`](tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID); plan 0005 D1, T14.5).
-    pub(crate) exec: crate::exec::ExecGateway,
+    pub(crate) exec: tantra_runtime_engine::exec::exec::ExecGateway,
     /// Per-caller paper accounts (`(OrderLedger, ExecGateway)`), seeded with
     /// `DEFAULT_USER_ID` sharing `orders` and `exec`.
-    pub(crate) paper_accounts: crate::exec::CallerPaperAccounts,
+    pub(crate) paper_accounts: tantra_runtime_engine::exec::exec::CallerPaperAccounts,
     /// The writable store behind `quotes`, when the state was built by `from_reader`.
     live: Option<Arc<LiveQuoteStore>>,
     /// The quote/trade tick source `fill_model = l2` runs match against (ADR 0030); `None`
@@ -283,8 +283,8 @@ impl AppState {
         engine.limits.strictness = RiskStrictness::Permissive;
         engine.register_algo(crate::orders::REST_ALGO_ID);
         let orders = OrderLedger::default();
-        let exec = crate::exec::ExecGateway::default_sim();
-        let paper_accounts = crate::exec::CallerPaperAccounts::seeded(
+        let exec = tantra_runtime_engine::exec::exec::ExecGateway::default_sim();
+        let paper_accounts = tantra_runtime_engine::exec::exec::CallerPaperAccounts::seeded(
             tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
             orders.clone(),
             exec.clone(),
@@ -549,13 +549,14 @@ impl AppState {
     /// paper exchanges start with the same initial cash.
     pub fn with_execution_sim(mut self, exchange: tantra_exec_paper::PaperExchange) -> Self {
         let initial_cash = exchange.cash();
-        self.exec = crate::exec::ExecGateway::with_exchange(exchange);
-        self.paper_accounts = crate::exec::CallerPaperAccounts::seeded_with_cash(
-            tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
-            self.orders.clone(),
-            self.exec.clone(),
-            initial_cash,
-        );
+        self.exec = tantra_runtime_engine::exec::exec::ExecGateway::with_exchange(exchange);
+        self.paper_accounts =
+            tantra_runtime_engine::exec::exec::CallerPaperAccounts::seeded_with_cash(
+                tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
+                self.orders.clone(),
+                self.exec.clone(),
+                initial_cash,
+            );
         self
     }
 

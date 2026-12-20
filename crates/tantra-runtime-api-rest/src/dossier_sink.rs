@@ -10,8 +10,8 @@ use tantra_research::{DossierId, ResearchDossier};
 use tantra_runtime_persistence::dossiers::DossierError;
 
 use crate::AppState;
-use crate::chat_portfolio::SessionCallers;
 use crate::dossiers::{ReceiptRejection, StoreDossierError, rejection_message, store_dossier};
+use tantra_runtime_engine::exec::chat_portfolio::SessionCallers;
 
 const GAP_REF: &str = "tantra-runtime/docs/gaps/0041";
 

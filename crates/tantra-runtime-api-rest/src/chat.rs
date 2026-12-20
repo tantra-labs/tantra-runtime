@@ -59,7 +59,7 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 use crate::AppState;
 use crate::ToolRuntime;
 use crate::caller::Caller;
-use crate::chat_portfolio::SessionCallers;
+use tantra_runtime_engine::exec::chat_portfolio::SessionCallers;
 
 /// The set of LLM providers a chat session can route a turn to: the server default plus any
 /// per-turn `model` overrides registered at startup (gap 0009 — T17.2).

@@ -6,6 +6,7 @@
 pub mod actors;
 pub mod backtest;
 pub mod chat;
+pub mod exec;
 pub mod jobs;
 pub mod portfolio;
 pub mod runtime;

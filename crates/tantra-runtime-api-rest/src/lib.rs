@@ -33,18 +33,17 @@ pub use tantra_runtime_engine::chat::{
     chat_adapters, chat_alerts, chat_calendar, chat_content, chat_fund, chat_fundamental, chat_ipo,
     chat_market, chat_strategy_store, chat_tax, chat_trade,
 };
+pub use tantra_runtime_engine::exec::chat_portfolio;
 pub use tantra_runtime_engine::runtime::caller_strategies::CallerStrategies;
 pub use tantra_runtime_engine::runtime::{
     clock, library_client, market_feed, quant_adapters, ticks_file,
 };
 pub mod chat;
-pub mod chat_portfolio;
 pub mod chat_threads;
 mod derivatives_lab;
 mod dispatch;
 pub mod dossier_sink;
 pub mod dossiers;
-mod exec;
 mod experimental_analysis;
 mod ingest;
 mod library_routes;
@@ -94,7 +93,6 @@ pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
     chat_scope_error, chat_scope_name, chat_ws_handler,
 };
-pub use chat_portfolio::{CallerPortfolioReader, SessionBinding, SessionCallers};
 pub use chat_threads::{
     ChatThreadDetailDto, ChatThreadDto, ChatThreadMessageDto, ChatThreadsListDto,
     CreateChatThreadRequest, DeleteChatThreadResponse, PatchChatThreadRequest,
@@ -113,6 +111,9 @@ pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use strategy_loop::RuntimeStrategyRunner;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
+pub use tantra_runtime_engine::exec::chat_portfolio::{
+    CallerPortfolioReader, SessionBinding, SessionCallers,
+};
 pub use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, gross_book, held_book};
 pub use tantra_runtime_engine::portfolio::portfolio_risk_series::{
     MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,

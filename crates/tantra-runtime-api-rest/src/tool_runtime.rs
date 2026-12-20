@@ -12,9 +12,9 @@ use tantra_runtime_engine::chat::chat_adapters::LedgerPortfolioReader;
 
 use crate::AppState;
 use crate::chat::jobs_registry;
-use crate::chat_portfolio::{CallerPortfolioReader, SessionCallers};
 use crate::mcp_route::McpSessions;
 use tantra_runtime_engine::chat::chat_market::{FeedMarketReader, FeedSnapshotSource};
+use tantra_runtime_engine::exec::chat_portfolio::{CallerPortfolioReader, SessionCallers};
 use tantra_runtime_engine::runtime::market_feed::ports::{
     BarReader, DepthReader, InstrumentMaster, QuoteReader,
 };

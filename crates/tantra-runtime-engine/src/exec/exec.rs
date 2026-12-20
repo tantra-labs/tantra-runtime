@@ -32,11 +32,13 @@ use tantra_market_compute::finance::india::costs::NseCashEquitySchedule;
 use tantra_market_compute::finance::{CostSchedule, MarketSegment};
 use tantra_runtime_api::{ErrorCode, ErrorDetail, SharedLedger};
 
-use crate::OrderLedger;
-use crate::orders::{Order, OrderStatus, OrderType, REST_ALGO_ID, RejectReason, to_core_status};
+use crate::exec::order_ledger::OrderLedger;
+use crate::exec::order_ledger::{
+    Order, OrderStatus, OrderType, REST_ALGO_ID, RejectReason, to_core_status,
+};
 
 /// Maximum number of per-caller paper accounts held in memory (matching `MAX_JOURNAL_PARTITIONS`).
-pub(crate) const MAX_ACCOUNT_PARTITIONS: usize = 4096;
+pub const MAX_ACCOUNT_PARTITIONS: usize = 4096;
 
 /// Maximum number of market bars kept in replay history for lazily-created caller exchanges.
 const MAX_BAR_HISTORY: usize = 10_000;
@@ -61,10 +63,10 @@ impl FillCostFn for NseCashEquityFillCost {
 
 /// One caller's isolated paper trading account: its own write ledger and paper exchange.
 #[derive(Clone)]
-pub(crate) struct PaperAccount {
-    pub(crate) owner: String,
-    pub(crate) orders: OrderLedger,
-    pub(crate) exec: ExecGateway,
+pub struct PaperAccount {
+    pub owner: String,
+    pub orders: OrderLedger,
+    pub exec: ExecGateway,
 }
 
 impl PaperAccount {
@@ -72,7 +74,7 @@ impl PaperAccount {
     ///
     /// Keeps the default unauthenticated/`DEFAULT_USER_ID` partition on `"rest-api"` for chat
     /// portfolio tools and isolates named callers onto `"rest-api:<owner>"`.
-    pub(crate) fn shared_account_id(&self) -> AccountId {
+    pub fn shared_account_id(&self) -> AccountId {
         shared_account_id_for(&self.owner)
     }
 }
@@ -81,7 +83,7 @@ impl PaperAccount {
 /// by [`MAX_ACCOUNT_PARTITIONS`], with market bar fan-out and historical bar replay so newly
 /// active callers share live market depth without sharing cash, orders, or positions.
 #[derive(Clone)]
-pub(crate) struct CallerPaperAccounts {
+pub struct CallerPaperAccounts {
     default_owner: String,
     inner: Arc<RwLock<CallerPaperAccountsInner>>,
 }
@@ -95,13 +97,13 @@ struct CallerPaperAccountsInner {
 
 impl CallerPaperAccounts {
     /// Creates the account table seeded with `default_owner` backed by `orders` and `exec`.
-    pub(crate) fn seeded(default_owner: &str, orders: OrderLedger, exec: ExecGateway) -> Self {
+    pub fn seeded(default_owner: &str, orders: OrderLedger, exec: ExecGateway) -> Self {
         Self::seeded_inner(default_owner, orders, exec, None)
     }
 
     /// Creates the account table seeded with `default_owner` and custom `initial_cash` for
     /// lazily created caller exchanges (e.g. `AppState::with_execution_sim`).
-    pub(crate) fn seeded_with_cash(
+    pub fn seeded_with_cash(
         default_owner: &str,
         orders: OrderLedger,
         exec: ExecGateway,
@@ -138,7 +140,7 @@ impl CallerPaperAccounts {
 
     /// Returns `caller`'s paper account, lazily creating one seeded with current market bars
     /// when first accessed.
-    pub(crate) fn for_caller(&self, caller: &str) -> Result<PaperAccount, ErrorDetail> {
+    pub fn for_caller(&self, caller: &str) -> Result<PaperAccount, ErrorDetail> {
         {
             let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
             if let Some(acct) = guard.accounts.get(caller) {
@@ -171,11 +173,7 @@ impl CallerPaperAccounts {
     }
 
     /// Ensures `order_id` has not already been claimed by a different caller.
-    pub(crate) fn check_client_order_id(
-        &self,
-        order_id: &str,
-        owner: &str,
-    ) -> Result<(), ErrorDetail> {
+    pub fn check_client_order_id(&self, order_id: &str, owner: &str) -> Result<(), ErrorDetail> {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing_owner) = guard.claimed_ids.get(order_id) {
             if existing_owner != owner {
@@ -193,11 +191,7 @@ impl CallerPaperAccounts {
     }
 
     /// Atomically claims `order_id` for `owner`, rejecting if another caller claimed it first.
-    pub(crate) fn claim_client_order_id(
-        &self,
-        order_id: &str,
-        owner: &str,
-    ) -> Result<(), ErrorDetail> {
+    pub fn claim_client_order_id(&self, order_id: &str, owner: &str) -> Result<(), ErrorDetail> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing_owner) = guard.claimed_ids.get(order_id) {
             if existing_owner != owner {
@@ -221,11 +215,7 @@ impl CallerPaperAccounts {
 
     /// Feeds `bars` to every active caller exchange and appends them to the bounded replay
     /// history for callers activated later.
-    pub(crate) fn advance_all(
-        &self,
-        shared: &SharedLedger,
-        bars: &[Bar],
-    ) -> Result<(), ErrorDetail> {
+    pub fn advance_all(&self, shared: &SharedLedger, bars: &[Bar]) -> Result<(), ErrorDetail> {
         let accounts: Vec<PaperAccount> = {
             let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
             for bar in bars {
@@ -244,7 +234,7 @@ impl CallerPaperAccounts {
     }
 
     /// Squares off open positions across all materialized caller accounts.
-    pub(crate) fn mis_square_off_all(&self, shared: &SharedLedger, at: DateTime<Utc>) -> usize {
+    pub fn mis_square_off_all(&self, shared: &SharedLedger, at: DateTime<Utc>) -> usize {
         let accounts: Vec<PaperAccount> = {
             let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
             guard.accounts.values().cloned().collect()
@@ -259,7 +249,7 @@ impl CallerPaperAccounts {
     }
 
     /// Total fills recorded across all materialized caller accounts.
-    pub(crate) fn total_fills(&self) -> usize {
+    pub fn total_fills(&self) -> usize {
         let accounts: Vec<PaperAccount> = {
             let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
             guard.accounts.values().cloned().collect()
@@ -268,7 +258,7 @@ impl CallerPaperAccounts {
     }
 
     /// Total orders recorded across all materialized caller accounts.
-    pub(crate) fn total_orders(&self) -> usize {
+    pub fn total_orders(&self) -> usize {
         let accounts: Vec<PaperAccount> = {
             let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
             guard.accounts.values().cloned().collect()
@@ -284,7 +274,7 @@ fn conflict_client_order_id() -> ErrorDetail {
 
 /// Shared handle on one caller's paper exchange.
 #[derive(Clone)]
-pub(crate) struct ExecGateway {
+pub struct ExecGateway {
     exchange: Arc<Mutex<PaperExchange>>,
     /// Ledger order id -> broker order id (`PAPER-0001`-style) as returned by the exchange.
     ledger_to_broker: Arc<Mutex<HashMap<String, String>>>,
@@ -304,7 +294,7 @@ pub(crate) struct ExecGateway {
 
 impl ExecGateway {
     /// Wraps `exchange` behind a shared, lockable handle.
-    pub(crate) fn new(exchange: PaperExchange) -> Self {
+    pub fn new(exchange: PaperExchange) -> Self {
         Self {
             exchange: Arc::new(Mutex::new(exchange)),
             ledger_to_broker: Arc::default(),
@@ -317,7 +307,7 @@ impl ExecGateway {
 
     /// A fresh exchange with a ₹10,00,000 account and the real NSE cash-equity delivery fee
     /// schedule charging per fill.
-    pub(crate) fn default_sim() -> Self {
+    pub fn default_sim() -> Self {
         Self::new(PaperExchange::new(dec!(1_000_000)).with_cost_fn(Box::new(
             NseCashEquityFillCost(NseCashEquitySchedule::delivery()),
         )))
@@ -325,7 +315,7 @@ impl ExecGateway {
 
     /// A gateway over an explicitly-built exchange (tests inject `ZeroFillCost` for exact cash
     /// this way).
-    pub(crate) fn with_exchange(exchange: PaperExchange) -> Self {
+    pub fn with_exchange(exchange: PaperExchange) -> Self {
         Self::new(exchange)
     }
 
@@ -342,7 +332,7 @@ impl ExecGateway {
     /// `seed.instrument`, so a market order on a fresh paper account trades against the price the
     /// route's pre-trade check saw instead of failing with `NoMarketPrice`. A book that already
     /// holds depth from fed bars is left alone.
-    pub(crate) fn prime_if_unpriced(&self, seed: &Bar) {
+    pub fn prime_if_unpriced(&self, seed: &Bar) {
         let mut exchange = self.exchange.lock().unwrap_or_else(PoisonError::into_inner);
         let priced = exchange
             .depth(&seed.instrument)
@@ -353,7 +343,7 @@ impl ExecGateway {
     }
 
     /// A fresh `/api/v2/stream` event stream subscription, starting at the next published payload.
-    pub(crate) fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<serde_json::Value> {
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<serde_json::Value> {
         self.events_tx.subscribe()
     }
 
@@ -365,7 +355,7 @@ impl ExecGateway {
 
     /// Converts the ledger row into a canonical [`OrderRequest`] and submits it to the
     /// exchange, applying any immediate fill or rejection to `ledger` (and the shared ledger).
-    pub(crate) fn submit(
+    pub fn submit(
         &self,
         ledger: &OrderLedger,
         account_id: &AccountId,
@@ -460,7 +450,7 @@ impl ExecGateway {
 
     /// Feeds `bars` (ascending event time) to the exchange and drains any fills/events into the
     /// ledger and the shared ledger repositories.
-    pub(crate) fn advance(
+    pub fn advance(
         &self,
         ledger: &OrderLedger,
         account_id: &AccountId,
@@ -492,7 +482,7 @@ impl ExecGateway {
 
     /// Withdraws a working order from the exchange (the ledger row's own cancellation is the
     /// caller's job; see `orders::delete_order`).
-    pub(crate) fn cancel(&self, ledger: &OrderLedger, order_id: &str) {
+    pub fn cancel(&self, ledger: &OrderLedger, order_id: &str) {
         let Some(broker_id) = self
             .ledger_to_broker
             .lock()
@@ -536,7 +526,7 @@ impl ExecGateway {
 
     /// Total fills recorded by the exchange, drained or not (the `paper serve` daemon's exit
     /// report, plan 0005 D5).
-    pub(crate) fn fill_count(&self) -> usize {
+    pub fn fill_count(&self) -> usize {
         self.exchange
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -550,7 +540,7 @@ impl ExecGateway {
     /// Submits directly to the exchange — the daemon's own close path, not the REST risk gate
     /// — then drains fills/events so the ledger and `/api/v2/stream` subscribers see the closes
     /// exactly as any other fill. Returns the number of close orders submitted.
-    pub(crate) fn mis_square_off(
+    pub fn mis_square_off(
         &self,
         ledger: &OrderLedger,
         account_id: &AccountId,
@@ -788,8 +778,8 @@ fn live_side(side: OrderSide) -> &'static str {
 
 /// Shared-ledger account id of the paper account owned by `owner` (`"rest-api"` for the default
 /// user, `"rest-api:<owner>"` otherwise).
-pub(crate) fn shared_account_id_for(owner: &str) -> AccountId {
-    if owner == tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID {
+pub fn shared_account_id_for(owner: &str) -> AccountId {
+    if owner == crate::portfolio::profile_store::DEFAULT_USER_ID {
         AccountId::from(REST_ALGO_ID)
     } else {
         AccountId::from(format!("{REST_ALGO_ID}:{owner}"))

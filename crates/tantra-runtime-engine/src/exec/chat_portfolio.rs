@@ -27,7 +27,9 @@ use tantra_ledger::TaxLot;
 use tantra_ledger::repository::{OrderRecord, PositionRecord};
 use tokio::sync::RwLock;
 
-use crate::{PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioRepository};
+use tantra_runtime_persistence::portfolios::{
+    PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioRepository,
+};
 
 /// Upper bound on concurrently tracked chat sessions.
 pub const MAX_TRACKED_SESSIONS: usize = 4096;
@@ -185,7 +187,7 @@ impl PortfolioReader for CallerPortfolioReader {
             return Err(PortError::unavailable("chat session has no bound caller"));
         };
         Ok(Some(Arc::new(ScopedPortfolioReader {
-            ledger_account: crate::exec::shared_account_id_for(&caller),
+            ledger_account: crate::exec::exec::shared_account_id_for(&caller),
             caller,
             ledger: Arc::clone(&self.ledger),
             portfolios: self.portfolios.clone(),

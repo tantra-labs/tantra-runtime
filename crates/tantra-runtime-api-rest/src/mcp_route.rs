@@ -20,8 +20,8 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 use crate::AppState;
 use crate::caller::Caller;
-use crate::chat_portfolio::SessionCallers;
 use crate::market::{error, failure};
+use tantra_runtime_engine::exec::chat_portfolio::SessionCallers;
 
 /// Header carrying the MCP session key.
 pub const MCP_SESSION_HEADER: &str = "mcp-session-id";
