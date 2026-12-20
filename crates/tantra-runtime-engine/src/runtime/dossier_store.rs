@@ -17,7 +17,7 @@ use tantra_runtime_persistence::dossiers::{
 };
 use tantra_runtime_persistence::portfolios::is_valid_user_id;
 
-use tantra_runtime_engine::portfolio::user_doc;
+use crate::portfolio::user_doc;
 
 type Result<T> = std::result::Result<T, DossierError>;
 

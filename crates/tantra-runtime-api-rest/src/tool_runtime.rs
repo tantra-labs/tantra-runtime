@@ -14,8 +14,10 @@ use crate::AppState;
 use crate::chat::jobs_registry;
 use crate::chat_market::{FeedMarketReader, FeedSnapshotSource};
 use crate::chat_portfolio::{CallerPortfolioReader, SessionCallers};
-use crate::market_feed::ports::{BarReader, DepthReader, InstrumentMaster, QuoteReader};
 use crate::mcp_route::McpSessions;
+use tantra_runtime_engine::runtime::market_feed::ports::{
+    BarReader, DepthReader, InstrumentMaster, QuoteReader,
+};
 
 /// The tool catalog, MCP server and caller/session registries, built without any LLM
 /// (docs/gaps/0045 item 1). Always constructed at startup and held on [`AppState::tools`] so
@@ -74,8 +76,12 @@ impl ToolRuntime {
     ) -> Arc<tantra_agent_mcp::McpServer> {
         let mcp = Arc::new(
             tantra_agent_mcp::McpServer::new()
-                .with_allocation_engine(Arc::new(crate::quant_adapters::LedgerAllocationEngine))
-                .with_option_pricing(Arc::new(crate::quant_adapters::BlackScholesPricing))
+                .with_allocation_engine(Arc::new(
+                    tantra_runtime_engine::runtime::quant_adapters::LedgerAllocationEngine,
+                ))
+                .with_option_pricing(Arc::new(
+                    tantra_runtime_engine::runtime::quant_adapters::BlackScholesPricing,
+                ))
                 .with_dossier_sink(Arc::new(crate::dossier_sink::RuntimeDossierSink::new(
                     Arc::clone(loop_cell),
                     Arc::clone(session_callers),
@@ -251,7 +257,7 @@ impl ToolRuntime {
         // schedule-less default registered above (ToolRegistry::register replaces same-name tools).
         registry.register(Arc::new(
             tantra_agent_chat_tools::ResearchCalcTool::with_fee_schedule(
-                crate::quant_adapters::india_fee_schedule(),
+                tantra_runtime_engine::runtime::quant_adapters::india_fee_schedule(),
             ),
         ));
         // Safe trade tools (plan 0007 Track 5 Phases 12-13, docs/gaps/0007 items 17-18): the

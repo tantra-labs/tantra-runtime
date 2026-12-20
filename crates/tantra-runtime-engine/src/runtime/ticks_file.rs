@@ -14,8 +14,8 @@
 
 use std::path::Path;
 
-use crate::market_feed::wire::{AggressorSide, QuoteTick, TradeTick, UnixNanos};
-use crate::market_feed::{
+use crate::runtime::market_feed::wire::{AggressorSide, QuoteTick, TradeTick, UnixNanos};
+use crate::runtime::market_feed::{
     InMemoryTickReader, ParquetBarSource, ParquetTickStore, TICK_DIR, write_tick_file,
 };
 use anyhow::{Context, Result, bail};
@@ -105,7 +105,7 @@ pub fn parse_ticks_ndjson(text: &str) -> Result<InMemoryTickReader> {
                 bid_size,
                 ask_size,
             } => {
-                // `crate::market_feed::wire::QuoteTick`'s custom `Deserialize` refuses crossed quotes
+                // `crate::runtime::market_feed::wire::QuoteTick`'s custom `Deserialize` refuses crossed quotes
                 // (bid > ask), while non-negative finite sizes are enforced here.
                 if !bid_size.is_finite()
                     || bid_size < 0.0

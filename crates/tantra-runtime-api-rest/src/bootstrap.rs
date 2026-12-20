@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::FileTokenStore;
-use crate::market_feed::{InMemoryTickReader, ParquetTickStore};
 use anyhow::{Context, Result, bail};
 use tantra_core::TradingState;
+use tantra_runtime_engine::runtime::market_feed::{InMemoryTickReader, ParquetTickStore};
 use tantra_runtime_engine::strategy::config::{ExecutionConfig, FillModel};
 
 use crate::{
@@ -355,9 +355,9 @@ impl ServeFillConfig {
                 ParquetTickStore::open(path)
                     .with_context(|| format!("reading --ticks store {}", path.display()))?,
             )),
-            Some(path) => Some(TickSource::Ndjson(crate::ticks_file::load_ticks_ndjson(
-                path,
-            )?)),
+            Some(path) => Some(TickSource::Ndjson(
+                tantra_runtime_engine::runtime::ticks_file::load_ticks_ndjson(path)?,
+            )),
             None => None,
         };
         let execution = ExecutionConfig {
@@ -572,10 +572,11 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
     }
 
     if let Some(ticks) = ticks {
-        let reader: Arc<dyn crate::market_feed::ports::TickReader> = match ticks {
-            TickSource::Ndjson(reader) => Arc::new(reader),
-            TickSource::Parquet(store) => Arc::new(store),
-        };
+        let reader: Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::TickReader> =
+            match ticks {
+                TickSource::Ndjson(reader) => Arc::new(reader),
+                TickSource::Parquet(store) => Arc::new(store),
+            };
         state = state.with_tick_reader(reader);
     }
 

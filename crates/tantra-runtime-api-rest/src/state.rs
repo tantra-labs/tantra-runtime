@@ -9,9 +9,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::market_feed::ports::{BarReader, DepthReader, InstrumentMaster, QuoteReader};
-use crate::market_feed::wire::UnixNanos;
-use crate::market_feed::{DatasetReader, LiveQuoteStore, ReaderError};
 use tantra_core::Currency;
 use tantra_core::rust_decimal::Decimal;
 use tantra_ledger::performance::store::JournalStore;
@@ -24,6 +21,11 @@ use tantra_risk::{GlobalState, RiskEngine, RiskStrictness, SharedRiskEngine};
 use tantra_runtime_api::{
     ErrorDetail, LoopSessionSnapshotSummaryDto, StrategyCatalog, TradingState,
 };
+use tantra_runtime_engine::runtime::market_feed::ports::{
+    BarReader, DepthReader, InstrumentMaster, QuoteReader,
+};
+use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
+use tantra_runtime_engine::runtime::market_feed::{DatasetReader, LiveQuoteStore, ReaderError};
 
 use crate::{
     ApprovalQueue, BacktestExecutor, FilePortfolioStore, OrderLedger, PortfolioRepository,
@@ -225,7 +227,7 @@ pub struct AppState {
     live: Option<Arc<LiveQuoteStore>>,
     /// The quote/trade tick source `fill_model = l2` runs match against (ADR 0030); `None`
     /// refuses such runs with `l2_requires_ticks`.
-    ticks: Option<Arc<dyn crate::market_feed::ports::TickReader>>,
+    ticks: Option<Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::TickReader>>,
     /// Execution config the run service's executor is built with (default: bar fills).
     execution: tantra_runtime_engine::strategy::config::ExecutionConfig,
     /// The sending side of the bar ingest channel behind `POST /bars`; `None` until
@@ -635,7 +637,7 @@ impl AppState {
     #[must_use]
     pub fn with_tick_reader(
         mut self,
-        ticks: Arc<dyn crate::market_feed::ports::TickReader>,
+        ticks: Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::TickReader>,
     ) -> Self {
         self.ticks = Some(ticks);
         self
@@ -839,11 +841,11 @@ impl AppState {
     /// Creates state serving the `tantra-data` bar catalog under `root`
     /// (`{root}/catalog/{TF}/{EXCHANGE}/{SYMBOL}/*.parquet`), every timeframe it holds.
     ///
-    /// Bars come from [`CatalogBars`](crate::catalog::CatalogBars); instruments, quotes and
+    /// Bars come from [`CatalogBars`](tantra_runtime_engine::runtime::catalog::CatalogBars); instruments, quotes and
     /// depth from each instrument's most recent slice, with `quotes` a [`LiveQuoteStore`] over
     /// it as in [`AppState::from_reader`]. Blocks on I/O; call it once at start-up.
     pub fn from_catalog_dir(root: &Path) -> Result<Self, crate::CatalogLoadError> {
-        let (bars, listing) = crate::catalog::load_catalog(root)?;
+        let (bars, listing) = tantra_runtime_engine::runtime::catalog::load_catalog(root)?;
         let listing = Arc::new(listing);
         let live = Arc::new(LiveQuoteStore::new(listing.clone()));
         let mut state = Self::new(listing.clone(), Arc::new(bars), live.clone(), listing);
@@ -866,7 +868,8 @@ impl AppState {
         root: &Path,
         reference: Option<&str>,
     ) -> Result<Self, crate::CatalogLoadError> {
-        let (bars, listing, commit) = crate::catalog::load_lakehouse_v3(root, reference)?;
+        let (bars, listing, commit) =
+            tantra_runtime_engine::runtime::catalog::load_lakehouse_v3(root, reference)?;
         let listing = Arc::new(listing);
         let live = Arc::new(LiveQuoteStore::new(listing.clone()));
         let mut state = Self::new(listing.clone(), Arc::new(bars), live.clone(), listing);
@@ -887,7 +890,7 @@ impl AppState {
     ///
     /// Ignores placeholder hidden files such as `.gitkeep`.
     pub fn has_catalog(root: &Path) -> bool {
-        let catalog = root.join(crate::catalog::CATALOG_DIR);
+        let catalog = root.join(tantra_runtime_engine::runtime::catalog::CATALOG_DIR);
         let Ok(entries) = std::fs::read_dir(&catalog) else {
             return false;
         };
@@ -918,7 +921,7 @@ impl Default for AppState {
 /// canonical `Decimal`-valued [`tantra_core::Bar`] at this boundary, exactly as
 /// `market.rs`'s `GET /bars/{id}` does.
 struct SyncBarReader {
-    inner: Arc<dyn crate::market_feed::ports::BarReader>,
+    inner: Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::BarReader>,
 }
 
 impl tantra_core::BarReader for SyncBarReader {
@@ -926,7 +929,7 @@ impl tantra_core::BarReader for SyncBarReader {
         &self,
         req: &tantra_core::BarRequest,
     ) -> tantra_core::PortResult<Vec<tantra_core::Bar>> {
-        let feed_req = crate::market_feed::ports::BarRequest::new(
+        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::BarRequest::new(
             req.instrument.clone(),
             to_feed_spec(req.timeframe),
             Some(UnixNanos::from_datetime(req.from)),
@@ -946,7 +949,7 @@ impl tantra_core::BarReader for SyncBarReader {
 /// backtest executor reads through; see [`SyncBarReader`]. Quotes and trades are read
 /// separately and merged into one chronological [`tantra_core::Tick`] stream.
 struct SyncTickReader {
-    inner: Arc<dyn crate::market_feed::ports::TickReader>,
+    inner: Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::TickReader>,
 }
 
 impl tantra_core::TickReader for SyncTickReader {
@@ -954,7 +957,7 @@ impl tantra_core::TickReader for SyncTickReader {
         &self,
         req: &tantra_core::TickRequest,
     ) -> tantra_core::PortResult<Vec<tantra_core::Tick>> {
-        let feed_req = crate::market_feed::ports::TickRequest::new(
+        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::TickRequest::new(
             req.instrument.clone(),
             Some(UnixNanos::from_datetime(req.from)),
             Some(UnixNanos::from_datetime(req.to)),
@@ -974,8 +977,10 @@ impl tantra_core::TickReader for SyncTickReader {
 
 /// Maps a canonical [`tantra_core::Timeframe`] to the feed's bar specification, the inverse
 /// of the executor's `bar_spec` -> `Timeframe` mapping.
-fn to_feed_spec(timeframe: tantra_core::Timeframe) -> crate::market_feed::wire::BarSpecification {
-    use crate::market_feed::wire::{BarAggregation, PriceType};
+fn to_feed_spec(
+    timeframe: tantra_core::Timeframe,
+) -> tantra_runtime_engine::runtime::market_feed::wire::BarSpecification {
+    use tantra_runtime_engine::runtime::market_feed::wire::{BarAggregation, PriceType};
     let (step, aggregation) = match timeframe {
         tantra_core::Timeframe::M1 => (1, BarAggregation::Minute),
         tantra_core::Timeframe::M5 => (5, BarAggregation::Minute),
@@ -988,13 +993,17 @@ fn to_feed_spec(timeframe: tantra_core::Timeframe) -> crate::market_feed::wire::
         tantra_core::Timeframe::W1 => (1, BarAggregation::Week),
         tantra_core::Timeframe::Month1 => (1, BarAggregation::Month),
     };
-    crate::market_feed::wire::BarSpecification::new(step, aggregation, PriceType::Last)
+    tantra_runtime_engine::runtime::market_feed::wire::BarSpecification::new(
+        step,
+        aggregation,
+        PriceType::Last,
+    )
 }
 
 /// Converts a feed bar (`f64`-valued, dual `UnixNanos` timestamps) to the canonical
 /// `Decimal`-valued [`tantra_core::Bar`], at the sync-port boundary.
 fn feed_bar_to_core(
-    bar: crate::market_feed::wire::Bar,
+    bar: tantra_runtime_engine::runtime::market_feed::wire::Bar,
     interval: tantra_core::Timeframe,
 ) -> tantra_core::Bar {
     tantra_core::Bar {
@@ -1019,7 +1028,9 @@ fn feed_bar_to_core(
 }
 
 /// Converts a feed quote tick to the canonical [`tantra_core::Tick::Quote`].
-fn feed_quote_to_core(quote: crate::market_feed::wire::QuoteTick) -> tantra_core::Tick {
+fn feed_quote_to_core(
+    quote: tantra_runtime_engine::runtime::market_feed::wire::QuoteTick,
+) -> tantra_core::Tick {
     tantra_core::Tick::Quote {
         instrument: quote.instrument_id().clone(),
         bid: tantra_core::Price::try_new(
@@ -1046,7 +1057,9 @@ fn feed_quote_to_core(quote: crate::market_feed::wire::QuoteTick) -> tantra_core
 }
 
 /// Converts a feed trade tick to the canonical [`tantra_core::Tick::Ltp`].
-fn feed_trade_to_core(trade: crate::market_feed::wire::TradeTick) -> tantra_core::Tick {
+fn feed_trade_to_core(
+    trade: tantra_runtime_engine::runtime::market_feed::wire::TradeTick,
+) -> tantra_core::Tick {
     tantra_core::Tick::Ltp {
         instrument: trade.instrument_id().clone(),
         price: tantra_core::Price::try_new(
@@ -1064,15 +1077,17 @@ fn feed_trade_to_core(trade: crate::market_feed::wire::TradeTick) -> tantra_core
 
 /// Maps the feed's async port error onto the canonical [`tantra_core::PortError`] the sync
 /// executor's error mapping understands.
-fn feed_port_error(e: crate::market_feed::ports::PortError) -> tantra_core::PortError {
+fn feed_port_error(
+    e: tantra_runtime_engine::runtime::market_feed::ports::PortError,
+) -> tantra_core::PortError {
     match e {
-        crate::market_feed::ports::PortError::Unsupported(msg) => {
+        tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(msg) => {
             tantra_core::PortError::Unsupported(msg)
         }
-        crate::market_feed::ports::PortError::Internal(msg) => {
+        tantra_runtime_engine::runtime::market_feed::ports::PortError::Internal(msg) => {
             tantra_core::PortError::CalculationFailed(msg)
         }
-        crate::market_feed::ports::PortError::Terminal(msg) => {
+        tantra_runtime_engine::runtime::market_feed::ports::PortError::Terminal(msg) => {
             tantra_core::PortError::ConnectionFailed(msg)
         }
     }

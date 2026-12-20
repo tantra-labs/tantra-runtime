@@ -8,8 +8,6 @@
 
 use std::sync::Arc;
 
-use crate::market_feed::ports::{BarRequest, PortError};
-use crate::market_feed::wire::UnixNanos;
 use axum::{
     async_trait,
     extract::{FromRequestParts, Path, Query, State, rejection::QueryRejection},
@@ -26,6 +24,8 @@ use tantra_runtime_api::{
     ErrorDetail, InstrumentsQuery, InstrumentsResponse, QuotesQuery, QuotesResponse,
     ResponseEnvelope, fuzzy_score_instrument, instrument_json, parse_instrument_id,
 };
+use tantra_runtime_engine::runtime::market_feed::ports::{BarRequest, PortError};
+use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
 
 use crate::AppState;
 
@@ -49,7 +49,7 @@ fn to_api_kind(kind: tantra_core::InstrumentKind) -> tantra_runtime_api::wire::I
 /// feed side (its Parquet catalog predates `Decimal`) and `Decimal` on the wire, so they are
 /// converted at this one JSON-response boundary, not threaded through as `f64`.
 fn to_api_instrument(
-    instrument: &crate::market_feed::wire::Instrument,
+    instrument: &tantra_runtime_engine::runtime::market_feed::wire::Instrument,
 ) -> tantra_runtime_api::wire::Instrument {
     tantra_runtime_api::wire::Instrument::new(
         instrument.id().clone(),
@@ -63,7 +63,9 @@ fn to_api_instrument(
 /// Converts a `tantra-feed` quote (`f64`-valued, dual `UnixNanos` timestamps) to the
 /// `tantra_runtime_api::wire::QuoteTick` `GET /quotes` serializes (`Decimal`-valued,
 /// `chrono::DateTime<Utc>`), at the JSON-response boundary.
-fn to_api_quote(quote: crate::market_feed::wire::QuoteTick) -> tantra_runtime_api::wire::QuoteTick {
+fn to_api_quote(
+    quote: tantra_runtime_engine::runtime::market_feed::wire::QuoteTick,
+) -> tantra_runtime_api::wire::QuoteTick {
     tantra_runtime_api::wire::QuoteTick::new(
         quote.instrument_id().clone(),
         Decimal::from_f64_retain(quote.bid_price()).unwrap_or_default(),
@@ -95,10 +97,10 @@ fn to_api_quote(quote: crate::market_feed::wire::QuoteTick) -> tantra_runtime_ap
 /// to exact `Decimal`s, exactly as [`to_api_quote`] does for the top of book.
 async fn with_session_summary(
     mut api: tantra_runtime_api::wire::QuoteTick,
-    live: &crate::market_feed::LiveQuoteStore,
+    live: &tantra_runtime_engine::runtime::market_feed::LiveQuoteStore,
     id: &InstrumentId,
 ) -> tantra_runtime_api::wire::QuoteTick {
-    use crate::market_feed::ports::TradeReader;
+    use tantra_runtime_engine::runtime::market_feed::ports::TradeReader;
     match live.read_trade_snapshot(id).await {
         Ok(Some(snapshot)) => {
             api.last_price =
@@ -126,7 +128,7 @@ async fn with_session_summary(
 /// `tantra_core::Bar` that `BarsResponse` serializes directly (ADR: the REST bars contract
 /// reuses the domain `Bar`, not a separate wire copy), at the JSON-response boundary.
 fn to_core_bar(
-    bar: crate::market_feed::wire::Bar,
+    bar: tantra_runtime_engine::runtime::market_feed::wire::Bar,
     interval: tantra_core::Timeframe,
 ) -> tantra_core::Bar {
     tantra_core::Bar {
@@ -240,7 +242,7 @@ pub(crate) fn instrument_not_found(id: &tantra_core::InstrumentId) -> Response {
 pub(crate) async fn master_get(
     state: &AppState,
     id: &tantra_core::InstrumentId,
-) -> Result<Option<crate::market_feed::wire::Instrument>, ErrorDetail> {
+) -> Result<Option<tantra_runtime_engine::runtime::market_feed::wire::Instrument>, ErrorDetail> {
     state
         .instruments
         .get_instrument(id)
@@ -250,7 +252,7 @@ pub(crate) async fn master_get(
 
 /// Maps a port failure to a status and an envelope code.
 ///
-/// `crate::market_feed::ports::PortError` has only three variants (`Unsupported`,
+/// `tantra_runtime_engine::runtime::market_feed::ports::PortError` has only three variants (`Unsupported`,
 /// `Internal`, `Terminal`) — leaner than the old `tantra_runtime_api` taxonomy
 /// this used to branch on (`InvalidRequest`/`Unavailable`/`Timeout`/
 /// `Transport`), so the mapping collapses to that.
@@ -277,9 +279,10 @@ pub(crate) async fn get_instruments(
     };
     match state.instruments.list_instruments().await {
         Ok(mut all) => {
-            let mut ranked: Vec<(u32, &crate::market_feed::wire::Instrument)> = if let Some(q) =
-                resolved.q
-            {
+            let mut ranked: Vec<(
+                u32,
+                &tantra_runtime_engine::runtime::market_feed::wire::Instrument,
+            )> = if let Some(q) = resolved.q {
                 all.iter()
                     .filter(|instrument| query.matches(instrument.id()))
                     .filter_map(|instrument| {
@@ -346,16 +349,16 @@ pub(crate) async fn get_bars(
     }
     let request = match BarRequest::new(
         id,
-        crate::catalog::to_feed_spec(resolved.spec),
+        tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec),
         resolved.from.map(UnixNanos::from_datetime),
         resolved.to.map(UnixNanos::from_datetime),
     ) {
         Ok(request) => request,
         Err(error) => return port_failure(error),
     };
-    let Some(interval) =
-        crate::market_feed::core_interval(crate::catalog::to_feed_spec(resolved.spec))
-    else {
+    let Some(interval) = tantra_runtime_engine::runtime::market_feed::core_interval(
+        tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec),
+    ) else {
         return unprocessable(ErrorDetail::new(
             ErrorCode::ValidationInvalidRequest,
             "bar timeframe has no core timeframe equivalent",

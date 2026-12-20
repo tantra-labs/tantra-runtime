@@ -30,8 +30,9 @@ mod bar_pump;
 pub mod bootstrap;
 mod caller;
 pub use tantra_runtime_engine::runtime::caller_strategies::CallerStrategies;
-pub use tantra_runtime_engine::runtime::{clock, library_client};
-mod catalog;
+pub use tantra_runtime_engine::runtime::{
+    clock, library_client, market_feed, quant_adapters, ticks_file,
+};
 pub mod chat;
 pub mod chat_adapters;
 pub mod chat_alerts;
@@ -49,7 +50,6 @@ pub mod chat_trade;
 mod derivatives_lab;
 mod dispatch;
 pub mod dossier_sink;
-mod dossier_store;
 pub mod dossiers;
 mod exec;
 mod experimental_analysis;
@@ -57,7 +57,6 @@ mod ingest;
 mod library_routes;
 pub mod limits;
 mod market;
-pub mod market_feed;
 mod mcp_ports;
 mod mcp_route;
 pub mod openapi;
@@ -65,13 +64,8 @@ mod options_chain;
 pub mod orders;
 pub mod paper_serve;
 mod portfolio;
-mod portfolio_risk;
-mod portfolio_risk_series;
-mod portfolio_store;
-mod portfolio_valuation;
 mod probes;
 mod profile;
-pub mod quant_adapters;
 mod reports;
 pub mod risk_persistence;
 pub mod risk_reference;
@@ -83,7 +77,6 @@ mod state;
 mod strategy_loop;
 mod stream;
 mod streams;
-pub mod ticks_file;
 mod tool_runtime;
 mod trade_journal;
 mod trading_state;
@@ -104,7 +97,6 @@ pub use bootstrap::{
     parse_trading_state_command, prepare_server, run_server_blocking, to_api_trading_state,
     validate_bind_security,
 };
-pub use catalog::{CATALOG_DIR, CatalogBars, CatalogLoadError, load_catalog, load_lakehouse_v3};
 pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
     chat_scope_error, chat_scope_name, chat_ws_handler,
@@ -115,17 +107,9 @@ pub use chat_threads::{
     CreateChatThreadRequest, DeleteChatThreadResponse, PatchChatThreadRequest,
 };
 pub use dispatch::{DispatchError, build_target, dispatch, dispatch_stream};
-pub use dossier_store::FileDossierStore;
 pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};
 pub use mcp_route::{MAX_MCP_SESSIONS_PER_CALLER, McpSessions};
 pub use orders::OrderLedger;
-pub use portfolio_risk::{HeldBook, gross_book, held_book};
-pub use portfolio_risk_series::{
-    MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,
-    sample_covariance,
-};
-pub use portfolio_store::{FilePortfolioStore, PortfolioImportReport};
-pub use portfolio_valuation::value_document;
 pub use route_table::RouteEntry;
 pub use routes::{
     get_capabilities, get_health, get_orders, get_strategies, get_sweep_by_id,
@@ -136,10 +120,23 @@ pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use strategy_loop::RuntimeStrategyRunner;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
+pub use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, gross_book, held_book};
+pub use tantra_runtime_engine::portfolio::portfolio_risk_series::{
+    MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,
+    sample_covariance,
+};
+pub use tantra_runtime_engine::portfolio::portfolio_store::{
+    FilePortfolioStore, PortfolioImportReport,
+};
+pub use tantra_runtime_engine::portfolio::portfolio_valuation::value_document;
 pub use tantra_runtime_engine::portfolio::profile_store::{
     DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source,
 };
 pub use tantra_runtime_engine::runtime::approval::ApprovalQueue;
+pub use tantra_runtime_engine::runtime::catalog::{
+    CATALOG_DIR, CatalogBars, CatalogLoadError, load_catalog, load_lakehouse_v3,
+};
+pub use tantra_runtime_engine::runtime::dossier_store::FileDossierStore;
 pub use tantra_runtime_engine::runtime::executor::BacktestExecutor;
 pub use tantra_runtime_engine::runtime::journal::{
     FileJournalWriter, NdjsonJournal, recover_interrupted_runs,
@@ -152,13 +149,13 @@ pub use tantra_runtime_engine::runtime::run_store::{
 pub use tantra_runtime_engine::runtime::service::{
     DEFAULT_MAX_QUEUED, DEFAULT_SHUTDOWN_GRACE, RunService, RunServiceConfig, ShutdownReport,
 };
+pub use tantra_runtime_engine::runtime::ticks_file::{
+    ParquetBarsSummary, equity_curve, import_ticks_ndjson, load_parquet_bars_summary,
+    load_ticks_ndjson, pair_fills, parse_ticks_ndjson,
+};
 pub use tantra_runtime_persistence::portfolios::{
     PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
     PortfolioRepository, SqlxPortfolioStore,
-};
-pub use ticks_file::{
-    ParquetBarsSummary, equity_curve, import_ticks_ndjson, load_parquet_bars_summary,
-    load_ticks_ndjson, pair_fills, parse_ticks_ndjson,
 };
 pub use tool_runtime::ToolRuntime;
 

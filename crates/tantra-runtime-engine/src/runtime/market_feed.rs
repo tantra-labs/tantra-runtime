@@ -27,7 +27,7 @@ pub mod import {
 
 /// Maps a feed bar specification to the canonical core [`tantra_core::Timeframe`]; `None` when
 /// `tantra_core` does not model that step/unit pair.
-pub(crate) fn core_interval(spec: wire::BarSpecification) -> Option<tantra_core::Timeframe> {
+pub fn core_interval(spec: wire::BarSpecification) -> Option<tantra_core::Timeframe> {
     use tantra_core::Timeframe;
     use wire::BarAggregation as A;
     match (spec.step(), spec.aggregation()) {

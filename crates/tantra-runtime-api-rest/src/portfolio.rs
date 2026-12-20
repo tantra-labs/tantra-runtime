@@ -7,7 +7,7 @@
 //! `GET /portfolio`, `/accounts`, `/positions` and `/holdings` load the caller's stored
 //! [`PortfolioDocument`], mark each distinct instrument from the live quote store (mid of
 //! bid/ask, else whichever side is positive) and value it with
-//! [`value_document`](crate::portfolio_valuation::value_document). An instrument with no live
+//! [`value_document`](tantra_runtime_engine::portfolio::portfolio_valuation::value_document). An instrument with no live
 //! mark is valued at its average price and reported in `unmarked_instruments`; a read error
 //! counts as no mark. Totals cover accounts in the base currency only (no FX yet). The
 //! persistence of the document in SQLx remains open in `docs/gaps/0040`. `GET /portfolio/trades`
@@ -16,7 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::portfolio_risk_series::{MAX_RISK_HOLDINGS, RiskSeriesInput, compute_time_series_risk};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -41,12 +40,15 @@ use tantra_runtime_api::{
     PortfolioRiskResponse, PortfolioSummaryResponse, PortfoliosListResponse, RiskRangeDto,
     TimeSeriesRiskDto, UnderlyingWeightDto,
 };
+use tantra_runtime_engine::portfolio::portfolio_risk_series::{
+    MAX_RISK_HOLDINGS, RiskSeriesInput, compute_time_series_risk,
+};
 use tracing::{debug, error};
 
 use crate::caller::Caller;
 use crate::market::{error, failure, success};
-use crate::portfolio_risk::{HeldBook, gross_book, held_book};
-use crate::portfolio_valuation::value_document;
+use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, gross_book, held_book};
+use tantra_runtime_engine::portfolio::portfolio_valuation::value_document;
 use tantra_runtime_persistence::portfolios::DEFAULT_PORTFOLIO_ID;
 
 use crate::{ApiJson, AppState, PortfolioDocument, PortfolioError};
@@ -999,7 +1001,7 @@ pub(crate) async fn post_portfolio_rebalance(
             );
         }
     }
-    let fee_port = crate::quant_adapters::india_fee_schedule();
+    let fee_port = tantra_runtime_engine::runtime::quant_adapters::india_fee_schedule();
     let config = RebalanceConfig {
         sweep_residual: body.sweep_residual,
         basket_size: None,

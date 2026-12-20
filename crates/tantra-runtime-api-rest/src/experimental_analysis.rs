@@ -55,11 +55,13 @@ use tantra_runtime_engine::backtest::NseTradingCalendar;
 use crate::market::{
     ApiQuery, failure, instrument_not_found, port_failure, success, unprocessable,
 };
-use crate::market_feed::ports::{
+use crate::{ApiJson, AppState};
+use tantra_runtime_engine::runtime::market_feed::ports::{
     BarReader, BarRequest, ChainReader as _, InstrumentMaster, QuoteReader, TradeReader as _,
 };
-use crate::market_feed::wire::{BarAggregation, BarSpecification, PriceType, UnixNanos};
-use crate::{ApiJson, AppState};
+use tantra_runtime_engine::runtime::market_feed::wire::{
+    BarAggregation, BarSpecification, PriceType, UnixNanos,
+};
 
 pub(crate) fn invalid_field(field: &str, reason: &str, message: impl Into<String>) -> ErrorDetail {
     ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message)
@@ -143,7 +145,7 @@ pub(crate) fn parse_date_range(
 pub(crate) async fn resolve_study_instrument(
     state: &AppState,
     parsed_id: &InstrumentId,
-) -> Result<crate::market_feed::wire::Instrument, Response> {
+) -> Result<tantra_runtime_engine::runtime::market_feed::wire::Instrument, Response> {
     match state.instruments.get_instrument(parsed_id).await {
         Ok(Some(inst)) => Ok(inst),
         Ok(None) => match state.instruments.list_instruments().await {

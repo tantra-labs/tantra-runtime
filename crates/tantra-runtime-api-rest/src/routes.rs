@@ -257,7 +257,7 @@ fn table() -> RouteTable {
             "/portfolios/:id",
             portfolio::put_portfolio,
             AUTHED,
-            crate::portfolio_store::MAX_PORTFOLIO_BYTES,
+            tantra_runtime_engine::portfolio::portfolio_store::MAX_PORTFOLIO_BYTES,
         )
         .delete("/portfolios/:id", portfolio::delete_portfolio, AUTHED)
         .get("/research/dossiers", dossiers::list_dossiers, READ)

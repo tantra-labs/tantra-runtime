@@ -10,7 +10,7 @@ use tantra_ledger::portfolio::Product;
 use tantra_runtime_api::PortfolioSummaryResponse;
 use tantra_runtime_api::wire::{PortfolioAccount, PortfolioHolding, PortfolioPosition};
 
-use crate::PortfolioDocument;
+use tantra_runtime_persistence::portfolios::PortfolioDocument;
 
 /// Values `doc` at `marks`.
 ///

@@ -1,12 +1,17 @@
 pub mod approval;
 pub mod caller_strategies;
+pub mod catalog;
 pub mod clock;
+pub mod dossier_store;
 pub mod executor;
 pub mod journal;
 pub mod library_client;
+pub mod market_feed;
 pub mod operator_journal;
+pub mod quant_adapters;
 pub mod registry;
 pub mod retention;
 pub mod run_store;
 pub mod service;
+pub mod ticks_file;
 pub mod trades;
