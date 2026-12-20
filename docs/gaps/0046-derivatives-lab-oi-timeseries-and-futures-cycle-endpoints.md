@@ -1,24 +1,32 @@
-# 0046 — Missing `/api/v2/options/oi-timeseries` and `/api/v2/futures/buildup-cycle` REST & MCP endpoints for Derivatives Labs
+# 0046 — Derivatives Labs: `ToolCatalog` exposure and universe-wide futures heatmap still missing
 
-**Status**: open
-**Area**: `tantra-runtime-api`, `tantra-runtime-api-rest` (`options_chain.rs`, `v2_canonical.rs`, `openapi.rs`, `tool_runtime.rs`) (medium)
+**Status**: partial (2026-12-20) — REST endpoints landed; remainder below
+**Area**: `tantra-runtime-api-rest` (`derivatives_lab.rs`, `tool_runtime.rs`); `tantra-agent` tool catalog (upstream) (medium)
 **Related**: `tantra-market/docs/gaps/0020-options-intraday-oi-timeseries-and-futures-buildup-projections.md`, `tantra-data/docs/gaps/0037-intraday-chain-timeseries-and-rolling-futures-oi-cycle-projections.md`, `tantra-ui-web` design `0003` (`Options Lab` & `Futures Lab`)
+
+## Done
+
+`GET /api/v2/options/oi-timeseries` (minute-level `PE - CE` OI, PCR, ATM straddle decay, Smart OI
+zones, expired-expiry replay via `expiry` / `as_of`, capped by `limit`) and
+`GET /api/v2/futures/buildup-cycle` (per-session 4-phase buildup, basis / annualized carry,
+`FuturesCycleScanner` regime, capped by `sessions`) are served by `derivatives_lab.rs` over
+`IntradayChainTimeseriesReader` (lakehouse first, live ring buffer second) and
+`FuturesContinuousOiReader`, `read` scope, fail-closed `503` when the futures reader is absent,
+`404` for no data, no fabricated empties. In the route inventory, `openapi.v2.json` and
+`tests/derivatives_lab.rs`.
 
 ## What's missing
 
-1. **`GET /api/v2/options/oi-timeseries`**:
-   - `GET /api/v2/options/chain` (closed gap `0016`) serves a single point-in-time option chain snapshot, but `OptionsLabWorkbench` (`tantra-ui-web/src/components/organisms/derivatives/OptionsLabWorkbench.tsx`) and UC2 options research agents also need minute-by-minute intraday `PE − CE` OI difference, PCR trajectory, ATM/OTM straddle premium decay, `SmartOiZone` institutional clusters, and expired-chain session replay (`as_of` / `expiry`) from `tantra-market` gap `0020`.
-2. **`GET /api/v2/futures/buildup-cycle`**:
-   - `FuturesLabWorkbench` (`tantra-ui-web/src/components/organisms/derivatives/FuturesLabWorkbench.tsx`) and UC1/UC3 swing/regime agents need a canonical REST & MCP surface returning the F&O universe's 4-phase buildup (`Long Buildup`, `Short Buildup`, `Short Covering`, `Long Unwinding`), sector buildup heatmap aggregates, futures-vs-spot basis & annualized carry, and 50-session OI sentiment cycle scanner (`|LB - SB| <= 5` range-bound option-sell detector).
-3. **Unified `ToolCatalog` exposure**:
-   - Neither endpoint is registered yet as a `UnifiedTool` (`options_oi_timeseries`, `futures_buildup_cycle`) on `/api/v2/mcp` and `/api/v2/acp` with `DataRefId` provenance for `ResearchDossier` receipts.
-
-## Why
-
-`tantra-ui-web` shipped `Options Lab` and `Futures Lab` dual-mount workbenches (`Dockview` panels `"options-lab"` / `"futures-lab"` + embedded `Research` tabs) over `GET /api/v2/options/chain`, `/quotes`, and `/bars` with explicit `ShieldCheck` provenance notices citing this gap for intraday OI timeseries and 50-session futures OI bhavcopy history.
+1. **Unified `ToolCatalog` exposure** (`options_oi_timeseries`, `futures_buildup_cycle` on
+   `/api/v2/mcp` and `/api/v2/acp` with `DataRefId` provenance). The tool definitions and their
+   market-reader port live in `tantra-agent` (`tantra-agent-chat-tools` `MarketReader`), which has
+   neither; the runtime can only implement a port once upstream defines it. **Upstream-owned.**
+2. **Universe-wide futures view**: the F&O universe buildup list and the sector buildup heatmap
+   need a per-underlying listing port on `FuturesContinuousOiReader` (it only reads one
+   underlying) plus the `classifications` reader; the endpoint serves one `symbol` today.
+3. Repoint `tantra-ui-web/src/lib/{options-lab,futures-lab}.ts` to the new endpoints (consumer).
 
 ## How to close it
 
-1. Add string-serialized `Decimal` wire DTOs (`OptionsOiTimeseriesResponse`, `FuturesBuildupCycleResponse`) in `tantra-runtime-api` (`JsonSchema` + `deny_unknown_fields`) and register `GET /api/v2/options/oi-timeseries` and `GET /api/v2/futures/buildup-cycle` in `v2_canonical.rs`, `RouteTable`, and `schema/openapi.v2.json` (`Caller`-scoped, fail-closed `503 service_unavailable` when lakehouse/live readers are absent).
-2. Wire both handlers to `IntradayChainTimeseriesReader` and `FuturesContinuousOiReader` (`tantra-market` gap `0020`).
-3. Expose `options_oi_timeseries` and `futures_buildup_cycle` in `ToolCatalog` so in-process Copilot and external Claude/Gemini MCP agents attach server-verified derivatives positioning receipts into `ResearchDossier`s, and repoint `tantra-ui-web/src/lib/{options-lab,futures-lab}.ts` to the new v2 endpoints.
+Add the tools upstream (item 1), then implement the port over the two handlers' shared builders
+in `derivatives_lab.rs`. For item 2 add `list_futures_underlyings` to the reader port upstream.

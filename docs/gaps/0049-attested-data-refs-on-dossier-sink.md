@@ -1,6 +1,6 @@
 # 0049 — Agent-checked data refs are downgraded when a dossier is stored
 
-**Status**: open (blocked on `tantra-agent` gap 0027)
+**Status**: open (blocked on a `DossierSinkPort` change in `tantra-agent-core`; `tantra-agent` gap 0027 closed 2026-12-08)
 **Area**: `tantra-runtime-api-rest` (`dossiers.rs` `check_receipt` / `store_dossier`, `dossier_sink.rs`); `tantra-agent-core` `DossierSinkPort` (medium)
 **Split from**: gap `0045` item 2 (2026-11-30)
 
@@ -15,13 +15,14 @@ the refs the agent checked.
 
 ## Why it is blocked
 
-1. Nothing in production creates refs yet, so this path is reached only in tests.
-2. The agent's ref store is shared across sessions and callers and never expires. Attesting
-   refs from it would let one caller vouch for another caller's ref.
+`tantra-agent` gap 0027 landed: refs are session-scoped and TTL-bound, and
+`publish_research_dossier` resolves them with `resolve_in_session` (cross-session refs are
+refused), so attestation is now safe to carry. But `DossierSinkPort::publish_dossier(session,
+dossier)` still has no attested-refs parameter: the agent merges its own `agent_checked` list into
+the returned `PublishedDossier` only after the sink has stored the dossier as partial. The trait
+is upstream-owned.
 
-Both are `tantra-agent` gap 0027. Attestation is safe only once refs are session-scoped.
-
-## How to close it (after tantra-agent gap 0027)
+## How to close it (after the upstream trait change)
 
 1. Add `attested_data_refs: &[String]` to `DossierSinkPort::publish_dossier`. Update
    `RuntimeDossierSink` and the test sinks (`FakeSink`, `RecordingSink`).

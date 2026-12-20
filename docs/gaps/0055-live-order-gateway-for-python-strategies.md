@@ -1,18 +1,27 @@
-# 0055 — No live order gateway for Python `LiveContext` hosts
+# 0055 — Live order gateway for Python `LiveContext` hosts: consumer wiring and live broker path remain
 
-**Status**: open
+**Status**: partial (2026-12-20)
 **Filed**: 2026-12-03 — provider side of `tantra-strategies` gap 0009 (root gap 0013) · **Kind**: missing feature · **Severity**: medium
 
-## What's stubbed or hardcoded
+## Done (provider REST surface, caller-scoped, behind the shared risk gate)
 
-`tantra-strategies` `LiveContext` (`c81cdba`) accepts optional gateway protocols for `cancel`, `open_orders`, `positions`, `drain_events`/`poll_events`, but nothing in `tantra-runtime` or `tantra-ffi` implements them. The wheel bridges therefore refuse to start unless `advisory=True`.
+The gateway protocols `cancel` / `open_orders` / `positions` / `drain_events` now have REST
+backing on the paper account of the authenticated caller:
 
-## Why
+- cancel: `POST /api/v2/orders/{id}/cancel`; open orders: `GET /api/v2/orders` (filter
+  `status` client-side); positions: `GET /api/v2/portfolio/positions`;
+- order events: `GET /api/v2/orders/events?after=<seq>&limit=` (`OrderLedger` event log, strictly
+  increasing `seq`, 4096-event ring, `dropped: true` when the cursor fell off so the client
+  resyncs from `GET /orders`). Test `tests/order_events.rs`.
+- Order submission already goes through `POST /orders` and the shared `SharedRiskEngine` gate.
 
-Python strategies cannot manage live orders (cancel, resync after restart, receive late fills) without a gateway backed by the shared OMS / risk-gated executor.
+## What's still missing
 
-## How to close it
-
-1. Expose cancel / open-orders / positions / order-event drain over the REST API (or an `tantra-ffi` binding) backed by the shared engine and OMS, caller-scoped.
-2. Implement the `tantra-strategies` gateway protocols against it (cite `tantra-strategies/docs/gaps/0009-live-context-parity.md`).
-3. Once host-driven fills flow, drop `advisory` from the bridges.
+1. The `tantra-strategies` gateway implementation over these routes (consumer repo; cite
+   `tantra-strategies/docs/gaps/0009-live-context-parity.md`), and dropping `advisory` once host
+   fills flow.
+2. Live-broker backing: these routes are backed by the paper exchange. Routing the same surface
+   to real broker accounts needs the live-execution composition root (gap 0053) and
+   `Arc<dyn BrokerExecutor>` injection; never wire concrete brokers in strategy code.
+3. Order events are not persisted (restart-safe resync is `GET /orders` + the 0021 durable state).
+4. Resting stops (`submit_stop` / `replace`) are a separate host contract (strategies gap 0009).

@@ -18,13 +18,23 @@ Fail-closed reference data is only protective if the data is really loaded and f
 
 ## How to close it
 
-1. Manual (human), against live NSE:
-   ```
-   tantra-data ingest-price-bands --root <lakehouse> --prev-session <YYYY-MM-DD>
-   tantra serve            # no --risk-config
-   curl -s localhost:8000/health | jq .risk
-   ```
-   Expect `price_bands_loaded > 0` and strictness `fail_closed`.
-2. Add an instruments-catalog fixture to `risk_reference_tests` so a smaller loaded freeze limit beating a larger configured one is asserted.
-3. Find the real NSE source for F&O dynamic ranges; replace `DYNAMIC_BAND_PCT` in `tantra-data` (file the gap there if it needs a new feed).
-4. Schedule `ingest-price-bands` daily pre-open (jobs registry / cron, gap 0032 IST cron) and alert when bands age past `max_reference_age`.
+Manual checklist for the human (nothing here is run by agents: it needs live NSE access and a
+real lakehouse):
+
+- [ ] (a) Against live NSE:
+  ```
+  tantra-data ingest-price-bands --root <lakehouse> --prev-session <YYYY-MM-DD>
+  tantra serve            # no --risk-config
+  curl -s localhost:8000/health | jq .risk
+  ```
+  Expect `price_bands_loaded > 0` and strictness `fail_closed`.
+- [ ] (a2) Spot-check three symbols' loaded band against the NSE circuit-limit page (equity 5/10/20%,
+  one "No Band" F&O contract) and record the source + date here.
+- [ ] (c) Find NSE's real dynamic price range source for F&O contracts; replace `DYNAMIC_BAND_PCT`
+  in `tantra-data` (file the gap there if it needs a new feed).
+- [ ] (d) Schedule `ingest-price-bands` daily pre-open (jobs registry / cron, gap 0032 IST cron) and
+  alert when bands age past `max_reference_age`.
+
+Code-only remainder (agent-doable, no network): (b) add an instruments-catalog fixture to
+`risk_reference_tests` so a smaller loaded freeze limit beating a larger configured one is
+asserted.
