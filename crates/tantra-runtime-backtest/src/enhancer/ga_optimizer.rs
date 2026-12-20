@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::{
-    BacktestConfig, BacktestEngine, BacktestResult, CatalogError, MarketEvent, TradingCalendar,
+    BacktestConfig, BacktestEngine, BacktestError, BacktestResult, MarketEvent, TradingCalendar,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -383,7 +383,9 @@ impl GaOptimizer {
             calendar,
         ) {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
+                // An invalid trial is a failed trial, never a panic.
+                tracing::warn!(error = %e, "GA trial backtest failed; scoring as rejected");
                 return (f64::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0);
             }
         };
@@ -430,7 +432,7 @@ impl GaOptimizer {
         initial_cash: Decimal,
         risk_engine: RiskEngine,
         calendar: &Arc<dyn TradingCalendar>,
-    ) -> Result<BacktestResult, CatalogError> {
+    ) -> Result<BacktestResult, BacktestError> {
         let config = BacktestConfig {
             starting_cash: initial_cash,
             ..Default::default()
@@ -438,7 +440,7 @@ impl GaOptimizer {
         let mut engine = BacktestEngine::new(strategy, risk_engine, config, calendar.clone());
         let market_events: Vec<MarketEvent> =
             data.iter().map(|t| MarketEvent::Tick(t.clone())).collect();
-        Ok(engine.run_events(market_events))
+        engine.try_run_events(market_events)
     }
 
     /// Compute multi-objective fitness from backtest results.

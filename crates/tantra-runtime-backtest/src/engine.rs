@@ -753,8 +753,9 @@ impl<S: Strategy> BacktestEngine<S> {
     /// Process a stream of chronological market events through the complete event loop:
     /// $$\text{MarketEvent} \longrightarrow \text{SignalEvent} \longrightarrow \text{OrderEvent} \longrightarrow \text{FillEvent}$$
     ///
-    /// Panics if a fill quantity is invalid or a jurisdiction is unsupported; production
-    /// callers should prefer [`Self::try_run_events`].
+    /// Test-support convenience: panics on any [`BacktestError`] (invalid fill quantity,
+    /// unsupported jurisdiction). Production code must call [`Self::try_run_events`].
+    #[doc(hidden)]
     pub fn run_events<I>(&mut self, events: I) -> BacktestResult
     where
         I: IntoIterator<Item = MarketEvent>,

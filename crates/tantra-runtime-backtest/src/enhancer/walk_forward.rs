@@ -282,7 +282,13 @@ fn evaluate_with_params(
     let mut engine = BacktestEngine::new(strategy, risk_engine, config, calendar);
     let market_events: Vec<MarketEvent> =
         data.iter().map(|t| MarketEvent::Tick(t.clone())).collect();
-    let result = engine.run_events(market_events);
+    let result = match engine.try_run_events(market_events) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "walk-forward trial backtest failed; scoring as rejected");
+            return FitnessResult::rejection();
+        }
+    };
 
     let net_pnl = result.net_pnl.to_f64().unwrap_or(0.0);
     let gross_pnl = result.gross_pnl.to_f64().unwrap_or(0.0);

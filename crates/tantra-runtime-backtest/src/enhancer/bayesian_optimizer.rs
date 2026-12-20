@@ -346,7 +346,14 @@ impl BayesianOptimizer {
         let mut engine = BacktestEngine::new(strategy, risk_engine, config, calendar.clone());
         let market_events: Vec<MarketEvent> =
             data.iter().map(|t| MarketEvent::Tick(t.clone())).collect();
-        let result = engine.run_events(market_events);
+        let result = match engine.try_run_events(market_events) {
+            Ok(r) => r,
+            Err(e) => {
+                // An invalid trial is a failed trial, never a panic.
+                tracing::warn!(error = %e, "Bayesian trial backtest failed; scoring as rejected");
+                return (f64::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0);
+            }
+        };
 
         let net_pnl = result.net_pnl.to_f64().unwrap_or(0.0);
         let gross_pnl = result.gross_pnl.to_f64().unwrap_or(0.0);
