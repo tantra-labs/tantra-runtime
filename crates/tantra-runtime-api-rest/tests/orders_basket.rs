@@ -149,7 +149,7 @@ async fn full_queue_is_429_and_atomic() {
 #[tokio::test]
 async fn too_many_orders_is_422() {
     let app = api_router_with(state().with_approval_queue(100));
-    let legs = (0..21).map(|_| leg("X")).collect();
+    let legs = (0..101).map(|_| leg("X")).collect();
     let (status, _) = call(
         app,
         Method::POST,
@@ -158,6 +158,25 @@ async fn too_many_orders_is_422() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_full_index_basket_of_100_legs_is_staged() {
+    let app = api_router_with(state().with_approval_queue(200));
+    let legs: Vec<Value> = (0..100).map(|_| leg("X")).collect();
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("nifty100", legs)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["queue_ids"].as_array().map(Vec::len),
+        Some(100)
+    );
+    assert_eq!(queue_len(app).await, 100);
 }
 
 #[tokio::test]

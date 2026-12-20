@@ -200,7 +200,7 @@ const DOSSIER_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Body cap of `POST /research/dossiers/:id/verify` (the body is ignored).
 const DOSSIER_VERIFY_BODY_BYTES: usize = 1024;
 
-/// Body cap of `POST /orders/basket` (up to 20 placements).
+/// Body cap of `POST /orders/basket` (up to `MAX_BASKET_ORDERS` placements).
 const BASKET_BODY_BYTES: usize = 256 * 1024;
 
 /// Stage a basket of placements in the approval queue.

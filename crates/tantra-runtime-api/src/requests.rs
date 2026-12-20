@@ -269,7 +269,7 @@ pub struct OrdersRequest {
 }
 
 /// Maximum placements in one `POST /orders/basket`.
-pub const MAX_BASKET_ORDERS: usize = 20;
+pub const MAX_BASKET_ORDERS: usize = 100;
 
 /// `POST /orders/basket`: stage several placements in the approval queue at once (never placed directly).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -277,7 +277,7 @@ pub const MAX_BASKET_ORDERS: usize = 20;
 pub struct OrdersBasketRequest {
     /// Caller-chosen basket id, 1-64 chars of `[A-Za-z0-9_-]`; prefixes generated order keys.
     pub basket_id: String,
-    /// 1..=20 placements; each `client_order_id` defaults to `{basket_id}-{index}`.
+    /// 1..=100 placements (`MAX_BASKET_ORDERS`); each `client_order_id` defaults to `{basket_id}-{index}`.
     pub orders: Vec<OrdersRequest>,
 }
 

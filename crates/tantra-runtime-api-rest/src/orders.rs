@@ -935,7 +935,7 @@ pub(crate) async fn post_orders_basket(
     }
     if req.orders.is_empty() || req.orders.len() > MAX_BASKET_ORDERS {
         return invalid(
-            "orders must hold 1 to 20 placements",
+            &format!("orders must hold 1 to {MAX_BASKET_ORDERS} placements"),
             json!({"field": "orders", "max": MAX_BASKET_ORDERS}),
         );
     }

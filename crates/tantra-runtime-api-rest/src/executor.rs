@@ -814,6 +814,8 @@ fn metrics_from_result(result: &BacktestResult, has_schedule: bool) -> BacktestM
         xirr: if has_schedule { result.xirr } else { None },
         twrr: if has_schedule { result.twrr } else { None },
         total_contributed: has_schedule.then_some(result.total_contributed),
+        total_fees: Some(result.total_fees.total()),
+        equity_curve: tantra_runtime_api::daily_equity_curve(&result.equity_curve),
     }
 }
 

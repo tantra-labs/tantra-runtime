@@ -162,6 +162,55 @@ pub struct BacktestMetrics {
     /// Initial capital plus credited contributions; only for runs with a cash-flow schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_contributed: Option<Decimal>,
+    /// Total statutory charges and brokerage paid across every fill (gap 0056 item 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_fees: Option<Decimal>,
+    /// Daily mark-to-market equity: the last mark of each IST session, oldest first, capped at
+    /// `MAX_EQUITY_CURVE_POINTS` (the series is thinned evenly, keeping the final point, when
+    /// the run spans more sessions). Empty on runs persisted before this field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equity_curve: Vec<BacktestEquityPoint>,
+}
+
+/// Most points of [`BacktestMetrics::equity_curve`] a response carries.
+pub const MAX_EQUITY_CURVE_POINTS: usize = 2_000;
+
+/// One daily point of a backtest equity curve.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BacktestEquityPoint {
+    /// IST session date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Mark-to-market equity at the session's last mark (settled cash plus open positions).
+    pub equity: Decimal,
+}
+
+/// The last equity mark of each IST session, thinned evenly to at most
+/// [`MAX_EQUITY_CURVE_POINTS`] points (the final point is always kept).
+pub fn daily_equity_curve(curve: &[(DateTime<Utc>, Decimal)]) -> Vec<BacktestEquityPoint> {
+    let mut daily: Vec<(chrono::NaiveDate, Decimal)> = Vec::new();
+    for &(ts, equity) in curve {
+        let date = (ts + chrono::Duration::minutes(330)).date_naive();
+        match daily.last_mut() {
+            Some(last) if last.0 == date => last.1 = equity,
+            _ => daily.push((date, equity)),
+        }
+    }
+    let n = daily.len();
+    let keep: Vec<usize> = if n <= MAX_EQUITY_CURVE_POINTS {
+        (0..n).collect()
+    } else {
+        let mut idx: Vec<usize> = (0..MAX_EQUITY_CURVE_POINTS)
+            .map(|i| i * (n - 1) / (MAX_EQUITY_CURVE_POINTS - 1))
+            .collect();
+        idx.dedup();
+        idx
+    };
+    keep.into_iter()
+        .map(|i| BacktestEquityPoint {
+            date: daily[i].0.to_string(),
+            equity: daily[i].1,
+        })
+        .collect()
 }
 
 /// Backtest response.
