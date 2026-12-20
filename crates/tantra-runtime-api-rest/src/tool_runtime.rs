@@ -2,19 +2,19 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::chat_adapters::LedgerPortfolioReader;
 use tantra_agent_chat::ToolRegistry;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertWriter};
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::PortfolioReader;
 use tantra_risk::SharedRiskEngine;
 use tantra_runtime_api::SharedLedger;
+use tantra_runtime_engine::chat::chat_adapters::LedgerPortfolioReader;
 
 use crate::AppState;
 use crate::chat::jobs_registry;
-use crate::chat_market::{FeedMarketReader, FeedSnapshotSource};
 use crate::chat_portfolio::{CallerPortfolioReader, SessionCallers};
 use crate::mcp_route::McpSessions;
+use tantra_runtime_engine::chat::chat_market::{FeedMarketReader, FeedSnapshotSource};
 use tantra_runtime_engine::runtime::market_feed::ports::{
     BarReader, DepthReader, InstrumentMaster, QuoteReader,
 };
@@ -186,7 +186,7 @@ impl ToolRuntime {
             FeedSnapshotSource::new(instruments.clone()).with_risk_engine(risk_engine.clone());
         if let Some(regime_instrument) = std::env::var("TANTRA_REGIME_INSTRUMENT")
             .ok()
-            .and_then(|raw| crate::chat_market::parse_instrument(&raw))
+            .and_then(|raw| tantra_runtime_engine::chat::chat_market::parse_instrument(&raw))
         {
             snapshot = snapshot.with_regime(bars.clone(), regime_instrument);
         }
@@ -196,14 +196,16 @@ impl ToolRuntime {
         // through the `tantra-data` projections (`{data_root}/catalog/filings` and
         // `{data_root}/catalog/news`).
         let content: Arc<dyn tantra_agent_chat_tools::ports::content::ContentReader> = Arc::new(
-            crate::chat_content::FeedContentReader::with_filings(data_root).with_news(data_root),
+            tantra_runtime_engine::chat::chat_content::FeedContentReader::with_filings(data_root)
+                .with_news(data_root),
         );
         // Economic-calendar tool (agent plan 0007 Track 2 Phase 5, docs/gaps/0007 item 3b):
         // the calendar is exported Python-side to `{root}/catalog/economic_calendar` and read
         // through `EconomicCalendarProjectionReader` (closes `tantra-data` gap 0018; see
-        // `crate::chat_calendar`).
+        // `tantra_runtime_engine::chat::chat_calendar`).
         let calendar: Arc<dyn tantra_agent_chat_tools::ports::calendar::CalendarReader> = Arc::new(
-            crate::chat_calendar::FeedCalendarReader::new().with_economic_calendar(data_root),
+            tantra_runtime_engine::chat::chat_calendar::FeedCalendarReader::new()
+                .with_economic_calendar(data_root),
         );
         // Fundamentals / mutual-fund / IPO tools (agent plan 0007 Track 3 Phases 6-8): all
         // three readers are wired to the `tantra-data` projections landed 2026-11-14 —
@@ -211,21 +213,25 @@ impl ToolRuntime {
         // 14), mutual funds + IPO (`{root}/catalog/mutual_funds` + `mf_nav` + `mf_returns` +
         // `ipos` + `ipo_subscriptions`, gaps 0021/0022, items 15/16). Fund *holdings* remain
         // unsourced (no free verified holdings feed), so `fund_holdings` keeps its explicit
-        // gap citation (see `crate::chat_fund`).
+        // gap citation (see `tantra_runtime_engine::chat::chat_fund`).
         let fundamental: Arc<dyn tantra_agent_chat_tools::ports::fundamental::FundamentalReader> =
             Arc::new(
-                crate::chat_fundamental::FeedFundamentalReader::new().with_fundamentals(data_root),
+                tantra_runtime_engine::chat::chat_fundamental::FeedFundamentalReader::new()
+                    .with_fundamentals(data_root),
             );
-        let fund: Arc<dyn tantra_agent_chat_tools::ports::fund::FundReader> =
-            Arc::new(crate::chat_fund::FeedFundReader::new().with_funds(data_root));
-        let ipo: Arc<dyn tantra_agent_chat_tools::ports::ipo::IpoReader> =
-            Arc::new(crate::chat_ipo::FeedIpoReader::new().with_ipos(data_root));
+        let fund: Arc<dyn tantra_agent_chat_tools::ports::fund::FundReader> = Arc::new(
+            tantra_runtime_engine::chat::chat_fund::FeedFundReader::new().with_funds(data_root),
+        );
+        let ipo: Arc<dyn tantra_agent_chat_tools::ports::ipo::IpoReader> = Arc::new(
+            tantra_runtime_engine::chat::chat_ipo::FeedIpoReader::new().with_ipos(data_root),
+        );
         // Tax / ledger-statement tools (plan 0007 Track 5 Phase 14, docs/gaps/0007 item 19):
         // `tantra-ledger-portfolio` matched lots are recorded by the fill flow and exposed
         // through the shared ledger's closed-lot history, so `tax_report`/`ledger_statement`
-        // answer real realized P&L per account/date range (see `crate::chat_tax`).
-        let tax: Arc<dyn tantra_agent_chat_tools::ports::tax::TaxReportReader> =
-            Arc::new(crate::chat_tax::FeedTaxReportReader::new(shared_ledger));
+        // answer real realized P&L per account/date range (see `tantra_runtime_engine::chat::chat_tax`).
+        let tax: Arc<dyn tantra_agent_chat_tools::ports::tax::TaxReportReader> = Arc::new(
+            tantra_runtime_engine::chat::chat_tax::FeedTaxReportReader::new(shared_ledger),
+        );
         let strategy_runner: Arc<dyn tantra_agent_chat_tools::ports::strategy::StrategyRunner> =
             Arc::new(crate::strategy_loop::RuntimeStrategyRunner::new(
                 instruments.clone(),
@@ -264,15 +270,17 @@ impl ToolRuntime {
         // trade-intent sink enqueues validated intents into the `FileJobRegistry`-backed
         // approval queue (PendingApproval human gate; `x-papertrading` marks paper intents),
         // and the strategy store answers `strategy_manage` CRUD from an in-memory store (see
-        // `crate::chat_trade` / `crate::chat_strategy_store`).
+        // `tantra_runtime_engine::chat::chat_trade` / `tantra_runtime_engine::chat::chat_strategy_store`).
         let trade_sink: Arc<dyn tantra_agent_chat_tools::ports::trade_intent::TradeIntentSink> =
-            Arc::new(crate::chat_trade::FeedTradeIntentSink::with_registry(
-                jobs_registry(database),
-                Some(risk_engine.clone()),
-                crate::orders::REST_ALGO_ID,
-            ));
+            Arc::new(
+                tantra_runtime_engine::chat::chat_trade::FeedTradeIntentSink::with_registry(
+                    jobs_registry(database),
+                    Some(risk_engine.clone()),
+                    crate::orders::REST_ALGO_ID,
+                ),
+            );
         let strategy_store: Arc<dyn tantra_agent_chat_tools::ports::strategy_store::StrategyStore> =
-            Arc::new(crate::chat_strategy_store::FeedStrategyStore::new());
+            Arc::new(tantra_runtime_engine::chat::chat_strategy_store::FeedStrategyStore::new());
         tantra_agent_chat_tools::catalog::register_trade_tools(
             &mut registry,
             trade_sink,
@@ -282,7 +290,8 @@ impl ToolRuntime {
         // Price alerts write the user's profile document (`ToolRisk::LocalWrite`; agent plan
         // 0006 Phase 2) — the same `Profile.alerts` value tantra-ui-web's alerts-store.ts
         // syncs via the /profile routes (docs/gaps/0004's profile-schema precedent).
-        let alerts = Arc::new(crate::chat_alerts::ProfileAlertStore::new(profiles));
+        let alerts =
+            Arc::new(tantra_runtime_engine::chat::chat_alerts::ProfileAlertStore::new(profiles));
         let alert_reader: Arc<dyn AlertReader> = alerts.clone();
         let alert_writer: Arc<dyn AlertWriter> = alerts.clone();
         tantra_agent_chat_tools::catalog::register_alert_tools(

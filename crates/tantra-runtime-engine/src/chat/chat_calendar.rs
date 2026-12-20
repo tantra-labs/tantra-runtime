@@ -4,11 +4,11 @@
 //! The economic calendar is ingested Python-side (`tantra-data`, Forex Factory provider) and
 //! exported to `{root}/catalog/economic_calendar` projections; this adapter reads them through
 //! `tantra-market-store::EconomicCalendarProjectionReader` (closes `tantra-data` gap 0018 — the
-//! same projections [`crate::chat_market::FeedMarketReader::macro_series`] reads). An
+//! same projections [`crate::chat::chat_market::FeedMarketReader::macro_series`] reads). An
 //! unconfigured reader
 //! answers an explicit [`PortError::unavailable`] with the gap citation the chat agent
 //! surfaces to the user — never a fabricated empty success (same honest-stub shape as
-//! [`crate::chat_market::FeedMarketReader`] per
+//! [`crate::chat::chat_market::FeedMarketReader`] per
 //! `docs/gaps/0007-chat-market-reader-approximations-and-missing-sources.md`).
 
 use std::path::Path;
@@ -63,7 +63,7 @@ impl CalendarReader for FeedCalendarReader {
             // [`FeedCalendarReader::with_economic_calendar`]. An explicit error, not an empty
             // success, so the model can't mistake "not wired up" for "no events are
             // scheduled" (same pattern as `indicators`/`macro_series` in
-            // [`crate::chat_market::FeedMarketReader`]).
+            // [`crate::chat::chat_market::FeedMarketReader`]).
             return Err(PortError::unavailable(
                 "economic-calendar reader not wired; see tantra-runtime/docs/gaps/0007 item 3b",
             ));

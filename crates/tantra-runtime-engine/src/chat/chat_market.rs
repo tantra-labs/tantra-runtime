@@ -17,6 +17,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::runtime::market_feed::ports::{
+    BarReader, BarRequest, ChainContract, ChainReader, DepthReader, DepthSnapshot,
+    InstrumentMaster, QuoteReader, TradeReader,
+};
+use crate::runtime::market_feed::wire::{BarAggregation, BarSpecification, PriceType, UnixNanos};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
@@ -42,15 +47,8 @@ use tantra_market_store::{
     OpenInterestStore, ParquetOpenInterestStore,
 };
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_engine::runtime::market_feed::ports::{
-    BarReader, BarRequest, ChainContract, ChainReader, DepthReader, DepthSnapshot,
-    InstrumentMaster, QuoteReader, TradeReader,
-};
-use tantra_runtime_engine::runtime::market_feed::wire::{
-    BarAggregation, BarSpecification, PriceType, UnixNanos,
-};
 
-/// Bar-count cap shared with `crate::chat_adapters::RuntimeMarketReader`.
+/// Bar-count cap shared with `crate::chat::chat_adapters::RuntimeMarketReader`.
 const MAX_BAR_CAP: usize = 500;
 
 fn to_decimal(x: f64) -> Decimal {
@@ -58,17 +56,13 @@ fn to_decimal(x: f64) -> Decimal {
 }
 
 /// Maps the feed's async port error onto the chat tool catalog's own `PortError`.
-fn feed_port_error(e: tantra_runtime_engine::runtime::market_feed::ports::PortError) -> PortError {
+fn feed_port_error(e: crate::runtime::market_feed::ports::PortError) -> PortError {
     match e {
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(msg) => {
+        crate::runtime::market_feed::ports::PortError::Unsupported(msg) => {
             PortError::unavailable(msg)
         }
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Internal(msg) => {
-            PortError::internal(msg)
-        }
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Terminal(msg) => {
-            PortError::internal(msg)
-        }
+        crate::runtime::market_feed::ports::PortError::Internal(msg) => PortError::internal(msg),
+        crate::runtime::market_feed::ports::PortError::Terminal(msg) => PortError::internal(msg),
     }
 }
 
@@ -797,10 +791,10 @@ impl MarketReader for FeedMarketReader {
             Some((last_oi - first_oi) / first_oi * Decimal::from(100))
         };
 
-        let spec = tantra_runtime_engine::runtime::market_feed::wire::BarSpecification::new(
+        let spec = crate::runtime::market_feed::wire::BarSpecification::new(
             1,
-            tantra_runtime_engine::runtime::market_feed::wire::BarAggregation::Day,
-            tantra_runtime_engine::runtime::market_feed::wire::PriceType::Last,
+            crate::runtime::market_feed::wire::BarAggregation::Day,
+            crate::runtime::market_feed::wire::PriceType::Last,
         );
         let from = start.and_hms_opt(0, 0, 0).unwrap().and_utc();
         let to = end
@@ -809,11 +803,15 @@ impl MarketReader for FeedMarketReader {
             .and_hms_opt(0, 0, 0)
             .unwrap()
             .and_utc();
-        let request = tantra_runtime_engine::runtime::market_feed::ports::BarRequest::new(
+        let request = crate::runtime::market_feed::ports::BarRequest::new(
             instrument.clone(),
             spec,
-            Some(tantra_runtime_engine::runtime::market_feed::wire::UnixNanos::from_datetime(from)),
-            Some(tantra_runtime_engine::runtime::market_feed::wire::UnixNanos::from_datetime(to)),
+            Some(crate::runtime::market_feed::wire::UnixNanos::from_datetime(
+                from,
+            )),
+            Some(crate::runtime::market_feed::wire::UnixNanos::from_datetime(
+                to,
+            )),
         )
         .map_err(feed_port_error)?;
         let bars = self
@@ -892,9 +890,9 @@ fn oi_window(lookback_days: Option<u32>) -> (chrono::NaiveDate, chrono::NaiveDat
 /// `NSE:RELIANCE-EQ`) into an [`InstrumentId`]. `InstrumentId` has no `FromStr` impl in
 /// `tantra-core` (its `Exchange` component does), so the canonical projection form is split
 /// here; rows with an unknown exchange or no symbol are rejected and skipped by the caller.
-/// `pub(crate)` so the chat runtime can resolve the `TANTRA_REGIME_INSTRUMENT` env var the
+/// `pub` so the chat runtime can resolve the `TANTRA_REGIME_INSTRUMENT` env var the
 /// same way the projection rows are parsed.
-pub(crate) fn parse_instrument(s: &str) -> Option<InstrumentId> {
+pub fn parse_instrument(s: &str) -> Option<InstrumentId> {
     let (exchange, symbol) = s.split_once(':')?;
     if symbol.is_empty() {
         return None;

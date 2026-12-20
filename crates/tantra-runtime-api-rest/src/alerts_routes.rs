@@ -19,10 +19,10 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use crate::caller::Caller;
-use crate::chat_alerts::ProfileAlertStore;
 use crate::market::{ApiQuery, error, failure, success};
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{ApiJson, AppState, RouteScope};
+use tantra_runtime_engine::chat::chat_alerts::ProfileAlertStore;
 
 pub(crate) fn v2_only_routes() -> axum::Router<Arc<AppState>> {
     table().finish().0

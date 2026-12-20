@@ -29,24 +29,17 @@ mod auth;
 mod bar_pump;
 pub mod bootstrap;
 mod caller;
+pub use tantra_runtime_engine::chat::{
+    chat_adapters, chat_alerts, chat_calendar, chat_content, chat_fund, chat_fundamental, chat_ipo,
+    chat_market, chat_strategy_store, chat_tax, chat_trade,
+};
 pub use tantra_runtime_engine::runtime::caller_strategies::CallerStrategies;
 pub use tantra_runtime_engine::runtime::{
     clock, library_client, market_feed, quant_adapters, ticks_file,
 };
 pub mod chat;
-pub mod chat_adapters;
-pub mod chat_alerts;
-pub mod chat_calendar;
-pub mod chat_content;
-pub mod chat_fund;
-pub mod chat_fundamental;
-pub mod chat_ipo;
-pub mod chat_market;
 pub mod chat_portfolio;
-pub mod chat_strategy_store;
-pub mod chat_tax;
 pub mod chat_threads;
-pub mod chat_trade;
 mod derivatives_lab;
 mod dispatch;
 pub mod dossier_sink;

@@ -9,6 +9,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::jobs::{
+    ApprovalPolicy, AsyncFileJobRegistry, CapScope, CronSchedule, FileJobRegistry, JobRegistry,
+    JobSpec, JobStatus, PendingCap, RegistryError,
+};
 use async_trait::async_trait;
 use tantra_agent_chat_tools::ports::error::PortError;
 use tantra_agent_chat_tools::ports::trade_intent::{
@@ -16,10 +20,6 @@ use tantra_agent_chat_tools::ports::trade_intent::{
     TradeIntentState, TradeIntentStatus, TradeMode,
 };
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_engine::jobs::{
-    ApprovalPolicy, AsyncFileJobRegistry, CapScope, CronSchedule, FileJobRegistry, JobRegistry,
-    JobSpec, JobStatus, PendingCap, RegistryError,
-};
 
 /// Cron that never fires (31 Feb) — intent jobs are not scheduled; an operator executes them.
 const NEVER_CRON: &str = "0 0 31 2 *";

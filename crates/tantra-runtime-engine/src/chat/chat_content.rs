@@ -8,7 +8,7 @@
 //! `tantra-data/docs/gaps/0006-news-ingestion.md`). An unconfigured reader answers an
 //! explicit [`PortError::unavailable`] with the gap citation the chat agent surfaces to
 //! the user — never a fabricated empty success (same honest-stub shape as
-//! [`crate::chat_market::FeedMarketReader`] per
+//! [`crate::chat::chat_market::FeedMarketReader`] per
 //! `docs/gaps/0007-chat-market-reader-approximations-and-missing-sources.md`).
 
 use async_trait::async_trait;
