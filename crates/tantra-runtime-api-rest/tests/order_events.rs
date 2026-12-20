@@ -116,3 +116,35 @@ async fn events_page_is_capped_and_queries_are_strict() {
     let (s, _) = call(&st, Method::GET, "/orders/events?bogus=1", None).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn cursor_ahead_of_the_newest_event_is_refused() {
+    let st = state();
+    // Empty log: any positive cursor is in the future.
+    let (s, body) = call(&st, Method::GET, "/orders/events?after=5", None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["context"]["last_seq"], 0);
+
+    call(&st, Method::POST, "/orders", Some(limit_order("o1"))).await;
+    let (_, page) = call(&st, Method::GET, "/orders/events", None).await;
+    let last = page["data"]["next_after"].as_u64().unwrap();
+    // Exactly the newest cursor is fine (empty, not dropped); one beyond is refused.
+    let (s, ok) = call(
+        &st,
+        Method::GET,
+        &format!("/orders/events?after={last}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ok["data"]["events"].as_array().unwrap().len(), 0);
+    assert_eq!(ok["data"]["dropped"], false);
+    let (s, _) = call(
+        &st,
+        Method::GET,
+        &format!("/orders/events?after={}", last + 1),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}

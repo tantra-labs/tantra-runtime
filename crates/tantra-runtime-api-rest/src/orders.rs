@@ -420,6 +420,16 @@ pub struct OrderEventsPage {
     pub dropped: bool,
 }
 
+/// An order-event cursor newer than any event issued so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("cursor {after} is ahead of the newest order event {last_seq}")]
+pub struct OrderCursorAhead {
+    /// The cursor the client sent.
+    pub after: u64,
+    /// The newest event number issued by the ledger.
+    pub last_seq: u64,
+}
+
 #[derive(Debug, Default)]
 struct OrderEventLog {
     last_seq: u64,
@@ -448,9 +458,20 @@ impl OrderLedger {
     }
 
     /// Row-change events with `seq > after`, at most `limit`, oldest first. A cursor older than
-    /// the retained window reports `dropped`.
-    pub fn events_after(&self, after: u64, limit: usize) -> OrderEventsPage {
+    /// the retained window reports `dropped`. A cursor beyond the newest issued `seq` is
+    /// refused ([`OrderCursorAhead`]) so a client can never skip events not yet produced.
+    pub fn events_after(
+        &self,
+        after: u64,
+        limit: usize,
+    ) -> Result<OrderEventsPage, OrderCursorAhead> {
         let log = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        if after > log.last_seq {
+            return Err(OrderCursorAhead {
+                after,
+                last_seq: log.last_seq,
+            });
+        }
         let oldest = log.buf.front().map(|e| e.seq);
         let dropped = match oldest {
             Some(oldest) => after.saturating_add(1) < oldest,
@@ -464,11 +485,11 @@ impl OrderLedger {
             .cloned()
             .collect();
         let next_after = events.last().map_or(after, |e| e.seq);
-        OrderEventsPage {
+        Ok(OrderEventsPage {
             events,
             next_after,
             dropped,
-        }
+        })
     }
 }
 
@@ -1434,7 +1455,14 @@ pub(crate) async fn get_order_events(
         .limit
         .unwrap_or(MAX_ORDER_EVENTS_PAGE)
         .clamp(1, MAX_ORDER_EVENTS_PAGE);
-    success(account.orders.events_after(query.after.unwrap_or(0), limit))
+    match account.orders.events_after(query.after.unwrap_or(0), limit) {
+        Ok(page) => success(page),
+        Err(ahead) => {
+            crate::market::unprocessable(invalid(ahead.to_string()).with_context(
+                serde_json::json!({"after": ahead.after, "last_seq": ahead.last_seq}),
+            ))
+        }
+    }
 }
 
 /// `DELETE /orders/{id}` is never risk-checked and is allowed in every state, including halted:
