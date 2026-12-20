@@ -7,13 +7,13 @@
 //! as every other execution mode, instead of reimplementing a subset of it
 //! inline.
 //!
-//! # Research-live parity cost & settlement (Phase 4.2: kokoro canonicalization)
+//! # Research-live parity cost & settlement (Phase 4.2: ledger canonicalization)
 //! Statutory fee computation (`tantra_ledger::journal::TaxCalculator`),
 //! double-entry journal posting (`tantra_ledger::journal::{Transaction, post_transaction}`),
 //! position/PnL tracking (`tantra_ledger::portfolio::{AccountState}` with `apply_position_fill`),
 //! and ICCL T+1 Demat settlement timing & margin holdbacks
 //! (`tantra_ledger::portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
-//! delegated to the kokoro crates the live-trading actor path also uses.
+//! delegated to the `tantra-ledger` crates the live-trading actor path also uses.
 //!
 //! # L2 Order Book Simulation (Phase 4.1, plan 0005 D4 / T14.8)
 //! The engine supports optional L2 order book depth simulation by driving
@@ -21,7 +21,7 @@
 //! (extracted from this crate's inline `sim::l2_book` book in P0 with
 //! byte-identical matching; `sim::` remains for the E9 parity test). The
 //! engine keeps its own latency gating, slippage-impact accounting, and
-//! kokoro fill accounting; the exchange is the pure matching venue, with the
+//! ledger fill accounting; the exchange is the pure matching venue, with the
 //! configured adverse-fill model threaded into its own (structurally
 //! identical) `tantra_exec_paper::AdverseFillModel`. Enable
 //! via `BacktestConfig::with_l2_simulation()`.
@@ -38,8 +38,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{
     CashFlowEvent, CashFlowSchedule, CoreError, CountryCode, Currency, Exchange, FeeBreakdown,
-    FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, Price, Quantity, Tick,
-    TradingCalendar,
+    FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, PortError, Price,
+    Quantity, Tick, TradingCalendar,
 };
 use tantra_ledger::journal::{
     ProductType, TaxBreakdown, TaxCalculator, Transaction, post_transaction,
@@ -51,6 +51,7 @@ use tantra_ledger::portfolio::{
 };
 use tantra_risk::RiskEngine;
 use tantra_runtime_strategy::{LedgerContext, Strategy, StrategyContext, StrategyRunner};
+use thiserror::Error;
 
 use crate::catalog::{CatalogError, CatalogLoader};
 use crate::events::MarketEvent;
@@ -62,19 +63,60 @@ use crate::sim::{
 use tantra_exec_paper::PaperExchange;
 use uuid::Uuid;
 
-/// Convert a `Decimal` share quantity into the `u64` that
-/// `tantra_ledger::portfolio::apply_fill`/`apply_fill_to_account` require.
-///
-/// Indian equities trade in whole shares, so in practice this conversion is
-/// always exact, but the boundary is explicit about what happens otherwise:
-/// - The fractional part is TRUNCATED (not rounded), via `Decimal::trunc()`.
-/// - A non-positive or otherwise unrepresentable quantity saturates to `0`
-///   rather than panicking or silently wrapping.
-pub fn decimal_qty_to_u64(qty: Decimal) -> u64 {
+/// Gap tracking non-India statutory fee schedules (US, UK, JP).
+const NON_INDIA_FEES_GAP: &str =
+    "tantra-ledger/docs/gaps/0028-non-india-statutory-fee-schedules.md";
+
+/// Errors raised when converting a `Decimal` fill quantity to a whole-share `u64`.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum QuantityError {
+    /// Quantity was zero or negative.
+    #[error("fill quantity must be positive, got {0}")]
+    NonPositive(Decimal),
+    /// Quantity carried a non-zero fractional component (not silently truncated).
+    #[error("fill quantity must be an exact whole number, got {0}")]
+    Fractional(Decimal),
+    /// Quantity exceeded `u64::MAX`.
+    #[error("fill quantity exceeds u64::MAX: {0}")]
+    Overflow(Decimal),
+}
+
+/// Typed run-time errors raised by [`BacktestEngine::try_run_events`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BacktestError {
+    /// Invalid or non-whole fill quantity (never silently truncated to 0).
+    #[error("invalid backtest fill quantity: {0}")]
+    Quantity(#[from] QuantityError),
+    /// Venue jurisdiction has no statutory fee schedule (never defaulted to NSE).
+    #[error("unsupported_jurisdiction for {country:?}: {error}")]
+    UnsupportedJurisdiction {
+        /// Country code whose statutory fee schedule is unavailable.
+        country: CountryCode,
+        /// Canonical `PortError::unavailable` citing the upstream provider gap.
+        #[source]
+        error: PortError,
+    },
+    /// Portfolio ledger refused the position fill update.
+    #[error("position fill refused for {instrument}: {message}")]
+    PositionFill {
+        /// Instrument whose position update failed.
+        instrument: InstrumentId,
+        /// Underlying ledger error text.
+        message: String,
+    },
+}
+
+/// Convert a `Decimal` share quantity into the whole-share `u64` required by
+/// [`AccountState::apply_position_fill`], failing closed on non-positive,
+/// fractional, or overflowing values instead of truncating or saturating to `0`.
+pub fn decimal_qty_to_u64(qty: Decimal) -> Result<u64, QuantityError> {
     if qty <= Decimal::ZERO {
-        return 0;
+        return Err(QuantityError::NonPositive(qty));
     }
-    qty.trunc().to_u64().unwrap_or(0)
+    if !qty.fract().is_zero() {
+        return Err(QuantityError::Fractional(qty));
+    }
+    qty.trunc().to_u64().ok_or(QuantityError::Overflow(qty))
 }
 
 /// Map this crate's `ProductType` (used for statutory tax rates) onto
@@ -82,26 +124,28 @@ pub fn decimal_qty_to_u64(qty: Decimal) -> u64 {
 /// Futures/Options never settle via physical demat delivery either way, so
 /// both map to `Product::Intraday` (`requires_settlement() == false`),
 /// same as a plain intraday equity trade.
-fn to_kokoro_product(product: ProductType) -> Product {
+fn to_settlement_product(product: ProductType) -> Product {
     match product {
         ProductType::Delivery => Product::Delivery,
         ProductType::Intraday | ProductType::Futures | ProductType::Options => Product::Intraday,
     }
 }
 
-/// Resolve the tax exchange for statutory fee computation from an
-/// instrument's country jurisdiction, rather than hardcoding NSE.
+/// Resolve the statutory tax exchange from an instrument's country jurisdiction.
 ///
-/// This implements Phase 4.4 item 3 (Instrument Profile Microstructure
-/// Resolution): the venue and country are read from the target
-/// `Instrument`/`InstrumentProfile` instead of assuming NSE for every
-/// order.
-fn tax_exchange_for_country(country: CountryCode) -> Exchange {
+/// Only Indian venues (`CountryCode::In`) have statutory fee schedules in
+/// `tantra-ledger`; non-India jurisdictions fail closed with
+/// `unsupported_jurisdiction` (`PortError::unavailable`) instead of reporting
+/// Indian NSE taxes as if they applied abroad.
+pub fn tax_exchange_for_country(country: CountryCode) -> Result<Exchange, BacktestError> {
     match country {
-        CountryCode::In => Exchange::Nse,
-        // Non-Indian venues have no BSE equivalent in the kokoro ledger;
-        // default to NSE as the canonical cash-segment exchange.
-        CountryCode::Us | CountryCode::Uk | CountryCode::Jp => Exchange::Nse,
+        CountryCode::In => Ok(Exchange::Nse),
+        other @ (CountryCode::Us | CountryCode::Uk | CountryCode::Jp) => {
+            Err(BacktestError::UnsupportedJurisdiction {
+                country: other,
+                error: PortError::unavailable("unsupported_jurisdiction", NON_INDIA_FEES_GAP),
+            })
+        }
     }
 }
 
@@ -254,11 +298,11 @@ pub struct BacktestEngine<S: Strategy> {
     // L2 simulation matching venue: the shared tantra-exec-paper exchange
     // (plan 0005 D4 / T14.8), built with the configured adverse-fill model
     // threaded in (see `BacktestEngine::new`). The engine keeps its own
-    // latency gating, slippage impact accounting, and kokoro fill accounting;
+    // latency gating, slippage impact accounting, and ledger fill accounting;
     // the exchange is the pure matching venue.
     exchange: Option<PaperExchange>,
     /// Cursor into `exchange.fills()`: every fill below this index has been
-    /// accounted through the kokoro fill pipeline.
+    /// accounted through the ledger fill pipeline.
     exchange_fills_seen: usize,
     /// `client_order_id` → the submitted request, so fills of resting orders
     /// that arrive later (drained from `exchange.fills()`) can be accounted
@@ -635,12 +679,13 @@ impl<S: Strategy> BacktestEngine<S> {
         to: Option<DateTime<Utc>>,
     ) -> Result<BacktestResult, CatalogError> {
         let events = loader.load_market_events(instruments, timeframe, from, to)?;
-        Ok(self.run_events(events))
+        Ok(self.try_run_events(events)?)
     }
 
-    /// Process a stream of chronological market events through the complete event loop:
-    /// $$\text{MarketEvent} \longrightarrow \text{SignalEvent} \longrightarrow \text{OrderEvent} \longrightarrow \text{FillEvent}$$
-    pub fn run_events<I>(&mut self, events: I) -> BacktestResult
+    /// Fallible event loop returning [`BacktestError`] on invalid fill quantities,
+    /// unsupported fee jurisdictions, or ledger rejections instead of silently
+    /// truncating or defaulting.
+    pub fn try_run_events<I>(&mut self, events: I) -> Result<BacktestResult, BacktestError>
     where
         I: IntoIterator<Item = MarketEvent>,
     {
@@ -649,7 +694,7 @@ impl<S: Strategy> BacktestEngine<S> {
         }
 
         for event in events {
-            self.process_market_event(event);
+            self.process_market_event(event)?;
         }
 
         if let Err(e) = self.runner.on_stop() {
@@ -683,7 +728,7 @@ impl<S: Strategy> BacktestEngine<S> {
             + self.runner.suppressed().len();
         let refused_orders = self.runner.order_rejections().len();
 
-        BacktestResult {
+        Ok(BacktestResult {
             initial_cash: self.initial_cash,
             final_equity,
             net_pnl,
@@ -702,10 +747,23 @@ impl<S: Strategy> BacktestEngine<S> {
             unapplied_contributions: self.pending_contributions.len() + self.dropped_contributions,
             xirr,
             twrr,
-        }
+        })
     }
 
-    fn process_market_event(&mut self, event: MarketEvent) {
+    /// Process a stream of chronological market events through the complete event loop:
+    /// $$\text{MarketEvent} \longrightarrow \text{SignalEvent} \longrightarrow \text{OrderEvent} \longrightarrow \text{FillEvent}$$
+    ///
+    /// Panics if a fill quantity is invalid or a jurisdiction is unsupported; production
+    /// callers should prefer [`Self::try_run_events`].
+    pub fn run_events<I>(&mut self, events: I) -> BacktestResult
+    where
+        I: IntoIterator<Item = MarketEvent>,
+    {
+        self.try_run_events(events)
+            .expect("backtest failed; use try_run_events to handle BacktestError")
+    }
+
+    fn process_market_event(&mut self, event: MarketEvent) -> Result<(), BacktestError> {
         let ts = event.timestamp();
         let event_date = ts.date_naive();
 
@@ -746,7 +804,7 @@ impl<S: Strategy> BacktestEngine<S> {
         while i < self.pending_orders.len() {
             if self.pending_orders[i].ready_ts <= ts {
                 let pending = self.pending_orders.remove(i);
-                self.submit_to_exchange(pending.order, ts);
+                self.submit_to_exchange(pending.order, ts)?;
             } else {
                 i += 1;
             }
@@ -765,7 +823,7 @@ impl<S: Strategy> BacktestEngine<S> {
         }
         // 3.5. Account any fills the exchange produced while matching the
         //    event above (a resting limit/stop order that just triggered).
-        self.drain_exchange_fills(ts);
+        self.drain_exchange_fills(ts)?;
 
         // 4. Dispatch the event to the strategy through the runner: sets the
         //    context clock, calls the matching typed hook, then validates,
@@ -839,39 +897,43 @@ impl<S: Strategy> BacktestEngine<S> {
             if ready_ts > ts {
                 self.pending_orders.push(PendingOrder { ready_ts, order });
             } else {
-                self.submit_to_exchange(order, ts);
+                self.submit_to_exchange(order, ts)?;
             }
         }
 
         // 6. MIS square-off check after each execution
-        self.check_mis_square_off(ts);
+        self.check_mis_square_off(ts)?;
 
         self.update_drawdown(ts);
+        Ok(())
     }
 
     /// Execute an order (already risk-checked and latency-delayed, if
-    /// applicable) with the canonical kokoro cost model and optional L2
+    /// applicable) with the canonical ledger cost model and optional L2
     /// slippage.
     ///
     /// GAP-0002 E2/E3: the direct path (no L2 book) implements stop-fill
     /// gap-through modeling and conservative fill selection; the L2 path
     /// models its own book matching.
-    fn execute_order(&mut self, order: OrderRequest, timestamp: DateTime<Utc>) {
+    fn execute_order(
+        &mut self,
+        order: OrderRequest,
+        timestamp: DateTime<Utc>,
+    ) -> Result<(), BacktestError> {
         let instrument = &order.instrument;
         let current_price = match self.latest_prices.get(instrument) {
             Some(p) => *p,
-            None => return, // No market price available yet to match
+            None => return Ok(()), // No market price available yet to match
         };
 
         // plan 0005 D4 / T14.8: with L2 simulation the shared
         // tantra-exec-paper exchange is the matching venue. Submit the order
         // there and let `submit_to_exchange`/`drain_exchange_fills` account
-        // every fill through the same kokoro pipeline below (a non-marketable
+        // every fill through the same ledger pipeline below (a non-marketable
         // limit rests in the exchange and is accounted when a later event
         // crosses it).
         if self.exchange.is_some() {
-            self.submit_to_exchange(order, timestamp);
-            return;
+            return self.submit_to_exchange(order, timestamp);
         }
 
         // Direct execution path (no L2 simulation).
@@ -932,7 +994,7 @@ impl<S: Strategy> BacktestEngine<S> {
                             OrderSide::Buy => realized.value() <= limit.value(),
                         };
                         if !marketable {
-                            return; // gapped through a stop-LIMIT: the limit is never marketable
+                            return Ok(()); // gapped through a stop-LIMIT: the limit is never marketable
                         }
                         limit
                     }
@@ -948,7 +1010,7 @@ impl<S: Strategy> BacktestEngine<S> {
         };
 
         if filled_qty <= Decimal::ZERO {
-            return;
+            return Err(QuantityError::NonPositive(filled_qty).into());
         }
 
         // If slippage model is configured without L2 book, still track slippage impact
@@ -975,7 +1037,7 @@ impl<S: Strategy> BacktestEngine<S> {
             order_impact += (adj.abs() * filled_qty).round_dp(4);
         }
 
-        self.account_fill(&order, fill_price, filled_qty, order_impact, timestamp);
+        self.account_fill(&order, fill_price, filled_qty, order_impact, timestamp)
     }
 
     /// Submit an order to the L2 simulation exchange and account every fill
@@ -985,7 +1047,11 @@ impl<S: Strategy> BacktestEngine<S> {
     /// The engine's own latency gating (`pending_orders`) has already
     /// elapsed before this call, so the exchange receives the order at its
     /// actual submit timestamp.
-    fn submit_to_exchange(&mut self, order: OrderRequest, ts: DateTime<Utc>) {
+    fn submit_to_exchange(
+        &mut self,
+        order: OrderRequest,
+        ts: DateTime<Utc>,
+    ) -> Result<(), BacktestError> {
         let outcome = self
             .exchange
             .as_mut()
@@ -1000,6 +1066,7 @@ impl<S: Strategy> BacktestEngine<S> {
                     error = %e,
                     "paper exchange rejected order; no fill booked"
                 );
+                Ok(())
             }
             Some(Ok(_broker_id)) => {
                 // Remember the order so a LATER fill of a resting/partial
@@ -1007,11 +1074,11 @@ impl<S: Strategy> BacktestEngine<S> {
                 // its original order context.
                 self.exchange_orders
                     .insert(order.client_order_id.as_uuid(), order);
-                self.drain_exchange_fills(ts);
+                self.drain_exchange_fills(ts)
             }
             None => {
                 // No L2 simulation configured: fall back to the direct path.
-                self.execute_order(order, ts);
+                self.execute_order(order, ts)
             }
         }
     }
@@ -1020,9 +1087,9 @@ impl<S: Strategy> BacktestEngine<S> {
     /// fills produced while matching an event's feed (resting limit/stop
     /// orders that just crossed) or by a marketable submission. Each fill
     /// is accounted at its own exchange-stamped timestamp.
-    fn drain_exchange_fills(&mut self, _ts: DateTime<Utc>) {
+    fn drain_exchange_fills(&mut self, _ts: DateTime<Utc>) -> Result<(), BacktestError> {
         let Some(ex) = self.exchange.as_ref() else {
-            return;
+            return Ok(());
         };
         let total = ex.fills().len();
         let new_fills: Vec<FillReport> = ex.fills()[self.exchange_fills_seen..total].to_vec();
@@ -1037,11 +1104,12 @@ impl<S: Strategy> BacktestEngine<S> {
                 // `exchange_orders`; skip defensively rather than guessing.
                 continue;
             };
-            self.account_exchange_fill(&order, fill.price, fill.quantity.value(), fill.timestamp);
+            self.account_exchange_fill(&order, fill.price, fill.quantity.value(), fill.timestamp)?;
         }
+        Ok(())
     }
 
-    /// Account a fill produced by the L2 exchange with the shared kokoro
+    /// Account a fill produced by the L2 exchange with the shared ledger
     /// pipeline, computing the depth-walk / spread-crossing / slippage price
     /// impact the inline book path used to compute (plan 0005 D4 / T14.8).
     ///
@@ -1057,7 +1125,7 @@ impl<S: Strategy> BacktestEngine<S> {
         fill_price: Price,
         filled_qty: Decimal,
         ts: DateTime<Utc>,
-    ) {
+    ) -> Result<(), BacktestError> {
         // Depth-walk price impact vs the current reference price. The
         // exchange exposes no pre-fill best-contra-depth quantity, so the
         // filled size is used as a conservative participation proxy for the
@@ -1088,10 +1156,10 @@ impl<S: Strategy> BacktestEngine<S> {
             order_impact += slip_rupees.round_dp(4);
         }
 
-        self.account_fill(order, fill_price, filled_qty, order_impact, ts);
+        self.account_fill(order, fill_price, filled_qty, order_impact, ts)
     }
 
-    /// Shared kokoro fill accounting tail (plan 0005 D4 / T14.8): statutory
+    /// Shared ledger fill accounting tail (plan 0005 D4 / T14.8): statutory
     /// fees, deterministic fill id, double-entry journal post, `FillReport`,
     /// strategy-runner fill feed, FIFO position/PnL update, MIS square-off
     /// tracking, and ICCL T+1 demat settlement / margin holdback. Used by
@@ -1104,7 +1172,17 @@ impl<S: Strategy> BacktestEngine<S> {
         filled_qty: Decimal,
         order_impact: Decimal,
         timestamp: DateTime<Utc>,
-    ) {
+    ) -> Result<(), BacktestError> {
+        let filled_qty_u64 = decimal_qty_to_u64(filled_qty)?;
+        let country = match order.instrument.exchange() {
+            tantra_core::Exchange::Nse
+            | tantra_core::Exchange::Bse
+            | tantra_core::Exchange::Mcx
+            | tantra_core::Exchange::Nfo
+            | tantra_core::Exchange::Cds => CountryCode::In,
+        };
+        let tax_exchange = tax_exchange_for_country(country)?;
+
         let instrument = &order.instrument;
         self.total_price_impact += order_impact;
 
@@ -1116,18 +1194,10 @@ impl<S: Strategy> BacktestEngine<S> {
         };
 
         // Compute exact statutory taxes & brokerage via the canonical
-        // kokoro TaxCalculator. The exchange is resolved from the
-        // instrument's country jurisdiction (Phase 4.4 item 3) rather
-        // than hardcoding NSE for every order.
+        // `tantra-ledger` TaxCalculator. The exchange is resolved from the
+        // instrument's country jurisdiction (Phase 4.4 item 3) and fails
+        // closed for unsupported jurisdictions.
         let tax_side = order.side;
-        let country = match order.instrument.exchange() {
-            tantra_core::Exchange::Nse
-            | tantra_core::Exchange::Bse
-            | tantra_core::Exchange::Mcx
-            | tantra_core::Exchange::Nfo
-            | tantra_core::Exchange::Cds => CountryCode::In,
-        };
-        let tax_exchange = tax_exchange_for_country(country);
         let fees: TaxBreakdown = TaxCalculator::compute_charges(
             tax_side,
             self.product_type,
@@ -1190,26 +1260,23 @@ impl<S: Strategy> BacktestEngine<S> {
             tracing::error!("strategy runner on_fill failed: {e}");
         }
 
-        // Live (T+0) position & FIFO-realized-PnL tracking, via the
-        // canonical kokoro apply_fill (fixed: short PnL and long/short
-        // reversal both now compute correctly).
-        // Truncated whole-share quantity preserves the historical behaviour.
-        let filled_qty_u64 = decimal_qty_to_u64(filled_qty);
-        match self.account.apply_position_fill(
-            &order.instrument,
-            order.side,
-            Quantity::from_u64(filled_qty_u64),
-            fill_price,
-            timestamp,
-        ) {
-            Ok(realized) => self.gross_pnl += realized.amount(),
-            Err(e) => tracing::error!(
-                instrument = ?order.instrument,
-                side = ?order.side,
-                qty = filled_qty_u64,
-                "apply_position_fill refused; position and gross PnL not updated: {e}"
-            ),
-        }
+        // Live (T+0) position & FIFO-realized-PnL tracking via the canonical
+        // `tantra-ledger` `AccountState::apply_position_fill` (short PnL and
+        // long/short reversal both handled inside the aggregate).
+        let realized = self
+            .account
+            .apply_position_fill(
+                &order.instrument,
+                order.side,
+                Quantity::from_u64(filled_qty_u64),
+                fill_price,
+                timestamp,
+            )
+            .map_err(|e| BacktestError::PositionFill {
+                instrument: order.instrument.clone(),
+                message: e.to_string(),
+            })?;
+        self.gross_pnl += realized.amount();
 
         // Track the net position per instrument so `check_mis_square_off`
         // can find every instrument with an open position, and feed the
@@ -1249,7 +1316,7 @@ impl<S: Strategy> BacktestEngine<S> {
             },
             quantity: Quantity::try_new(filled_qty).expect("positive filled_qty"),
             price: fill_price,
-            product: to_kokoro_product(self.product_type),
+            product: to_settlement_product(self.product_type),
             timestamp,
             account_id: "default".to_string(),
         };
@@ -1295,6 +1362,7 @@ impl<S: Strategy> BacktestEngine<S> {
             instruction.settle_date,
             instruction.cash_flow.amount() - fees.total(),
         ));
+        Ok(())
     }
 
     /// Record a balanced double-entry journal transaction in `tantra-ledger-journal`.
@@ -1419,15 +1487,15 @@ impl<S: Strategy> BacktestEngine<S> {
     /// once the 15:20 IST square-off window is reached, per SEBI
     /// regulations. A no-op for delivery (non-MIS) runs: squaring off a
     /// product the broker never auto-closes would be wrong.
-    fn check_mis_square_off(&mut self, timestamp: DateTime<Utc>) {
+    fn check_mis_square_off(&mut self, timestamp: DateTime<Utc>) -> Result<(), BacktestError> {
         if self.product_type != ProductType::Intraday {
-            return;
+            return Ok(());
         }
         // Cloned so the loop below can call `self.execute_order` (which
         // needs `&mut self`) without holding an immutable borrow of
         // `self.mis_square_off` across it.
         let Some(manager) = self.mis_square_off.clone() else {
-            return;
+            return Ok(());
         };
 
         // Collect first: `execute_order` below mutates `open_positions`, so
@@ -1470,8 +1538,9 @@ impl<S: Strategy> BacktestEngine<S> {
             );
             // Bypasses the strategy's own RiskEngine gate: this is the
             // broker forcing the close, not the strategy choosing to trade.
-            self.execute_order(closing_order, timestamp);
+            self.execute_order(closing_order, timestamp)?;
         }
+        Ok(())
     }
 
     /// Apply every pending settlement whose settle_date has arrived (<= `as_of`).

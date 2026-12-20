@@ -26,7 +26,10 @@ pub use catalog::{
     CatalogError, CatalogInstrumentSummary, CatalogLoader, CatalogVerificationReport, LoadStats,
     decimal_from_f64_lossless,
 };
-pub use engine::{BacktestConfig, BacktestEngine, BacktestResult, decimal_qty_to_u64};
+pub use engine::{
+    BacktestConfig, BacktestEngine, BacktestError, BacktestResult, QuantityError,
+    decimal_qty_to_u64, tax_exchange_for_country,
+};
 pub use events::{FillEvent, MarketEvent, OrderEvent, SignalEvent};
 pub use tantra_core::TradingCalendar;
 pub use tantra_ledger::journal::Transaction as LedgerTransaction;

@@ -399,20 +399,40 @@ fn test_backtest_fees_match_kokoro_tax_calculator() {
     assert_eq!(result.total_fees, expected);
 }
 
-/// `decimal_qty_to_u64` is the explicit, tested boundary conversion between
+/// `decimal_qty_to_u64` is the strict boundary conversion between
 /// `Decimal` share quantities and the `u64` that
-/// `tantra_ledger::portfolio::apply_fill`/`apply_fill_to_account` require.
+/// `tantra_ledger::portfolio::AccountState::apply_position_fill` requires.
 #[test]
-fn test_decimal_qty_to_u64_truncates_fractional_part() {
-    assert_eq!(decimal_qty_to_u64(dec!(10.75)), 10);
-    assert_eq!(decimal_qty_to_u64(dec!(10.00)), 10);
-    assert_eq!(decimal_qty_to_u64(dec!(0.99)), 0);
+fn test_decimal_qty_to_u64_rejects_fractional_part() {
+    assert_eq!(
+        decimal_qty_to_u64(dec!(10.75)),
+        Err(tantra_runtime_backtest::QuantityError::Fractional(dec!(
+            10.75
+        )))
+    );
+    assert_eq!(decimal_qty_to_u64(dec!(10.00)), Ok(10));
+    assert_eq!(
+        decimal_qty_to_u64(dec!(0.99)),
+        Err(tantra_runtime_backtest::QuantityError::Fractional(dec!(
+            0.99
+        )))
+    );
 }
 
 #[test]
-fn test_decimal_qty_to_u64_saturates_non_positive_to_zero() {
-    assert_eq!(decimal_qty_to_u64(dec!(-5.00)), 0);
-    assert_eq!(decimal_qty_to_u64(Decimal::ZERO), 0);
+fn test_decimal_qty_to_u64_rejects_non_positive() {
+    assert_eq!(
+        decimal_qty_to_u64(dec!(-5.00)),
+        Err(tantra_runtime_backtest::QuantityError::NonPositive(dec!(
+            -5.00
+        )))
+    );
+    assert_eq!(
+        decimal_qty_to_u64(Decimal::ZERO),
+        Err(tantra_runtime_backtest::QuantityError::NonPositive(
+            Decimal::ZERO
+        ))
+    );
 }
 
 /// Proves T+1 settlement timing is driven by `ClearingCalendar` (which

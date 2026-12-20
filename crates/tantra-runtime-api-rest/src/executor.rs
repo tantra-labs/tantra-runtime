@@ -307,7 +307,15 @@ impl BacktestExecutor {
                 .with_cashflow_schedule(*schedule, &*calendar_for_schedule)
                 .map_err(|e| invalid("cashflow_schedule", "invalid_schedule", e.to_string()))?;
         }
-        Ok(engine.run_events(events))
+        engine.try_run_events(events).map_err(|e| match e {
+            tantra_runtime_backtest::BacktestError::UnsupportedJurisdiction { error, .. } => {
+                port_error(error)
+            }
+            tantra_runtime_backtest::BacktestError::Quantity(q) => {
+                invalid("quantity", "invalid_quantity", q.to_string())
+            }
+            other => ErrorDetail::new(ErrorCode::InternalError, other.to_string()),
+        })
     }
 
     /// Runs the parameter sweep: one backtest per grid point, ranked best-first by net PnL.

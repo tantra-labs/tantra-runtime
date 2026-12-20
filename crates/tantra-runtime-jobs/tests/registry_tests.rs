@@ -267,3 +267,46 @@ fn test_crash_recovery_sweeper_cleans_expired_leases() {
     assert!(recovered_job.active_lease.is_none());
     assert_eq!(recovered_job.status, JobStatus::Failed);
 }
+
+#[tokio::test]
+async fn test_async_file_job_registry_runs_via_spawn_blocking() {
+    use tantra_runtime_jobs::{AsyncFileJobRegistry, JobRegistry};
+
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("async_jobs.json");
+    let reg = AsyncFileJobRegistry::load_or_create(&db_path)
+        .await
+        .unwrap();
+
+    let spec = JobSpec::new("async_job", CronSchedule::new("30 9 * * 1-5").unwrap());
+    let id = reg.add_job(spec).await.unwrap();
+    assert_eq!(reg.list_jobs().await.unwrap().len(), 1);
+
+    let now = Utc::now();
+    let lease = reg
+        .claim_job(&id, "worker-1", Duration::from_secs(30), now)
+        .await
+        .unwrap();
+    assert_eq!(lease.fencing_token, 1);
+
+    reg.heartbeat_lease(&id, "worker-1", 1, now + chrono::Duration::seconds(5))
+        .await
+        .unwrap();
+    reg.release_lease(
+        &id,
+        "worker-1",
+        1,
+        JobStatus::Active,
+        now + chrono::Duration::seconds(6),
+    )
+    .await
+    .unwrap();
+    assert!(
+        reg.get_job(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .active_lease
+            .is_none()
+    );
+}

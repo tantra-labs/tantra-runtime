@@ -15,17 +15,21 @@ pub mod budget;
 pub mod fencing;
 pub mod pool;
 pub mod registry;
+pub mod worker;
 
 pub use budget::{BudgetExceededError, BudgetUsage, JobBudgets};
+pub use chrono_tz::Tz;
 pub use fencing::{FencingError, FencingLease};
 pub use job::{CancellableJob, Job, ProgressJob};
 pub use pool::{BoundedWorkerPool, PoolError, SweepContext, WorkerPoolConfig};
 pub use registry::{
-    ApprovalPolicy, FileJobRegistry, JobSpec, JobStatus, MissedPolicy, RegistryError,
+    ApprovalPolicy, AsyncFileJobRegistry, FileJobRegistry, JobRegistry, JobSpec, JobStatus,
+    MissedPolicy, RegistryError,
 };
 pub use scheduler::{
-    CronSchedule, CronScheduleError, JobScheduler, SchedulerError, SchedulerState,
+    CronSchedule, CronScheduleError, DEFAULT_CRON_TZ, JobScheduler, SchedulerError, SchedulerState,
 };
+pub use worker::{JobWorker, WorkerOutcome};
 
 /// Job execution module
 pub mod job {
@@ -68,7 +72,17 @@ pub mod scheduler {
     use std::str::FromStr;
     use std::sync::Arc;
 
+    /// Default timezone for evaluating cron schedules (`Asia/Kolkata`, IST).
+    ///
+    /// Cron expressions are interpreted in the schedule's timezone (IST by default),
+    /// so `"30 9 * * 1-5"` fires at 09:30 IST (04:00 UTC) rather than 09:30 UTC.
+    pub const DEFAULT_CRON_TZ: chrono_tz::Tz = chrono_tz::Asia::Kolkata;
+
     /// Cron schedule expression (5-field format: minute hour day month weekday).
+    ///
+    /// Expressions are interpreted in the caller-supplied timezone via
+    /// [`CronSchedule::next_execution_in`], defaulting to [`DEFAULT_CRON_TZ`]
+    /// (`Asia/Kolkata`, IST) in [`CronSchedule::next_execution`].
     #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
     pub struct CronSchedule(String);
 
@@ -109,7 +123,24 @@ pub mod scheduler {
             &self.0
         }
 
-        /// Returns the next execution time after the given reference time.
+        /// Returns the next execution time strictly after `after`, interpreting the
+        /// cron expression in [`DEFAULT_CRON_TZ`] (`Asia/Kolkata`, IST).
+        ///
+        /// For explicit timezone control (including UTC or DST-observing zones),
+        /// call [`Self::next_execution_in`].
+        pub fn next_execution(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+            self.next_execution_in(after, DEFAULT_CRON_TZ)
+        }
+
+        /// Returns the next execution time strictly after `after`, interpreting the
+        /// cron expression in `chrono_tz::UTC`.
+        pub fn next_execution_utc(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+            self.next_execution_in(after, chrono_tz::UTC)
+        }
+
+        /// Returns the next execution time strictly after `after`, interpreting the
+        /// 5-field cron expression in timezone `tz` and returning the corresponding
+        /// UTC instant.
         ///
         /// Honours the full 5-field cron grammar (minute, hour, day-of-month,
         /// month, day-of-week with `*`, ranges `a-b`, steps `*/n`/`a-b/n` and
@@ -119,7 +150,11 @@ pub mod scheduler {
         /// the day-of-week field rewritten from Vixie numbering (0/7 = Sunday,
         /// 1 = Monday, … 6 = Saturday) to the crate's 1-based scheme.
         /// Returns `None` when nothing fires after `after`.
-        pub fn next_execution(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        pub fn next_execution_in(
+            &self,
+            after: DateTime<Utc>,
+            tz: chrono_tz::Tz,
+        ) -> Option<DateTime<Utc>> {
             let expr = self.0.trim();
             if expr.is_empty() {
                 return None;
@@ -140,9 +175,12 @@ pub mod scheduler {
             if dom_restricted && dow_restricted {
                 let dom_only = expand_fields(&fields, 4, "*");
                 let dow_only = expand_fields(&fields, 2, "*");
-                return min_option(next_fire(&dom_only, after), next_fire(&dow_only, after));
+                return min_option(
+                    next_fire(&dom_only, after, tz),
+                    next_fire(&dow_only, after, tz),
+                );
             }
-            next_fire(&fields, after)
+            next_fire(&fields, after, tz)
         }
     }
 
@@ -162,16 +200,25 @@ pub mod scheduler {
         }
     }
 
-    /// The next fire time strictly after `after` for a 5-field expression,
-    /// or `None` when the expression never fires again.
-    fn next_fire(fields: &[&str], after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    /// The next fire time strictly after `after` for a 5-field expression in
+    /// timezone `tz`, returned as a UTC instant, or `None` when the expression
+    /// never fires again.
+    fn next_fire(
+        fields: &[&str],
+        after: DateTime<Utc>,
+        tz: chrono_tz::Tz,
+    ) -> Option<DateTime<Utc>> {
         if fields.len() != 5 {
             return None;
         }
         let dow = translate_dow_field(fields[4])?;
         let six_field = format!("0 {} {}", fields[..4].join(" "), dow);
         let schedule = cron::Schedule::from_str(&six_field).ok()?;
-        schedule.after(&after).next()
+        let after_tz = after.with_timezone(&tz);
+        schedule
+            .after(&after_tz)
+            .next()
+            .map(|dt| dt.with_timezone(&Utc))
     }
 
     /// Rewrites the day-of-week field from Vixie numbering (0/7 = Sunday,

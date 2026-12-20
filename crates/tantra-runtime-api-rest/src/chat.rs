@@ -168,12 +168,19 @@ impl LlmProviderRegistry {
     }
 }
 
-/// Loads (or creates) the runtime jobs registry the chat trade-intent sink enqueues into
-/// (docs/gaps/0007 item 17): `TANTRA_JOBS_PATH` when set, else `~/.tantra/jobs.json`. A
-/// registry that cannot be opened leaves the sink answering its explicit gap citation rather
-/// than failing the chat build.
-pub(crate) fn jobs_registry() -> Option<Arc<std::sync::Mutex<tantra_runtime_jobs::FileJobRegistry>>>
-{
+/// Builds the runtime [`tantra_runtime_jobs::JobRegistry`] for the chat trade-intent sink
+/// (docs/gaps/0007 item 17, gap 0032): uses [`tantra_runtime_persistence::SqlxJobRegistry`]
+/// when a database is configured (multi-process safe), otherwise wraps the file registry
+/// (`TANTRA_JOBS_PATH` or `~/.tantra/jobs.json`) in [`tantra_runtime_jobs::AsyncFileJobRegistry`]
+/// so file I/O stays off Tokio worker threads.
+pub(crate) fn jobs_registry(
+    database: Option<&tantra_runtime_persistence::Database>,
+) -> Option<Arc<dyn tantra_runtime_jobs::JobRegistry>> {
+    if let Some(db) = database {
+        return Some(Arc::new(tantra_runtime_persistence::SqlxJobRegistry::new(
+            db,
+        )));
+    }
     let path = std::env::var("TANTRA_JOBS_PATH")
         .ok()
         .map(std::path::PathBuf::from)
@@ -185,7 +192,11 @@ pub(crate) fn jobs_registry() -> Option<Arc<std::sync::Mutex<tantra_runtime_jobs
             })
         })?;
     match tantra_runtime_jobs::FileJobRegistry::load_or_create(path) {
-        Ok(registry) => Some(Arc::new(std::sync::Mutex::new(registry))),
+        Ok(registry) => Some(Arc::new(
+            tantra_runtime_jobs::AsyncFileJobRegistry::from_shared(Arc::new(
+                std::sync::Mutex::new(registry),
+            )),
+        )),
         Err(e) => {
             tracing::warn!("jobs registry not available for the chat trade-intent sink: {e}");
             None

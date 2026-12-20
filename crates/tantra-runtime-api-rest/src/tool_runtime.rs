@@ -111,6 +111,35 @@ impl ToolRuntime {
         data_root: &std::path::Path,
         portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
     ) -> anyhow::Result<Self> {
+        Self::from_parts_with_db(
+            instruments,
+            bars,
+            quotes,
+            depth,
+            risk_engine,
+            profiles,
+            shared_ledger,
+            data_root,
+            portfolios,
+            None,
+        )
+    }
+
+    /// Same as [`Self::from_parts`], wiring [`tantra_runtime_persistence::SqlxJobRegistry`]
+    /// when `database` is provided (gap 0032).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with_db(
+        instruments: Arc<dyn InstrumentMaster>,
+        bars: Arc<dyn BarReader>,
+        quotes: Arc<dyn QuoteReader>,
+        depth: Arc<dyn DepthReader>,
+        risk_engine: SharedRiskEngine,
+        profiles: Arc<crate::profile_store::ProfileStore>,
+        shared_ledger: Arc<SharedLedger>,
+        data_root: &std::path::Path,
+        portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
+        database: Option<&tantra_runtime_persistence::Database>,
+    ) -> anyhow::Result<Self> {
         let mut registry = ToolRegistry::new();
         let session_callers = Arc::new(SessionCallers::new());
         let loop_cell: Arc<OnceLock<Weak<AppState>>> = Arc::new(OnceLock::new());
@@ -231,8 +260,8 @@ impl ToolRuntime {
         // and the strategy store answers `strategy_manage` CRUD from an in-memory store (see
         // `crate::chat_trade` / `crate::chat_strategy_store`).
         let trade_sink: Arc<dyn tantra_agent_chat_tools::ports::trade_intent::TradeIntentSink> =
-            Arc::new(crate::chat_trade::FeedTradeIntentSink::new(
-                jobs_registry(),
+            Arc::new(crate::chat_trade::FeedTradeIntentSink::with_registry(
+                jobs_registry(database),
                 Some(risk_engine.clone()),
                 crate::orders::REST_ALGO_ID,
             ));

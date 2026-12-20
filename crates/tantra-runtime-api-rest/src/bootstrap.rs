@@ -700,7 +700,7 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         .clone()
         .context("profiles store must be configured before the tool runtime")?;
     let tools = Arc::new(
-        crate::ToolRuntime::from_parts(
+        crate::ToolRuntime::from_parts_with_db(
             state.instruments.clone(),
             state.bars.clone(),
             state.quotes.clone(),
@@ -710,6 +710,7 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
             state.shared_ledger.clone(),
             &config.data_dir,
             state.portfolios.clone(),
+            state.database.as_deref(),
         )
         .context("configuring tool runtime")?,
     );

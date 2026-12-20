@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -244,6 +247,84 @@ pub enum RegistryError {
 
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+
+    #[error("Storage backend error: {0}")]
+    Backend(String),
+}
+
+/// Asynchronous persistence port for job specifications, single-runner lease
+/// claims, fencing tokens, budget usage, and human approvals (runtime gap 0032).
+///
+/// Multi-process deployments use `SqlxJobRegistry` (`tantra-runtime-persistence`)
+/// backed by atomic SQL `UPDATE ... RETURNING` claims; single-process/dev
+/// callers may wrap [`FileJobRegistry`] in [`AsyncFileJobRegistry`], which
+/// offloads all filesystem I/O onto Tokio's blocking pool.
+#[async_trait]
+pub trait JobRegistry: Send + Sync {
+    /// Registers a new job specification.
+    async fn add_job(&self, spec: JobSpec) -> Result<Uuid, RegistryError>;
+
+    /// Retrieves a job specification by ID.
+    async fn get_job(&self, id: &Uuid) -> Result<Option<JobSpec>, RegistryError>;
+
+    /// Lists all registered jobs, ordered by `created_at` ascending.
+    async fn list_jobs(&self) -> Result<Vec<JobSpec>, RegistryError>;
+
+    /// Removes a job specification by ID and returns it.
+    async fn remove_job(&self, id: &Uuid) -> Result<JobSpec, RegistryError>;
+
+    /// Pauses an active job.
+    async fn pause_job(&self, id: &Uuid) -> Result<(), RegistryError>;
+
+    /// Resumes a paused job.
+    async fn resume_job(&self, id: &Uuid) -> Result<(), RegistryError>;
+
+    /// Atomically claims execution of a job, incrementing its monotonic fencing
+    /// counter and granting a worker lease valid until `now + ttl`.
+    async fn claim_job(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        ttl: Duration,
+        now: DateTime<Utc>,
+    ) -> Result<FencingLease, RegistryError>;
+
+    /// Extends an active lease held by `(worker_id, token)`.
+    async fn heartbeat_lease(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegistryError>;
+
+    /// Releases an active lease held by `(worker_id, token)` and sets the next status.
+    async fn release_lease(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        next_status: JobStatus,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegistryError>;
+
+    /// Merges incremental resource usage and transitions to `PendingApproval`
+    /// when budgets are exceeded or `approval_policy == ApprovalPolicy::Manual`.
+    async fn record_usage(
+        &self,
+        id: &Uuid,
+        additional_usage: &BudgetUsage,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError>;
+
+    /// Clears expired leases and marks affected active jobs `Failed`.
+    async fn sweep_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError>;
+
+    /// Returns all jobs currently in `PendingApproval`.
+    async fn approvals_queue(&self) -> Result<Vec<JobSpec>, RegistryError>;
+
+    /// Approves a `PendingApproval` job, returning it to `Active`.
+    async fn approve_job(&self, id: &Uuid) -> Result<(), RegistryError>;
 }
 
 /// Persistent file-based registry storing job specifications in JSON format.
@@ -537,5 +618,143 @@ impl FileJobRegistry {
         }
         job.status = JobStatus::Active;
         self.save()
+    }
+}
+
+/// Async single-process/dev wrapper over [`FileJobRegistry`] that offloads every
+/// filesystem operation to `tokio::task::spawn_blocking`, keeping Tokio worker
+/// threads free of blocking I/O (runtime gap 0032).
+#[derive(Clone)]
+pub struct AsyncFileJobRegistry {
+    inner: Arc<Mutex<FileJobRegistry>>,
+}
+
+impl AsyncFileJobRegistry {
+    /// Loads or creates a file-backed registry on Tokio's blocking pool.
+    pub async fn load_or_create(path: impl Into<PathBuf>) -> Result<Self, RegistryError> {
+        let path = path.into();
+        let registry = tokio::task::spawn_blocking(move || FileJobRegistry::load_or_create(path))
+            .await
+            .map_err(|e| RegistryError::Backend(format!("blocking task failed: {e}")))??;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(registry)),
+        })
+    }
+
+    /// Wraps an already-opened [`FileJobRegistry`] handle.
+    pub fn from_shared(inner: Arc<Mutex<FileJobRegistry>>) -> Self {
+        Self { inner }
+    }
+
+    async fn run_blocking<F, T>(&self, op: F) -> Result<T, RegistryError>
+    where
+        F: FnOnce(&mut FileJobRegistry) -> Result<T, RegistryError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+            op(&mut guard)
+        })
+        .await
+        .map_err(|e| RegistryError::Backend(format!("blocking task failed: {e}")))?
+    }
+}
+
+#[async_trait]
+impl JobRegistry for AsyncFileJobRegistry {
+    async fn add_job(&self, spec: JobSpec) -> Result<Uuid, RegistryError> {
+        self.run_blocking(move |reg| reg.add_job(spec)).await
+    }
+
+    async fn get_job(&self, id: &Uuid) -> Result<Option<JobSpec>, RegistryError> {
+        let id = *id;
+        self.run_blocking(move |reg| Ok(reg.get_job(&id).cloned()))
+            .await
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<JobSpec>, RegistryError> {
+        self.run_blocking(|reg| Ok(reg.list_jobs())).await
+    }
+
+    async fn remove_job(&self, id: &Uuid) -> Result<JobSpec, RegistryError> {
+        let id = *id;
+        self.run_blocking(move |reg| reg.remove_job(&id)).await
+    }
+
+    async fn pause_job(&self, id: &Uuid) -> Result<(), RegistryError> {
+        let id = *id;
+        self.run_blocking(move |reg| reg.pause_job(&id)).await
+    }
+
+    async fn resume_job(&self, id: &Uuid) -> Result<(), RegistryError> {
+        let id = *id;
+        self.run_blocking(move |reg| reg.resume_job(&id)).await
+    }
+
+    async fn claim_job(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        ttl: Duration,
+        now: DateTime<Utc>,
+    ) -> Result<FencingLease, RegistryError> {
+        let id = *id;
+        let worker_id = worker_id.to_string();
+        self.run_blocking(move |reg| reg.claim_job(&id, &worker_id, ttl, now))
+            .await
+    }
+
+    async fn heartbeat_lease(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegistryError> {
+        let id = *id;
+        let worker_id = worker_id.to_string();
+        self.run_blocking(move |reg| reg.heartbeat_lease(&id, &worker_id, token, now))
+            .await
+    }
+
+    async fn release_lease(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        next_status: JobStatus,
+        now: DateTime<Utc>,
+    ) -> Result<(), RegistryError> {
+        let id = *id;
+        let worker_id = worker_id.to_string();
+        self.run_blocking(move |reg| reg.release_lease(&id, &worker_id, token, next_status, now))
+            .await
+    }
+
+    async fn record_usage(
+        &self,
+        id: &Uuid,
+        additional_usage: &BudgetUsage,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError> {
+        let id = *id;
+        let usage = additional_usage.clone();
+        self.run_blocking(move |reg| reg.record_usage(&id, &usage, now))
+            .await
+    }
+
+    async fn sweep_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError> {
+        self.run_blocking(move |reg| Ok(reg.sweep_expired_leases(now)))
+            .await
+    }
+
+    async fn approvals_queue(&self) -> Result<Vec<JobSpec>, RegistryError> {
+        self.run_blocking(|reg| Ok(reg.approvals_queue())).await
+    }
+
+    async fn approve_job(&self, id: &Uuid) -> Result<(), RegistryError> {
+        let id = *id;
+        self.run_blocking(move |reg| reg.approve_job(&id)).await
     }
 }

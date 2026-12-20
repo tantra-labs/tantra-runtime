@@ -7,7 +7,7 @@
 //! before queueing, and holds every intent — paper or live — for human approval. Closes
 //! `tantra-agent/docs/gaps/0012`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tantra_agent_chat_tools::ports::error::PortError;
@@ -16,7 +16,10 @@ use tantra_agent_chat_tools::ports::trade_intent::{
     TradeIntentState, TradeIntentStatus, TradeMode,
 };
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_jobs::{ApprovalPolicy, CronSchedule, FileJobRegistry, JobSpec, JobStatus};
+use tantra_runtime_jobs::{
+    ApprovalPolicy, AsyncFileJobRegistry, CronSchedule, FileJobRegistry, JobRegistry, JobSpec,
+    JobStatus,
+};
 
 /// Cron that never fires (31 Feb) — intent jobs are not scheduled; an operator executes them.
 const NEVER_CRON: &str = "0 0 31 2 *";
@@ -27,20 +30,33 @@ pub const MAX_PENDING_INTENTS: usize = 50;
 pub const MAX_PENDING_INTENTS_PER_SESSION: usize = 5;
 
 /// Trade-intent adapter: a validated, risk-dry-run-checked intent enqueues into the
-/// `FileJobRegistry`-backed approval queue as a `PendingApproval` job — the NoFX human gate.
+/// [`JobRegistry`]-backed approval queue as a `PendingApproval` job — the NoFX human gate.
 /// Never an autonomous dispatch (untrusted-AI principle); a missing registry or risk gate
 /// fails closed with an explicit unavailable error.
 pub struct FeedTradeIntentSink {
-    registry: Option<Arc<Mutex<FileJobRegistry>>>,
+    registry: Option<Arc<dyn JobRegistry>>,
     gate: Option<SharedRiskEngine>,
     algo_id: String,
 }
 
 impl FeedTradeIntentSink {
-    /// Builds the trade-intent adapter over the jobs registry, the shared risk engine and the
-    /// operator-registered algo id.
+    /// Builds the trade-intent adapter over a file-backed jobs registry (wrapped in
+    /// [`AsyncFileJobRegistry`] so file I/O never runs on Tokio workers), the shared risk
+    /// engine, and the operator-registered algo id.
     pub fn new(
         registry: Option<Arc<Mutex<FileJobRegistry>>>,
+        gate: Option<SharedRiskEngine>,
+        algo_id: impl Into<String>,
+    ) -> Self {
+        let registry: Option<Arc<dyn JobRegistry>> = registry
+            .map(|r| Arc::new(AsyncFileJobRegistry::from_shared(r)) as Arc<dyn JobRegistry>);
+        Self::with_registry(registry, gate, algo_id)
+    }
+
+    /// Builds the trade-intent adapter over any [`JobRegistry`] implementation
+    /// (e.g. `SqlxJobRegistry` in multi-process deployments or [`AsyncFileJobRegistry`]).
+    pub fn with_registry(
+        registry: Option<Arc<dyn JobRegistry>>,
         gate: Option<SharedRiskEngine>,
         algo_id: impl Into<String>,
     ) -> Self {
@@ -178,9 +194,11 @@ impl TradeIntentSink for FeedTradeIntentSink {
             );
         }
 
-        let mut registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
-        let pending: Vec<JobSpec> = registry
+        let all_jobs = registry
             .list_jobs()
+            .await
+            .map_err(|e| PortError::internal(e.to_string()))?;
+        let pending: Vec<JobSpec> = all_jobs
             .into_iter()
             .filter(|j| {
                 j.status == JobStatus::PendingApproval
@@ -205,6 +223,7 @@ impl TradeIntentSink for FeedTradeIntentSink {
         }
         let id = registry
             .add_job(spec)
+            .await
             .map_err(|e| PortError::internal(e.to_string()))?;
         Ok(TradeIntentStatus {
             intent_id: Some(id.to_string()),

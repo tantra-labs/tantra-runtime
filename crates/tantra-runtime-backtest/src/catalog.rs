@@ -118,6 +118,9 @@ pub enum CatalogError {
         /// Parser failure detail.
         reason: Box<str>,
     },
+    /// Backtest execution failed (invalid quantity, unsupported fee jurisdiction, or ledger rejection).
+    #[error("backtest execution failed: {0}")]
+    Backtest(#[from] crate::engine::BacktestError),
 }
 
 fn parse_interval(timeframe: &str) -> Result<Timeframe, CatalogError> {
@@ -131,6 +134,11 @@ impl From<CatalogError> for PortError {
     fn from(err: CatalogError) -> Self {
         match err {
             CatalogError::NotFound { .. } => PortError::NotFound(err.to_string()),
+            CatalogError::Backtest(crate::engine::BacktestError::UnsupportedJurisdiction {
+                error,
+                ..
+            }) => error,
+            CatalogError::Backtest(other) => PortError::CalculationFailed(other.to_string()),
             CatalogError::Manifest(ref me)
                 if matches!(
                     me,
