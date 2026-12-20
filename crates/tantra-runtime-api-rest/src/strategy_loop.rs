@@ -52,7 +52,7 @@ use tantra_runtime_api::{
     StrategySweepRequest, StrategySweepResponse, StrategyTradeSummaryDto, StudyAssetClass,
     SweepCandidateResultDto, SweepKpiDeltaDto, TradeConnectorRayDto, ZoneBandDto,
 };
-use tantra_runtime_backtest::NseTradingCalendar;
+use tantra_runtime_engine::backtest::NseTradingCalendar;
 
 use crate::experimental_analysis::{
     invalid_field, load_daily_study_bars, load_intraday_study_bars, parse_date_range,

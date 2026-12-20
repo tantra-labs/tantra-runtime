@@ -3,10 +3,10 @@
 //! # How a run executes
 //!
 //! [`BacktestExecutor::execute`] drives the real, synchronous event kernel in
-//! `tantra-runtime-backtest` ([`BacktestEngine`]): it reads the run's bars
+//! `tantra-runtime-engine` (`backtest`) ([`BacktestEngine`]): it reads the run's bars
 //! through the canonical [`tantra_core::BarReader`] port, builds the strategy
 //! from the [`StrategyRegistry`], and runs the engine over the bars. The
-//! engine drives the same [`tantra_runtime_strategy::StrategyRunner`] the live
+//! engine drives the same [`tantra_runtime_engine::strategy::StrategyRunner`] the live
 //! and paper paths use, so a backtest gets the identical pre-trade risk
 //! gating, warm-up-bar suppression, statutory fee computation
 //! (`tantra_ledger::journal::TaxCalculator`), T+1 settlement timing and
@@ -56,19 +56,19 @@ use tantra_runtime_api::{
     ResolvedBacktest, ResolvedRequest, ResultCache, RunExecutor, RunJob, RunOutcome,
     SweepReportResponse, parse_instrument_id, parse_timeframe, unknown_strategy,
 };
-use tantra_runtime_backtest::calendar::NseTradingCalendar;
-use tantra_runtime_backtest::catalog::{CatalogError, CatalogLoader};
-use tantra_runtime_backtest::engine::{BacktestConfig, BacktestEngine, BacktestResult};
-use tantra_runtime_backtest::events::MarketEvent;
-use tantra_runtime_backtest::sim::latency::NetworkLatency;
-use tantra_runtime_backtest::sim::mis::MisSquareOffManager;
-use tantra_runtime_backtest::sim::slippage::SlippageModel;
-use tantra_runtime_strategy::config::{AccountConfig, ExecutionConfig, FillModel};
-use tantra_runtime_strategy::{DynStrategy, SmaCrossover, Strategy};
+use tantra_runtime_engine::backtest::calendar::NseTradingCalendar;
+use tantra_runtime_engine::backtest::catalog::{CatalogError, CatalogLoader};
+use tantra_runtime_engine::backtest::engine::{BacktestConfig, BacktestEngine, BacktestResult};
+use tantra_runtime_engine::backtest::events::MarketEvent;
+use tantra_runtime_engine::backtest::sim::latency::NetworkLatency;
+use tantra_runtime_engine::backtest::sim::mis::MisSquareOffManager;
+use tantra_runtime_engine::backtest::sim::slippage::SlippageModel;
+use tantra_runtime_engine::strategy::config::{AccountConfig, ExecutionConfig, FillModel};
+use tantra_runtime_engine::strategy::{DynStrategy, SmaCrossover, Strategy};
 
 use crate::registry::StrategyRegistry;
 
-/// Runs a resolved backtest or sweep job on the real `tantra-runtime-backtest` engine.
+/// Runs a resolved backtest or sweep job on the real `tantra-runtime-engine` (`backtest`) engine.
 ///
 /// The engine is generic over the strategy it drives; the registry hands out
 /// type-erased `Box<dyn Strategy>` values, so each run wraps its strategy in a
@@ -308,10 +308,11 @@ impl BacktestExecutor {
                 .map_err(|e| invalid("cashflow_schedule", "invalid_schedule", e.to_string()))?;
         }
         engine.try_run_events(events).map_err(|e| match e {
-            tantra_runtime_backtest::BacktestError::UnsupportedJurisdiction { error, .. } => {
-                port_error(error)
-            }
-            tantra_runtime_backtest::BacktestError::Quantity(q) => {
+            tantra_runtime_engine::backtest::BacktestError::UnsupportedJurisdiction {
+                error,
+                ..
+            } => port_error(error),
+            tantra_runtime_engine::backtest::BacktestError::Quantity(q) => {
                 invalid("quantity", "invalid_quantity", q.to_string())
             }
             other => ErrorDetail::new(ErrorCode::InternalError, other.to_string()),

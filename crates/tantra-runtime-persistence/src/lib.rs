@@ -14,7 +14,6 @@ pub mod decisions;
 pub mod domain_stores;
 pub mod dossiers;
 pub mod fills;
-pub mod jobs;
 pub mod messages;
 pub mod migrations;
 pub mod monitor;
@@ -38,7 +37,6 @@ pub use dossiers::{
     ResearchDossierRepository, SqlxDossierStore, StoredDossier,
 };
 pub use fills::{FillStore, FillStoreError, PersistedFill};
-pub use jobs::SqlxJobRegistry;
 pub use messages::RiskBreachEvent;
 pub use migrations::{
     MigrationError, MigrationOutcome, connect_and_migrate, migrate, rollback_last,

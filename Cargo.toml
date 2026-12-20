@@ -1,14 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/tantra-runtime-actors",
   "crates/tantra-runtime-api",
   "crates/tantra-runtime-api-rest",
-  "crates/tantra-runtime-backtest",
-  "crates/tantra-runtime-jobs",
+  "crates/tantra-runtime-engine",
   "crates/tantra-runtime-persistence",
-  "crates/tantra-runtime-strategy",
-  "crates/tantra-runtime-testing",
 ]
 
 [workspace.package]
@@ -24,14 +20,10 @@ tantra-core = { path = "../tantra-core" }
 tantra-research = { path = "../tantra-core/crates/tantra-research" }
 tantra-risk = { path = "../tantra-risk" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
-tantra-runtime-actors = { path = "crates/tantra-runtime-actors" }
 tantra-runtime-api = { path = "crates/tantra-runtime-api" }
 tantra-runtime-api-rest = { path = "crates/tantra-runtime-api-rest" }
-tantra-runtime-backtest = { path = "crates/tantra-runtime-backtest" }
+tantra-runtime-engine = { path = "crates/tantra-runtime-engine" }
 tantra-runtime-persistence = { path = "crates/tantra-runtime-persistence" }
-tantra-runtime-jobs = { path = "crates/tantra-runtime-jobs" }
-tantra-runtime-strategy = { path = "crates/tantra-runtime-strategy" }
-tantra-runtime-testing = { path = "crates/tantra-runtime-testing" }
 tantra-market-store = { path = "../tantra-market/crates/tantra-market-store" }
 tantra-market-core = { path = "../tantra-market/crates/tantra-market-core" }
 tantra-market-compute = { path = "../tantra-market/crates/tantra-market-compute" }

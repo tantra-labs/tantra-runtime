@@ -1,6 +1,6 @@
-# `tantra-runtime-actors` — Actor System Reference
+# `tantra-runtime-engine` (`actors`) — Actor System Reference
 
-Crate `crates/tantra-runtime-actors/` (13 src files, ~3.2k lines).
+Crate `crates/tantra-runtime-engine (actors)/` (13 src files, ~3.2k lines).
 Crate doc: *"Asynchronous actor runtime and supervision tree for market data, strategies,
 risk gate, and execution"*.
 
@@ -169,7 +169,7 @@ actual-vs-threshold.
 `tantra-exec-core` (`BrokerExecutor`/`BrokerError`); `tokio` (full), `tokio-util 0.7`
 (CancellationToken), `async-trait`, `futures`, `chrono`, `rust_decimal`, `thiserror`,
 `tracing`, `serde`/`serde_json`, `uuid`, `prometheus 0.13`, `axum 0.7`. Dev:
-`tracing-subscriber`, `tantra-runtime-testing`.
+`tracing-subscriber`, `tantra-runtime-engine` (`testing`).
 
 ## 8. Tests (`tests/`, 5 files)
 

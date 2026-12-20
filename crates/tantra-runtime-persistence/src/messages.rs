@@ -1,7 +1,7 @@
 //! Local mirror of the actor message contracts that the persistence layer
 //! consumes.
 //!
-//! [`RiskBreachEvent`] mirrors `tantra-runtime-actors`'
+//! [`RiskBreachEvent`] mirrors `tantra-runtime-engine` (`actors`)'
 //! `messages::RiskBreachEvent` field-for-field so the audit ledger can record
 //! structured pre-trade risk refusals without depending on the actor runtime
 //! crate (which depends on this crate's audit ledger).

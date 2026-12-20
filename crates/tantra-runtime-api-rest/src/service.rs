@@ -63,13 +63,13 @@ pub struct ShutdownReport {
 
 /// Converts `tantra-nou-strategy`'s own bar-aggregation unit (used by a Rust-registered
 /// strategy's manifest) to the REST contract's `tantra_runtime_api::wire::BarAggregation`. Every
-/// `tantra_runtime_strategy::BarAggregation` variant has a direct match; the wire enum's extra
-/// `Month` variant has no `tantra_runtime_strategy` source and so is never produced here.
+/// `tantra_runtime_engine::strategy::BarAggregation` variant has a direct match; the wire enum's extra
+/// `Month` variant has no `tantra_runtime_engine::strategy` source and so is never produced here.
 fn to_api_aggregation(
-    aggregation: tantra_runtime_strategy::BarAggregation,
+    aggregation: tantra_runtime_engine::strategy::BarAggregation,
 ) -> tantra_runtime_api::wire::BarAggregation {
     use tantra_runtime_api::wire::BarAggregation as Api;
-    use tantra_runtime_strategy::BarAggregation as Strategy;
+    use tantra_runtime_engine::strategy::BarAggregation as Strategy;
     match aggregation {
         Strategy::Second => Api::Second,
         Strategy::Minute => Api::Minute,
@@ -82,15 +82,17 @@ fn to_api_aggregation(
 /// Converts a `tantra-nou-strategy` manifest (what [`StrategyRegistry::ir_for`] compiles a
 /// Rust-registered strategy's IR from) to `tantra_runtime_api::StrategyManifest`, the wire/persisted
 /// shape [`RunStore::submit`]/[`tantra_runtime_api::RunManifest`] actually store. The two manifests
-/// have diverged beyond a field renaming — `tantra_runtime_strategy`'s has no `tantra_runtime_api` equivalent
+/// have diverged beyond a field renaming — `tantra_runtime_engine::strategy`'s has no `tantra_runtime_api` equivalent
 /// for `schedules`/`parameters` (dropped here: the registered strategies never set them) and
 /// its `Universe::Named` has no `tantra_runtime_api::Universe` equivalent (approximated as
 /// `Unrestricted`; `StrategyRegistry::ir_for` never actually builds a `Named` universe, only
 /// `Explicit`, so this never actually triggers today).
-fn to_api_manifest(manifest: &tantra_runtime_strategy::StrategyManifest) -> StrategyManifest {
+fn to_api_manifest(
+    manifest: &tantra_runtime_engine::strategy::StrategyManifest,
+) -> StrategyManifest {
     let universe = match &manifest.universe {
-        tantra_runtime_strategy::Universe::Explicit(ids) => Universe::Explicit(ids.clone()),
-        tantra_runtime_strategy::Universe::Named(_) => Universe::Unrestricted,
+        tantra_runtime_engine::strategy::Universe::Explicit(ids) => Universe::Explicit(ids.clone()),
+        tantra_runtime_engine::strategy::Universe::Named(_) => Universe::Unrestricted,
     };
     StrategyManifest::new(
         manifest.name.clone(),
@@ -111,8 +113,8 @@ fn to_api_manifest(manifest: &tantra_runtime_strategy::StrategyManifest) -> Stra
 /// `tantra_runtime_api::StrategyIr` [`resolve_strategy`] must return either way (the catalog branch
 /// already holds one); see [`to_api_manifest`] for what that conversion drops. Re-derives
 /// subscriptions/warmup through [`StrategyIr::compile`] rather than copying
-/// `tantra_runtime_strategy::StrategyIr`'s own (differently-shaped) resolved fields.
-fn to_api_ir(ir: tantra_runtime_strategy::StrategyIr) -> Result<StrategyIr, ErrorDetail> {
+/// `tantra_runtime_engine::strategy::StrategyIr`'s own (differently-shaped) resolved fields.
+fn to_api_ir(ir: tantra_runtime_engine::strategy::StrategyIr) -> Result<StrategyIr, ErrorDetail> {
     StrategyIr::compile(to_api_manifest(&ir.manifest)).map_err(|e| {
         ErrorDetail::new(ErrorCode::InternalError, e.to_string())
             .with_context(json!({"reason": "registered_ir"}))

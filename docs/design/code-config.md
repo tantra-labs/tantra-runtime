@@ -1,6 +1,6 @@
-# `tantra-runtime-strategy::config` — Run Configuration Reference
+# `tantra-runtime-engine (strategy)::config` — Run Configuration Reference
 
-Module `crates/tantra-runtime-strategy/src/config/` (folded from `tantra-runtime-config` in root Plan `0025` Phase 3).
+Module `crates/tantra-runtime-engine/src/strategy/config/` (folded from `tantra-runtime-config` in root Plan `0025` Phase 3).
 
 ## 1. Purpose
 
@@ -87,7 +87,7 @@ a rename-era leftover; the type is `tantra_runtime_config::BacktestRunConfig`.
 ## 5. Dependencies
 
 `schemars` (JsonSchema for codegen), `serde`, `tantra-core` (`InstrumentId`),
-`tantra-risk` (`RiskLimits`, `OrderRateLimit`), `tantra-runtime-strategy`
+`tantra-risk` (`RiskLimits`, `OrderRateLimit`), `tantra-runtime-engine` (`strategy`)
 (`StrategyManifest`, `Universe`).
 
 ## 6. Tests (`tests/`, 3 files)

@@ -1,6 +1,6 @@
-# `tantra-runtime-jobs` — Job Scheduler Reference
+# `tantra-runtime-engine` (`jobs`) — Job Scheduler Reference
 
-Crate `crates/tantra-runtime-jobs/` (5 src files, ~1.7k lines).
+Crate `crates/tantra-runtime-engine (jobs)/` (5 src files, ~1.7k lines).
 Crate doc: *"Scheduled cron & background job runner"* — cron expressions, job definitions, and
 built-in job implementations for pre-market TOTP refresh, EOD settlement, and snapshot jobs.
 Includes a persistent file-backed registry, multi-dimensional budgets, heartbeat lease fencing,

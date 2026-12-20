@@ -10,7 +10,7 @@
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-strategy/src/synthetic_oco.rs` `on_bar`: a partial target fill cancels the resting stop (`stop_broker_id.take()`) without re-arming it for the runner quantity, so the runner has no resting stop until the next `trail_stop`.
+- `crates/tantra-runtime-engine/src/strategy/synthetic_oco.rs` `on_bar`: a partial target fill cancels the resting stop (`stop_broker_id.take()`) without re-arming it for the runner quantity, so the runner has no resting stop until the next `trail_stop`.
 - An interrupted trail is resumable only in memory (`stale_stop_ids`); it is not reconciled against broker state after a restart.
 - The rest of the driver still returns `Result<_, String>` (root plan 0019 P3.3).
 
@@ -22,7 +22,7 @@
 2. Reconcile `stale_stop_ids` and the resting stop against broker open orders on resume.
 3. Replace the remaining `String` errors with a typed enum.
 
-**Verification**: tests with a failing mock `BrokerAdapter` at each step; proptest over fill/cancel/trail interleavings in `crates/tantra-runtime-strategy/tests/`; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-strategy --profile prod`, `make prod`.
+**Verification**: tests with a failing mock `BrokerAdapter` at each step; proptest over fill/cancel/trail interleavings in `crates/tantra-runtime-engine/tests/strategy_*`; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-engine --profile prod`, `make prod`.
 
 ## Related
 

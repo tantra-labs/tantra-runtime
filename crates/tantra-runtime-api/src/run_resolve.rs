@@ -19,21 +19,21 @@ pub const DEFAULT_BAR_SPEC: &str = "1d";
 
 /// Fill models a [`BacktestRequest`] may name, in the server's own spellings.
 ///
-/// `tantra-runtime-api` sits above `tantra-runtime-strategy` in the layering and cannot read
-/// `tantra_runtime_strategy::config::FillModel`, so this list is pinned equal to it by a test in
+/// `tantra-runtime-api` sits above `tantra-runtime-engine` (`strategy`) in the layering and cannot read
+/// `tantra_runtime_engine::strategy::config::FillModel`, so this list is pinned equal to it by a test in
 /// the REST crate (which can read both). A name outside the list is a 422 at submit.
 pub const FILL_MODELS: [&str; 4] = ["bar_fill", "bar_fill_through", "l2", "none"];
 
 /// Initial capital used when `initial_capital` is omitted.
 ///
-/// Mirrors `tantra_runtime_strategy::config::AccountConfig::default().starting_cash`; this crate sits above
-/// `tantra-runtime-strategy` in the layering and cannot read it, so the REST crate pins the two equal.
+/// Mirrors `tantra_runtime_engine::strategy::config::AccountConfig::default().starting_cash`; this crate sits above
+/// `tantra-runtime-engine` (`strategy`) in the layering and cannot read it, so the REST crate pins the two equal.
 pub const DEFAULT_INITIAL_CAPITAL: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
 
 /// Largest flat commission per fill a [`BacktestRequest`] may name, equal to
-/// `tantra_runtime_backtest::bar_fill::MAX_FLAT_COST`.
+/// `tantra_runtime_engine::backtest::bar_fill::MAX_FLAT_COST`.
 ///
-/// This crate sits above `tantra-runtime-backtest` in the layering and cannot read the constant, so a test
+/// This crate sits above `tantra-runtime-engine` (`backtest`) in the layering and cannot read the constant, so a test
 /// in the REST crate (which can read both) pins the two equal. A value outside the range is a
 /// 422 at submit, never a silent clamp.
 pub const MAX_COMMISSION_PER_FILL: Decimal = Decimal::from_parts(1_000_000_000, 0, 0, false, 0);

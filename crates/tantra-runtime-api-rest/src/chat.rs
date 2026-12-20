@@ -168,16 +168,16 @@ impl LlmProviderRegistry {
     }
 }
 
-/// Builds the runtime [`tantra_runtime_jobs::JobRegistry`] for the chat trade-intent sink
-/// (docs/gaps/0007 item 17, gap 0032): uses [`tantra_runtime_persistence::SqlxJobRegistry`]
+/// Builds the runtime [`tantra_runtime_engine::jobs::JobRegistry`] for the chat trade-intent sink
+/// (docs/gaps/0007 item 17, gap 0032): uses [`tantra_runtime_engine::jobs::SqlxJobRegistry`]
 /// when a database is configured (multi-process safe), otherwise wraps the file registry
-/// (`TANTRA_JOBS_PATH` or `~/.tantra/jobs.json`) in [`tantra_runtime_jobs::AsyncFileJobRegistry`]
+/// (`TANTRA_JOBS_PATH` or `~/.tantra/jobs.json`) in [`tantra_runtime_engine::jobs::AsyncFileJobRegistry`]
 /// so file I/O stays off Tokio worker threads.
 pub(crate) fn jobs_registry(
     database: Option<&tantra_runtime_persistence::Database>,
-) -> Option<Arc<dyn tantra_runtime_jobs::JobRegistry>> {
+) -> Option<Arc<dyn tantra_runtime_engine::jobs::JobRegistry>> {
     if let Some(db) = database {
-        return Some(Arc::new(tantra_runtime_persistence::SqlxJobRegistry::new(
+        return Some(Arc::new(tantra_runtime_engine::jobs::SqlxJobRegistry::new(
             db,
         )));
     }
@@ -191,9 +191,9 @@ pub(crate) fn jobs_registry(
                     .join("jobs.json")
             })
         })?;
-    match tantra_runtime_jobs::FileJobRegistry::load_or_create(path) {
+    match tantra_runtime_engine::jobs::FileJobRegistry::load_or_create(path) {
         Ok(registry) => Some(Arc::new(
-            tantra_runtime_jobs::AsyncFileJobRegistry::from_shared(Arc::new(
+            tantra_runtime_engine::jobs::AsyncFileJobRegistry::from_shared(Arc::new(
                 std::sync::Mutex::new(registry),
             )),
         )),

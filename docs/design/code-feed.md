@@ -38,7 +38,7 @@ crates don't have to be renamed in one sweep.
 
 `DataSourceConfig::Local { root }` ([`code-config.md`](code-config.md)) →
 `Lakehouse`/`DatasetReader`/`ParquetBarSource` → bars/ticks into
-`tantra-runtime-backtest`; `TickRecorder` + `write_tick_file` persist live
+`tantra-runtime-engine` (`backtest`); `TickRecorder` + `write_tick_file` persist live
 captures; `CatalogInstrumentMaster` answers `/instruments`.
 
 ## 4. Dependencies
@@ -60,7 +60,7 @@ elsewhere; documented here so nobody re-implements them in the wrong repo:
 |---|---|---|
 | `tantra-runtime-market` | `// Stub crate: tantra-me-market` | `tantra-market` repo (tick coalescing, L2/L3 depth) |
 | `tantra-indicators` | `// Stub crate: tantra-indicators` | `tantra-market` repo (indicator library) |
-| `tantra-runtime-test-utils` | `// Stub crate: tantra-testing` | superseded by `tantra-runtime-testing` |
+| `tantra-runtime-test-utils` | `// Stub crate: tantra-testing` | superseded by `tantra-runtime-engine` (`testing`) |
 
 ## 7. Invariants & Notables
 

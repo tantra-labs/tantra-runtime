@@ -6,7 +6,7 @@ use serde_json::json;
 use tantra_core::InstrumentId;
 use tantra_runtime_api::parse_timeframe;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
-use tantra_runtime_strategy::{
+use tantra_runtime_engine::strategy::{
     BuyAndHold, RsiReversal, SipRebalancer, SmaCrossover, Strategy, StrategyIr, StrategyManifest,
     Subscriptions, TimeframeSpec, Universe,
 };
@@ -23,9 +23,9 @@ fn default_quantity() -> tantra_core::Quantity {
 /// mapped onto some other unit.
 fn to_strategy_aggregation(
     aggregation: tantra_runtime_api::wire::BarAggregation,
-) -> Result<tantra_runtime_strategy::BarAggregation, ErrorDetail> {
+) -> Result<tantra_runtime_engine::strategy::BarAggregation, ErrorDetail> {
     use tantra_runtime_api::wire::BarAggregation as Api;
-    use tantra_runtime_strategy::BarAggregation as Strategy;
+    use tantra_runtime_engine::strategy::BarAggregation as Strategy;
     match aggregation {
         Api::Second => Ok(Strategy::Second),
         Api::Minute => Ok(Strategy::Minute),

@@ -1,6 +1,6 @@
-# `tantra-runtime-strategy` — Strategy Runtime Reference
+# `tantra-runtime-engine` (`strategy`) — Strategy Runtime Reference
 
-Crate `crates/tantra-runtime-strategy/` — lib name `tantra_runtime_strategy`.
+Crate `crates/tantra-runtime-engine (strategy)/` — lib name `tantra_runtime_engine::strategy`.
 Description: *"Strategy trait, runner state machine, and manifest contracts for Tantra"*.
 Crate lints: `#![deny(missing_docs)]`, `#![deny(rustdoc::broken_intra_doc_links)]`,
 `#![deny(unsafe_code)]`.

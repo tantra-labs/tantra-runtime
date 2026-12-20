@@ -1,7 +1,7 @@
 # 0044 — Cash-flow backtest follow-ups: rotation strategy, named baskets, venue fees, Python hook parity
 
 **Status**: open
-**Target Scope**: `tantra-runtime-strategy`, `tantra-runtime-api-rest` (`executor.rs`, `registry.rs`), `tantra-runtime-backtest` (`engine.rs`); Python parity in `tantra-ffi` / `tantra-strategies`
+**Target Scope**: `tantra-runtime-engine` (`strategy`), `tantra-runtime-api-rest` (`executor.rs`, `registry.rs`), `tantra-runtime-engine` (`backtest`) (`engine.rs`); Python parity in `tantra-ffi` / `tantra-strategies`
 **Plan**: `0014` (implemented; see [plans index](../plans/README.md)) Phase C (follows closed gap 0042; root gap [`0032`](../../../docs/gaps/0032-missing-cashflow-sip-simulation-and-options-capital-suitability.md))
 
 ## What's missing

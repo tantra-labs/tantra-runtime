@@ -6,7 +6,7 @@
 
 ## Progress (2026-12-09)
 
-Done in `crates/tantra-runtime-actors/src/supervisor.rs`: each actor sits behind a `Mailbox` (stable bounded front sender plus relay into the current actor's private channel), so a restarted actor gets a fresh receiver while peer senders stay valid; a monitor task owns the handles in a `JoinSet`, restarts failures with exponential backoff and a maximum restart intensity (`SupervisionPolicy`), `AllForOne` restarts siblings, a crash of the risk or execution actor halts trading globally until both are alive again (given up and left halted when the intensity is exceeded), `RiskActor` keeps its in-flight ack set across restarts (`with_in_flight`) next to the shared `SharedRiskEngine`, `shutdown_gracefully` returns a typed `ShutdownError` and aborts stuck actors, and `kill_actor` provides the chaos hook. Tests: `tests/supervision_tests.rs` (6).
+Done in `crates/tantra-runtime-engine/src/actors/supervisor.rs`: each actor sits behind a `Mailbox` (stable bounded front sender plus relay into the current actor's private channel), so a restarted actor gets a fresh receiver while peer senders stay valid; a monitor task owns the handles in a `JoinSet`, restarts failures with exponential backoff and a maximum restart intensity (`SupervisionPolicy`), `AllForOne` restarts siblings, a crash of the risk or execution actor halts trading globally until both are alive again (given up and left halted when the intensity is exceeded), `RiskActor` keeps its in-flight ack set across restarts (`with_in_flight`) next to the shared `SharedRiskEngine`, `shutdown_gracefully` returns a typed `ShutdownError` and aborts stuck actors, and `kill_actor` provides the chaos hook. Tests: `tests/supervision_tests.rs` (6).
 
 ## What's stubbed or hardcoded
 
@@ -22,7 +22,7 @@ Done in `crates/tantra-runtime-actors/src/supervisor.rs`: each actor sits behind
 1. Persist and restore OMS state across an `ExecutionActor` restart (via `tantra-runtime-persistence`, see [0021](0021-durable-trading-state.md)) and call it from the execution spawner.
 2. Link the supervisor into the composition root ([0053](0053-live-execution-composition-root.md)).
 
-**Verification**: restart test that kills the execution actor with open orders and asserts the restored OMS; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
+**Verification**: restart test that kills the execution actor with open orders and asserts the restored OMS; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-engine --profile prod`, `make prod`.
 
 ## Related
 

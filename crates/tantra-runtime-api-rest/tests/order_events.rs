@@ -10,7 +10,7 @@ use tantra_runtime_api_rest::market_feed::wire::{
 };
 use tantra_runtime_api_rest::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
 use tantra_runtime_api_rest::{AppState, api_router_with};
-use tantra_runtime_testing::fixtures::any_instrument;
+use tantra_runtime_engine::testing::fixtures::any_instrument;
 use tower::util::ServiceExt;
 
 fn state() -> AppState {

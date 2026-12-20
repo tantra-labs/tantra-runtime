@@ -1,17 +1,17 @@
-# `tantra-runtime-testing` & `tantra-runtime-test-utils` — Test Harness Reference
+# `tantra-runtime-engine` (`testing`) & `tantra-runtime-test-utils` — Test Harness Reference
 
-Crates `crates/tantra-runtime-testing/` (5 src files) and
+Crates `crates/tantra-runtime-engine (testing)/` (5 src files) and
 `crates/tantra-runtime-test-utils/` (stub).
 
 ## 1. Purpose
 
-`tantra-runtime-testing` is the deterministic test harness for the runtime's
+`tantra-runtime-engine` (`testing`) is the deterministic test harness for the runtime's
 actor pipeline, execution paths, and backtests: a mock `BrokerExecutor`, an
 empty `MarketDataFeed`, simulation fill helpers, and fixed-time fixtures.
 `tantra-runtime-test-utils` is an empty stub placeholder (`// Stub crate:
 tantra-testing`) kept for workspace shape.
 
-## 2. Module Map (`tantra-runtime-testing`)
+## 2. Module Map (`tantra-runtime-engine` (`testing`))
 
 | File | Contents |
 |---|---|
@@ -82,7 +82,7 @@ feed them to actor pipelines or backtests with `MockBrokerExecutor` /
 ## 6. Tests
 
 The crate is the test support library; it has no own `tests/` directory. Its
-consumers include `tantra-runtime-actors` (`actor_runtime_tests.rs`,
+consumers include `tantra-runtime-engine` (`actors`) (`actor_runtime_tests.rs`,
 `e2e_integration_stress.rs`, `observability_audit_tests.rs`) and other runtime
 crates' test suites.
 

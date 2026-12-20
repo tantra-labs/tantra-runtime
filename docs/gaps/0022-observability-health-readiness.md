@@ -11,7 +11,7 @@ Done: public root `GET /livez` and `GET /readyz` (database ping, lakehouse root 
 Remaining:
 
 - `/readyz` does not check the run queue, feed lag or a broker session (`BrokerHealthProbe`); no draining state.
-- No `/metrics` route: `crates/tantra-runtime-actors/src/metrics.rs` `MetricsCollector::router()` has no non-test caller and no bridge to the `tantra-exec` `prometheus` registry; no tracing subscriber / JSON log config / OTLP exporter.
+- No `/metrics` route: `crates/tantra-runtime-engine/src/actors/metrics.rs` `MetricsCollector::router()` has no non-test caller and no bridge to the `tantra-exec` `prometheus` registry; no tracing subscriber / JSON log config / OTLP exporter.
 - `Supervisor` exposes no `health()` snapshot; `shutdown_gracefully` returns `Result<(), String>` (actors crate, owned by the actors batch).
 - `lib.rs` `serve_with_config` is plain `axum::serve`; SIGTERM drain with audit flush and non-zero exit on timeout, and TLS termination docs, are not done; `bootstrap.rs` still uses `println!`.
 

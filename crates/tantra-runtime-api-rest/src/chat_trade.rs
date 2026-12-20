@@ -16,7 +16,7 @@ use tantra_agent_chat_tools::ports::trade_intent::{
     TradeIntentState, TradeIntentStatus, TradeMode,
 };
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_jobs::{
+use tantra_runtime_engine::jobs::{
     ApprovalPolicy, AsyncFileJobRegistry, CapScope, CronSchedule, FileJobRegistry, JobRegistry,
     JobSpec, JobStatus, PendingCap, RegistryError,
 };

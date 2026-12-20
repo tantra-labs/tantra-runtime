@@ -1,12 +1,12 @@
-# `tantra-runtime-backtest` — Event-Driven Backtester Reference
+# `tantra-runtime-engine` (`backtest`) — Event-Driven Backtester Reference
 
-Crate `crates/tantra-runtime-backtest/` — lib name `tantra_runtime_backtest`.
+Crate `crates/tantra-runtime-engine (backtest)/` — lib name `tantra_runtime_engine::backtest`.
 Crate doc: *"Research-live parity event-driven backtesting engine"*.
 
 ## 1. Purpose
 
-- Drive the **real** sync `tantra_runtime_strategy::Strategy` through
-  `tantra_runtime_strategy::StrategyRunner` — the identical runner live/paper use — so a
+- Drive the **real** sync `tantra_runtime_engine::strategy::Strategy` through
+  `tantra_runtime_engine::strategy::StrategyRunner` — the identical runner live/paper use — so a
   backtest gets the same pre-trade risk gating, warm-up-bar suppression, and intent/order
   rejection bookkeeping instead of a reimplemented subset.
 - Enforce the canonical event chain `MarketEvent → SignalEvent → OrderEvent → FillEvent`
@@ -221,7 +221,7 @@ strategy).
 `tantra-core` (types, `BarReader`, `TradingCalendar`, sizing ports), `tantra-risk`
 (`RiskEngine`), `tantra-ledger-portfolio` (`AccountState`, `ClearingCalendar`, `DematHoldings`,
 `SettlementEngine`), `tantra-ledger-journal` (`ProductType`, `TaxBreakdown`, `TaxCalculator`,
-`Transaction`, `post_transaction`), `tantra-runtime-strategy` (`Strategy`, `StrategyRunner`,
+`Transaction`, `post_transaction`), `tantra-runtime-engine` (`strategy`) (`Strategy`, `StrategyRunner`,
 `LedgerContext`), `arrow`/`parquet` (catalog), `rust_decimal`, `chrono`, `serde`, `uuid`,
 `tracing`, `tokio`. Dev: `tempfile` (synthetic catalogs), `tantra-agent` (deterministic
 LLM-prompt replay test).

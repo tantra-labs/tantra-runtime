@@ -6,7 +6,7 @@
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-actors/src/portfolio.rs`: `fills_history` (bounded ring now) is in memory only; see Progress.
+- `crates/tantra-runtime-engine/src/actors/portfolio.rs`: `fills_history` (bounded ring now) is in memory only; see Progress.
 
 ## Why
 
@@ -16,7 +16,7 @@ Memory grows O(fills x positions) per day and the history is not persisted, so p
 
 Persist and replay the fill history (see Progress).
 
-**Verification**: proptest in `crates/tantra-runtime-actors/tests/` on fill sequences asserting bounded memory and quantity round-trip; test for the invalid-quantity error; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-actors --profile prod`, `make prod`.
+**Verification**: proptest in `crates/tantra-runtime-engine/tests/actors_*` on fill sequences asserting bounded memory and quantity round-trip; test for the invalid-quantity error; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-engine --profile prod`, `make prod`.
 
 ## Progress (2026-12-09)
 

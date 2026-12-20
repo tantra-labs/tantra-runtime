@@ -26,7 +26,7 @@ use tantra_core::{Exchange, InstrumentId};
 use tantra_market_store::{ManifestCommit, ManifestError};
 use tantra_runtime_api::parse_timeframe;
 use tantra_runtime_api::wire::{BarAggregation, BarSpecification, PriceType};
-use tantra_runtime_backtest::catalog::{CatalogError, CatalogLoader};
+use tantra_runtime_engine::backtest::catalog::{CatalogError, CatalogLoader};
 use thiserror::Error;
 
 /// Converts the REST contract's bar specification (`tantra_runtime_api::wire`, this crate's own

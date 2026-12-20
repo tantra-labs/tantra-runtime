@@ -2,7 +2,7 @@
 
 **Status**: open
 **Filed**: 2026-12-02 — follow-up to gap 0052 (closed) and root gap 0010 · **Severity**: medium
-**Area**: `tantra-runtime-actors`, the binary composition root (see gap 0026)
+**Area**: `tantra-runtime-engine` (`actors`), the binary composition root (see gap 0026)
 
 ## What's stubbed or hardcoded
 
@@ -23,7 +23,7 @@ tests assemble them:
 
 Until a composition root wires these, a live process still loses compact-tag attribution
 and applied fill ids across a restart. The parts are tested in isolation
-(`crates/tantra-runtime-actors/tests/restart_recovery_tests.rs`), not in a running server.
+(`crates/tantra-runtime-engine/tests/actors_restart_recovery_tests.rs`), not in a running server.
 
 ## How to close it
 

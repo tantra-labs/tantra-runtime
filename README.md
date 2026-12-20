@@ -6,14 +6,14 @@ Core orchestration engine uniting data feeds, risk gates, strategies, and execut
 
 ## Subcrates (8 crates)
 
-- `tantra-runtime-actors` — Tokio actor engine and message router
-- `tantra-runtime-backtest` — Event-driven historical backtester + `enhancer` (GA, Bayesian TPE, WFO, Odysseus)
-- `tantra-runtime-strategy` — Strategy lifecycle manager, signal pipeline, and `config` (TOML schema + presets)
+- `tantra-runtime-engine` (`actors`) — Tokio actor engine and message router
+- `tantra-runtime-engine` (`backtest`) — Event-driven historical backtester + `enhancer` (GA, Bayesian TPE, WFO, Odysseus)
+- `tantra-runtime-engine` (`strategy`) — Strategy lifecycle manager, signal pipeline, and `config` (TOML schema + presets)
 - `tantra-runtime-persistence` — SQLite state snapshots & git2 versioned state
 - `tantra-runtime-api` — Core RPC/API definitions + opt-in `client` / `client-blocking` HTTP/REST client
 - `tantra-runtime-api-rest` — Axum REST & WebSocket server
-- `tantra-runtime-jobs` — Cron scheduler & background task worker
-- `tantra-runtime-testing` — Mock brokers, feeds, and harness fixtures
+- `tantra-runtime-engine` (`jobs`) — Cron scheduler & background task worker
+- `tantra-runtime-engine` (`testing`) — Mock brokers, feeds, and harness fixtures
 
 ## Build & Test
 

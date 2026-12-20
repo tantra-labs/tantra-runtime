@@ -8,9 +8,9 @@ Completed milestones are recorded here; remaining future work moved to
 
 | Milestone | Status |
 |-----------|--------|
-| Milestone 1: Config, Testing Harness & Pure Strategy Runtime (`tantra-runtime-config`, `tantra-runtime-testing`, `tantra-runtime-strategy`) | Complete |
-| Milestone 2: Persistence, Backtester & Strategy Enhancer (`tantra-runtime-persistence`, `tantra-runtime-backtest`, `tantra-runtime-enhancer`) | Complete |
-| Milestone 3: Supervised Actors, Cron Jobs & Axum REST/WS Gateway (`tantra-runtime-actors`, `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-jobs`) | Complete |
+| Milestone 1: Config, Testing Harness & Pure Strategy Runtime (`tantra-runtime-config`, `tantra-runtime-engine` (`testing`), `tantra-runtime-engine` (`strategy`)) | Complete |
+| Milestone 2: Persistence, Backtester & Strategy Enhancer (`tantra-runtime-persistence`, `tantra-runtime-engine` (`backtest`), `tantra-runtime-enhancer`) | Complete |
+| Milestone 3: Supervised Actors, Cron Jobs & Axum REST/WS Gateway (`tantra-runtime-engine` (`actors`), `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-engine` (`jobs`)) | Complete |
 | Zero inline `#[cfg(test)]` in `crates/*/src/` (all tests in `tests/`, parallel to `src/`) | Complete |
 | `cargo fmt --check` | Clean |
 | `cargo clippy --all-targets -- -D warnings` | Clean |
@@ -28,7 +28,7 @@ The file-by-file mapping is in [`code-migration-map.md`](code-migration-map.md).
 | Plan 0003 — Trade-journal + market-reference REST endpoints | Complete — all trade-journal routes and `/market-data/symbol-profile` + `/market-data/calendar` registered in `v1.rs`; market-reference serves sample stores pending the `tantra-data` → Rust FFI bridge |
 | Plan 0004 Phases 1–3 — block/bulk-deal chat tool | Complete — `FeedMarketReader::block_deals` honest `PortError::unavailable` stub citing `tantra-data` gap 0005; Phase 4 blocked on that gap; Phase 5 optional |
 | Agent plan 0006 Phases 1–4 — price alerts, news/filings content tools, options-chain / corporate-actions chat adapters | Complete — `ProfileAlertStore`, `FeedContentReader`, `FeedMarketReader::{options_chain, corporate_actions}` honest stubs; data bridges tracked in `docs/gaps/0007` |
-| Execution seam consolidation — `ExecutionActor::with_exec_stack` over `tantra_exec_core::RiskGatedExecutor<RateLimitedBroker<_>>`, `MockBrokerExecutor` consolidation into `tantra-runtime-testing` | Complete — commit `5fe6133` |
+| Execution seam consolidation — `ExecutionActor::with_exec_stack` over `tantra_exec_core::RiskGatedExecutor<RateLimitedBroker<_>>`, `MockBrokerExecutor` consolidation into `tantra-runtime-engine` (`testing`) | Complete — commit `5fe6133` |
 | Docs: per-crate design docs for all 14 crates | Complete — commit `555ce26` |
 | Docs: former `docs/roadmap/` dismantled into `design/` / `gaps/` / `plans/` | Complete (this change) |
 

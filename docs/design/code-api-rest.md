@@ -111,7 +111,7 @@ Route groups (v1, authoritative in `v1.rs`):
 - `service.rs` — `RunService` runs submitted jobs on a bounded queue
   (`DEFAULT_MAX_QUEUED = 64`); `ShutdownReport` carries the final bar-ingest drain.
 - `executor.rs` — `BacktestExecutor` implements the API crate's `RunExecutor` port
-  against the real `tantra-runtime-backtest` engine:
+  against the real `tantra-runtime-engine` (`backtest`) engine:
   - `FillModel::L2` requires a tick source; missing/empty ticks refuse with the
     stable `l2_requires_ticks` error.
   - A **sweep** builds the Cartesian parameter grid from `{low, high, step}` objects,
@@ -196,7 +196,7 @@ chat stack (`ChatAgent`, `SessionStore`, `ToolRegistry`):
 ## 12. Dependencies
 
 Axum (ws, SSE), `tokio` (mpsc, oneshot, tasks), `serde_json`, `rust_decimal`,
-`jsonwebtoken`, `tantra-runtime-api` (contracts), `tantra-runtime-backtest`
+`jsonwebtoken`, `tantra-runtime-api` (contracts), `tantra-runtime-engine` (`backtest`)
 (the real engine), `tantra-runtime-feed`/`tantra-market-store` (Parquet),
 `tantra-agent` + `tantra-agent-chat` + `tantra-agent-chat-tools` (chat),
 `tantra-ledger-performance` (trade journal), `tantra-feed`/`tantra-market-core`

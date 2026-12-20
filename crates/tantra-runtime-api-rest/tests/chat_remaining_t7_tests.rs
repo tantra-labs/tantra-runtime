@@ -28,7 +28,7 @@ use tantra_runtime_api_rest::market_feed::wire::{
 };
 use tantra_runtime_api_rest::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
 use tantra_runtime_api_rest::{AppState, api_router_with};
-use tantra_runtime_jobs::{FileJobRegistry, JobStatus};
+use tantra_runtime_engine::jobs::{FileJobRegistry, JobStatus};
 use tempfile::tempdir;
 use tower::util::ServiceExt;
 

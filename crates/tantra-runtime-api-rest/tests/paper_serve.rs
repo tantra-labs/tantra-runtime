@@ -267,7 +267,7 @@ async fn live_feed_replays_channel_bars_until_sender_dropped() {
 #[test]
 fn square_off_gate_uses_nse_trading_calendar() {
     use chrono::NaiveDate;
-    use tantra_runtime_backtest::NseTradingCalendar;
+    use tantra_runtime_engine::backtest::NseTradingCalendar;
 
     let calendar = NseTradingCalendar::new();
     assert!(calendar.is_trading_day(NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()));

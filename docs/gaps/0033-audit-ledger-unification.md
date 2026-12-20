@@ -12,7 +12,7 @@
 
 ## What's stubbed or hardcoded
 
-- The Supervisor and actors still take `Arc<SqliteAuditLedger>` (a concrete type), because the `AuditSink` port does not exist yet in a provider crate (`crates/tantra-runtime-actors/src/{supervisor,execution,risk,portfolio}.rs`).
+- The Supervisor and actors still take `Arc<SqliteAuditLedger>` (a concrete type), because the `AuditSink` port does not exist yet in a provider crate (`crates/tantra-runtime-engine/src/actors/{supervisor,execution,risk,portfolio}.rs`).
 - No implementation over the `tantra-exec` hash-chained WAL, so the runtime table and the exec WAL remain two trails.
 - No backup/retention/export job and no operator chain-verification command (`AuditLedger::verify_chain` and `export_ndjson` exist as library calls only).
 

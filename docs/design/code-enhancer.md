@@ -1,6 +1,6 @@
-# `tantra-runtime-backtest::enhancer` — Strategy Enhancer Reference
+# `tantra-runtime-engine (backtest)::enhancer` — Strategy Enhancer Reference
 
-Module `crates/tantra-runtime-backtest/src/enhancer/` (folded from `tantra-runtime-enhancer` in root Plan `0025` Phase 3).
+Module `crates/tantra-runtime-engine/src/backtest/enhancer/` (folded from `tantra-runtime-enhancer` in root Plan `0025` Phase 3).
 Crate doc: *"Automatic Strategy Enhancer for Tantra"*.
 
 ## 1. Purpose
@@ -184,10 +184,10 @@ strength 0.1, elitism on (elite count 5), fitness weights `(0.5, 0.3, 0.15, 0.05
 
 ## 12. Dependencies
 
-`tantra-core` (types), `tantra-risk` (engine passthrough), `tantra-runtime-backtest`
-(`BacktestEngine`), `tantra-runtime-strategy` (`Strategy`, `DynStrategy`,
+`tantra-core` (types), `tantra-risk` (engine passthrough), `tantra-runtime-engine` (`backtest`)
+(`BacktestEngine`), `tantra-runtime-engine` (`strategy`) (`Strategy`, `DynStrategy`,
 `StrategyManifest`, `StrategyFactoryRegistry`, `manifest_to_parameter_grid`),
-`tantra-runtime-actors` (workspace umbrella), `rayon`, `rand`/`rand_distr` (all
+`tantra-runtime-engine` (`actors`) (workspace umbrella), `rayon`, `rand`/`rand_distr` (all
 `thread_rng()`), `statrs` (normal CDF), `rust_decimal`, `serde`/`serde_json`/`thiserror`/
 `chrono`/`num_cpus`.
 

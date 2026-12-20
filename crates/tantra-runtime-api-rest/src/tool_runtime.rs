@@ -125,7 +125,7 @@ impl ToolRuntime {
         )
     }
 
-    /// Same as [`Self::from_parts`], wiring [`tantra_runtime_persistence::SqlxJobRegistry`]
+    /// Same as [`Self::from_parts`], wiring [`tantra_runtime_engine::jobs::SqlxJobRegistry`]
     /// when `database` is provided (gap 0032).
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_db(

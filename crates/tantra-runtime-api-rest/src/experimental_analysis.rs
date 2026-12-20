@@ -50,7 +50,7 @@ use tantra_runtime_api::{
     StreakDirection, StreakLengthBucket, StreakSummary, StrikeLabRow, StudyAssetClass,
     StudyEventKind, SubCycleKind, VolatilityRegime, wire::InstrumentKind,
 };
-use tantra_runtime_backtest::NseTradingCalendar;
+use tantra_runtime_engine::backtest::NseTradingCalendar;
 
 use crate::market::{
     ApiQuery, failure, instrument_not_found, port_failure, success, unprocessable,

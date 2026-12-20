@@ -25,7 +25,7 @@ Ledger can privatise `OrderEntry` and `Transaction` fields now.
 
 ## Verify
 
-`make prod`; targeted `-p tantra-runtime-persistence`, `-p tantra-runtime-actors`, `-p tantra-runtime-backtest` and one api-rest test binary at a time (never `make -C tantra-runtime test`).
+`make prod`; targeted `-p tantra-runtime-persistence`, `-p tantra-runtime-engine`, `-p tantra-runtime-engine` and one api-rest test binary at a time (never `make -C tantra-runtime test`).
 
 ## Dependencies
 

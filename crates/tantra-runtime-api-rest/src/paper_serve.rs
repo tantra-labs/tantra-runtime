@@ -34,7 +34,7 @@
 //! gate — and then drained into the ledger and `/api/v2/stream` like any other fill (a documented
 //! deviation from the REST path). The NSE trading-calendar gate is now applied (plan 0005 D5
 //! follow-on, closed): closes are only submitted when the bar's date is a trading day
-//! (`tantra_runtime_backtest::NseTradingCalendar::is_trading_day`), so weekends and exchange
+//! (`tantra_runtime_engine::backtest::NseTradingCalendar::is_trading_day`), so weekends and exchange
 //! holidays never square off.
 //!
 //! # Live feed seam
@@ -256,7 +256,7 @@ pub async fn run_tape_serve(
     // the tape starts replaying; keeps the R6 acceptance flow deterministic.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-    let calendar = tantra_runtime_backtest::NseTradingCalendar::new();
+    let calendar = tantra_runtime_engine::backtest::NseTradingCalendar::new();
     let mut bars_fed: u64 = 0;
     let mut prev_ts: Option<DateTime<Utc>> = None;
     match config.feed {
@@ -329,7 +329,7 @@ async fn process_bar(
     state: &AppState,
     real_time: bool,
     mis_square_off: &Option<String>,
-    calendar: &tantra_runtime_backtest::NseTradingCalendar,
+    calendar: &tantra_runtime_engine::backtest::NseTradingCalendar,
     bar: &Bar,
     bars_fed: &mut u64,
     prev_ts: &mut Option<DateTime<Utc>>,

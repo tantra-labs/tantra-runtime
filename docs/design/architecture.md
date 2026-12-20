@@ -10,11 +10,11 @@
 domain heart (`tantra-ledger`), the pre-trade risk gate (`tantra-risk`), market feeds
 (`tantra-market`), and execution gateways (`tantra-exec`) into four operational surfaces:
 
-1. **Supervised Tokio actor pipeline** (`tantra-runtime-actors`) — live/paper event loop.
-2. **Deterministic backtester + enhancer** (`tantra-runtime-backtest`, incl. `enhancer`) — research engine with exact parity to live.
+1. **Supervised Tokio actor pipeline** (`tantra-runtime-engine` (`actors`)) — live/paper event loop.
+2. **Deterministic backtester + enhancer** (`tantra-runtime-engine` (`backtest`), incl. `enhancer`) — research engine with exact parity to live.
 3. **Headless REST/WS gateway** (`tantra-runtime-api`, `tantra-runtime-api-rest`) — the
    `tantra serve` control plane, including the chat agent runtime.
-4. **Job scheduler + persistence** (`tantra-runtime-jobs`, `tantra-runtime-persistence`) —
+4. **Job scheduler + persistence** (`tantra-runtime-engine` (`jobs`), `tantra-runtime-persistence`) —
    scheduled runs, run journals, and relational state.
 
 All four surfaces speak the same wire contract (`schema_version`, `api_version`) and the same
@@ -25,12 +25,12 @@ domain types from `tantra-core` (`Price`, `Quantity`, `Money`, `InstrumentId`, `
 
 | Sub-Crate | Layer | Responsibility |
 | :--- | :--- | :--- |
-| `tantra-runtime-strategy` | Pure Domain | `Strategy` trait + `StrategyContext`, `OrderIntent`, `StrategyRunner`, `StrategyManifest` / `StrategyIr` / `step.toml` IR, `StrategyFactoryRegistry`, `config` (`BacktestRunConfig`, `[risk]`, `ResolvedUniverse`, embedded presets), and the multi-broker `dispatch` layer (`BrokerAdapter` + paper/Zerodha/AngelOne adapters). |
-| `tantra-runtime-backtest` | Sim Engine | Event-driven backtester driving the *real* `StrategyRunner` (Arrow/Parquet `CatalogLoader`, NSE calendar, L2 fill simulation, latency/slippage/adverse-fill models, E2/E3 stop-fill semantics, T+1 ICCL settlement, MIS 15:20 square-off, exact statutory costs) + `enhancer` (GA, Bayesian TPE, WFO, DSR/PBO, Monte Carlo stress, Odysseus, AI refinement). |
-| `tantra-runtime-actors` | Actor System | Supervised Tokio actors (`MarketDataActor`, `StrategyActor`, `PositionSizingActor`, `RiskActor`, `ExecutionActor`, `PortfolioActor`, `PythonStrategyActor`), Prometheus metrics, W3C trace-context spans, formal SLO verify functions. |
-| `tantra-runtime-jobs` | Scheduler | `JobSpec`/`CronSchedule` (5-field Vixie), `FileJobRegistry` (atomic JSON), multi-dimensional `JobBudgets`, `FencingLease` heartbeat fencing, `BoundedWorkerPool` (HTTP-429 backpressure), built-in TOTP/EOD/snapshot jobs. |
+| `tantra-runtime-engine` (`strategy`) | Pure Domain | `Strategy` trait + `StrategyContext`, `OrderIntent`, `StrategyRunner`, `StrategyManifest` / `StrategyIr` / `step.toml` IR, `StrategyFactoryRegistry`, `config` (`BacktestRunConfig`, `[risk]`, `ResolvedUniverse`, embedded presets), and the multi-broker `dispatch` layer (`BrokerAdapter` + paper/Zerodha/AngelOne adapters). |
+| `tantra-runtime-engine` (`backtest`) | Sim Engine | Event-driven backtester driving the *real* `StrategyRunner` (Arrow/Parquet `CatalogLoader`, NSE calendar, L2 fill simulation, latency/slippage/adverse-fill models, E2/E3 stop-fill semantics, T+1 ICCL settlement, MIS 15:20 square-off, exact statutory costs) + `enhancer` (GA, Bayesian TPE, WFO, DSR/PBO, Monte Carlo stress, Odysseus, AI refinement). |
+| `tantra-runtime-engine` (`actors`) | Actor System | Supervised Tokio actors (`MarketDataActor`, `StrategyActor`, `PositionSizingActor`, `RiskActor`, `ExecutionActor`, `PortfolioActor`, `PythonStrategyActor`), Prometheus metrics, W3C trace-context spans, formal SLO verify functions. |
+| `tantra-runtime-engine` (`jobs`) | Scheduler | `JobSpec`/`CronSchedule` (5-field Vixie), `FileJobRegistry` (atomic JSON), multi-dimensional `JobBudgets`, `FencingLease` heartbeat fencing, `BoundedWorkerPool` (HTTP-429 backpressure), built-in TOTP/EOD/snapshot jobs. |
 | `tantra-runtime-persistence` | Storage Infra | `sqlx` SQLite/PostgreSQL stores (orders, fills, FIFO tax lots, traders, decisions, agent chat sessions), embedded migration runner, and the SEBI append-only `SqliteAuditLedger`. Implements `tantra-ledger` repository traits. |
-| `tantra-runtime-testing` | Test Harness | Deterministic `MockBrokerExecutor`, `MockMarketFeed`, `simulated_fill`, fixed-epoch fixture helpers. |
+| `tantra-runtime-engine` (`testing`) | Test Harness | Deterministic `MockBrokerExecutor`, `MockMarketFeed`, `simulated_fill`, fixed-epoch fixture helpers. |
 | `tantra-runtime-api` | API Contracts | Zero-HTTP contract crate: `ResponseEnvelope` + `ErrorCode` (16 codes), 44-endpoint capability registry, `RunId` (26-char Crockford), run manifests/journals, request validation/resolution, screener AST evaluation, reader-adapter traits. |
 | `tantra-runtime-api-rest` | HTTP/WS Server | Axum `tantra serve`: `/api/v1` + `/api/v2` routers, embedded backtest executor, NDJSON run journals + SSE streams, ADR 0018 order gate + approval queue, OpenAPI 3.1 + Swagger, bearer/JWT auth, profile/portfolio stores, chat WebSocket + alert store. |
 | `tantra-runtime-feed` | Feed Shim | Re-export shim over `tantra-market-store` (Parquet tick store, Lakehouse catalog, live quote store); keeps the historical `tantra_runtime_feed` import path alive. |
@@ -76,7 +76,7 @@ statutory cost calculators — parity is achieved by delegation, not reimplement
 | :--- | :--- |
 | Zero floats in financial accounting | `rust_decimal::Decimal` in strategy context, backtest engine, ledger postings, persistence columns (`DECIMAL(30,16)` / decimal strings). Known float seams are confined to: optimizer fitness layer (f64 by design), config-boundary `starting_cash`/`slippage_multiplier` (f64 schema fields), indicator math inside strategy math, and the paper-adapter fee path (`notional.to_f64()` for the cost schedule). |
 | No wall clock in domain state machines | Every state transition takes an explicit `DateTime<Utc>` / `ts_init` from the caller. Remaining `Utc::now()`/`Instant::now()` uses are audit-row timestamps, metric instrumentation, and lifecycle logging — never trading math. |
-| Zero-I/O domain logic | `tantra-runtime-strategy` is I/O-free; the backtest engine's only I/O is the catalog read at the edge; actors receive injected ports (`Arc<dyn BrokerExecutor>`, audit ledger). |
+| Zero-I/O domain logic | `tantra-runtime-engine` (`strategy`) is I/O-free; the backtest engine's only I/O is the catalog read at the edge; actors receive injected ports (`Arc<dyn BrokerExecutor>`, audit ledger). |
 | Deterministic replay | Client order ids are `Uuid::new_v5(NAMESPACE_OID, "{name}-{n}")`; fill ids are `"{client_order_id}-{seq}"`; run ids are monotonic Crockford Base32; `dispatch_intent_with_id` is the reproducible dispatch path; byte-identical journals are tested at 1/4/16 workers. |
 | Tests in `tests/` only | Zero `#[cfg(test)]` in `crates/*/src/` (grep-verified in CI). |
 | Canonical `prod` profile | `make prod` / `cargo test --workspace --profile prod`. |
@@ -102,16 +102,16 @@ statutory cost calculators — parity is achieved by delegation, not reimplement
 
 | Doc | Crate |
 | :--- | :--- |
-| `code-actors.md` | `tantra-runtime-actors` |
-| `code-strategy.md` | `tantra-runtime-strategy` |
-| `code-backtest.md` | `tantra-runtime-backtest` |
-| `code-enhancer.md` | `tantra-runtime-backtest::enhancer` |
-| `code-jobs.md` | `tantra-runtime-jobs` |
+| `code-actors.md` | `tantra-runtime-engine` (`actors`) |
+| `code-strategy.md` | `tantra-runtime-engine` (`strategy`) |
+| `code-backtest.md` | `tantra-runtime-engine` (`backtest`) |
+| `code-enhancer.md` | `tantra-runtime-engine (backtest)::enhancer` |
+| `code-jobs.md` | `tantra-runtime-engine` (`jobs`) |
 | `code-persistence.md` | `tantra-runtime-persistence` |
 | `code-api.md` | `tantra-runtime-api` |
 | `code-api-rest.md` | `tantra-runtime-api-rest` |
-| `code-config.md` | `tantra-runtime-strategy::config` |
-| `code-testing.md` | `tantra-runtime-testing` |
+| `code-config.md` | `tantra-runtime-engine (strategy)::config` |
+| `code-testing.md` | `tantra-runtime-engine` (`testing`) |
 | `code-feed.md` | `tantra-runtime-feed` (+ placeholders: `tantra-runtime-market`, `tantra-indicators`, `tantra-runtime-test-utils`) |
 | `code-migration-map.md` | Historical honba-ya → tantra-runtime migration record |
 | `implementation-record.md` | Dismantled `docs/roadmap/` — completed milestones & landings |
