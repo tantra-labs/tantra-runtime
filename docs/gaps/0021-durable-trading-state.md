@@ -15,7 +15,7 @@
 
 - `crates/tantra-runtime-engine/src/runtime/approval.rs` still uses the in-memory `ApprovalQueue` (`VecDeque`, `Instant`); `ApprovalStore` is not wired in and has no port trait in `tantra-runtime-api`.
 - `crates/tantra-runtime-api-rest/src/orders.rs` `OrderLedger` (orders, refusals, owners) is three unbounded in-memory maps; a restart loses idempotency keys, so a client retry of `POST /orders` after a crash can re-place the order. `state.rs` documents "a restart empties it".
-- `crates/tantra-runtime-engine/src/exec/exec.rs` `ledger_to_broker`, `broker_to_ledger`, `cum_qty`, `last_seen_fills` are unbounded and unpersisted.
+- `crates/tantra-runtime-engine/src/exec/paper_exchange.rs` `ledger_to_broker`, `broker_to_ledger`, `cum_qty`, `last_seen_fills` are unbounded and unpersisted.
 - `state.rs`: `chat_sessions` in-memory fallback; `strategy_loops`.
 - The `jobs` table exists (migration 015, gap 0032 closed); a halt on one replica is not seen by another until restart (no `LISTEN/NOTIFY` or polling).
 

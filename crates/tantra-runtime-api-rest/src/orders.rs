@@ -1,5 +1,5 @@
 //! The `POST /orders` risk gate (ADR 0018 decision 7): approval queue (E5-S4) ->
-//! risk stage -> paper exchange ([`tantra_runtime_engine::exec::exec`]).
+//! risk stage -> paper exchange ([`tantra_runtime_engine::exec::paper_exchange`]).
 //!
 //! The handler parses the request body, confirms the instrument exists, then runs the risk
 //! gate: the operator's [`AppState::trading_state`] (default `Active`; seeded via
@@ -7,7 +7,7 @@
 //! for every request) is checked first (`Halted` refuses every placement, `Reducing` only those
 //! that reduce the ledger's existing opposite position), then `tantra-mon`'s [`RiskEngine`] runs
 //! its own structural/SEBI/limit checks ([`check_risk`]). Approved orders are recorded in the
-//! write ledger ([`OrderLedger`]) and submitted to the shared paper exchange ([`tantra_runtime_engine::exec::exec`]);
+//! write ledger ([`OrderLedger`]) and submitted to the shared paper exchange ([`tantra_runtime_engine::exec::paper_exchange`]);
 //! fills arrive when the market advances ([`AppState::advance_market`]) and move the ledger row
 //! to `Filled` (plan 0005 D1). The exchange owns the lifecycle: a limit rests until the market
 //! crosses it, a stop arms until its trigger is breached, and a market order with no feed depth
@@ -301,7 +301,7 @@ fn collar_deviation_bps(reference: f64, price: f64) -> f64 {
 /// exchange refuses the order with `NoMarketPrice` after the route has already accepted it.
 async fn prime_market_order(
     state: &AppState,
-    account: &tantra_runtime_engine::exec::exec::PaperAccount,
+    account: &tantra_runtime_engine::exec::paper_exchange::PaperAccount,
     order: &Order,
 ) {
     if !matches!(order.order_type(), OrderType::Market) {
@@ -990,7 +990,7 @@ async fn post_orders_direct(
 /// `record_refusal` a refusal is also recorded as a `Rejected` row (see [`refuse`]).
 async fn gate_and_record(
     state: &AppState,
-    account: &tantra_runtime_engine::exec::exec::PaperAccount,
+    account: &tantra_runtime_engine::exec::paper_exchange::PaperAccount,
     req: &OrdersRequest,
     order_id: OrderId,
     record_refusal: bool,

@@ -187,7 +187,7 @@ impl PortfolioReader for CallerPortfolioReader {
             return Err(PortError::unavailable("chat session has no bound caller"));
         };
         Ok(Some(Arc::new(ScopedPortfolioReader {
-            ledger_account: crate::exec::exec::shared_account_id_for(&caller),
+            ledger_account: crate::exec::paper_exchange::shared_account_id_for(&caller),
             caller,
             ledger: Arc::clone(&self.ledger),
             portfolios: self.portfolios.clone(),
