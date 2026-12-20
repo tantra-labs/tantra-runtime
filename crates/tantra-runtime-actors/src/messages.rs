@@ -214,7 +214,7 @@ pub enum PortfolioMsg {
     GetTaxSummary {
         period_start: chrono::NaiveDate,
         period_end: chrono::NaiveDate,
-        reply_to: oneshot::Sender<TaxSummary>,
+        reply_to: oneshot::Sender<Result<TaxSummary, PortfolioError>>,
     },
     /// Apply corporate actions.
     ApplyCorporateActions {
@@ -296,6 +296,12 @@ pub enum PortfolioError {
     /// The ledger refused the fill (invalid derived price/quantity, currency mismatch).
     #[error("Invalid fill: {0}")]
     InvalidFill(String),
+    /// The bounded fill history evicted fills, so a tax summary would under-report.
+    #[error("tax summary unavailable: {evicted_fills} fills evicted from the bounded history")]
+    TaxWindowTruncated {
+        /// Fills no longer retained.
+        evicted_fills: u64,
+    },
     /// Money arithmetic across currencies (or overflow) while aggregating.
     #[error("Money error: {0}")]
     Money(#[from] tantra_core::CoreError),

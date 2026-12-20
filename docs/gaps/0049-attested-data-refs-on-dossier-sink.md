@@ -35,4 +35,4 @@ Both are `tantra-agent` gap 0027. Attestation is safe only once refs are session
    - an MCP publish with attested refs (and no runs) stores `verified`;
    - attested ids not cited by the receipt are ignored;
    - `POST /research/dossiers` stays `partial_unavailable`;
-   - receipts that cite runs stay partial while gap 0018 (run ownership) is open.
+   - receipts that cite runs stay partial until the receipt check compares the run owner (`RunManifest.owner`, closed gap 0018) to the dossier owner.

@@ -35,13 +35,14 @@ struct Change<'a> {
 /// Call only for a real change (`from != to`). A write failure is logged, not returned.
 pub(crate) fn record_change(
     path: &Path,
+    at: chrono::DateTime<chrono::Utc>,
     from: TradingState,
     to: TradingState,
     reason: Option<&str>,
     token_id: Option<&str>,
 ) {
     let record = Change {
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: at.to_rfc3339(),
         event: "trading_state.change",
         from,
         to,

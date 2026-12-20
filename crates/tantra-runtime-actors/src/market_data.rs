@@ -1,7 +1,7 @@
 //! Market data ingestion actor.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -28,6 +28,20 @@ pub enum BackpressurePolicy {
     DropOldest,
 }
 
+/// Subscription set shared across restarts of the market data actor.
+pub type SharedSubscriptions = Arc<Mutex<HashSet<InstrumentId>>>;
+
+/// Why the ingestion stage must stop (the supervisor then restarts it).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum StageError {
+    /// Every strategy receiver is gone.
+    #[error("all strategy channels closed")]
+    ChannelsClosed,
+    /// A bar could not be delivered inside `bar_send_timeout`; bars are never dropped.
+    #[error("bar delivery timed out after {0:?}; strategy channel wedged")]
+    BarSendTimeout(Duration),
+}
+
 /// Market data ingestion actor.
 pub struct MarketDataActor {
     rx: mpsc::Receiver<MarketDataMsg>,
@@ -35,6 +49,8 @@ pub struct MarketDataActor {
     broadcast_tx: broadcast::Sender<Tick>,
     symbol_mapper: SymbolMapper,
     active_subscriptions: HashSet<InstrumentId>,
+    /// Write-through copy that outlives this actor so a restart resubscribes.
+    shared_subscriptions: Option<SharedSubscriptions>,
     status: ActorStatus,
     /// Tick buffer for coalescing recent ticks within a window.
     tick_buffer: VecDeque<Tick>,
@@ -64,6 +80,7 @@ impl MarketDataActor {
                 broadcast_tx,
                 symbol_mapper: SymbolMapper::new(),
                 active_subscriptions: HashSet::new(),
+                shared_subscriptions: None,
                 status: ActorStatus::Starting,
                 tick_buffer: VecDeque::new(),
                 bar_send_timeout: Duration::from_secs(5),
@@ -107,6 +124,24 @@ impl MarketDataActor {
         self
     }
 
+    /// Carry subscriptions across restarts: the set is loaded now (and the
+    /// symbol mapper repopulated) and every later subscribe/unsubscribe is
+    /// written through to it.
+    pub fn with_shared_subscriptions(mut self, shared: SharedSubscriptions) -> Self {
+        let loaded: Vec<InstrumentId> = shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        for id in loaded {
+            self.symbol_mapper.register(id.to_string(), id.clone());
+            self.active_subscriptions.insert(id);
+        }
+        self.shared_subscriptions = Some(shared);
+        self
+    }
+
     /// Attach Prometheus metrics collector.
     pub fn with_metrics(mut self, metrics: Arc<MetricsCollector>) -> Self {
         self.metrics = Some(metrics);
@@ -136,6 +171,9 @@ impl MarketDataActor {
                             let _span = span_actor_process_message("market_data", "subscribe", None);
                             self.symbol_mapper.register(instrument_id.to_string(), instrument_id.clone());
                             self.active_subscriptions.insert(instrument_id.clone());
+                            if let Some(shared) = &self.shared_subscriptions {
+                                shared.lock().unwrap_or_else(|p| p.into_inner()).insert(instrument_id.clone());
+                            }
                             debug!("Subscribed to {}", instrument_id);
                             if let Some(ref m) = self.metrics {
                                 m.record_actor_latency("market_data", start.elapsed());
@@ -144,6 +182,9 @@ impl MarketDataActor {
                         Some(MarketDataMsg::Unsubscribe(instrument_id)) => {
                             let _span = span_actor_process_message("market_data", "unsubscribe", None);
                             self.active_subscriptions.remove(&instrument_id);
+                            if let Some(shared) = &self.shared_subscriptions {
+                                shared.lock().unwrap_or_else(|p| p.into_inner()).remove(&instrument_id);
+                            }
                             debug!("Unsubscribed from {}", instrument_id);
                             if let Some(ref m) = self.metrics {
                                 m.record_actor_latency("market_data", start.elapsed());
@@ -161,8 +202,8 @@ impl MarketDataActor {
                         }
                         Some(MarketDataMsg::IngestBar(bar)) => {
                             let _span = span_actor_process_message("market_data", "ingest_bar", None);
-                            if !self.handle_bar(bar).await {
-                                self.terminal_closed();
+                            if let Err(e) = self.handle_bar(bar).await {
+                                self.stage_failed(e);
                                 break;
                             }
                             if let Some(ref m) = self.metrics {
@@ -194,11 +235,20 @@ impl MarketDataActor {
 
     /// All strategy receivers are gone: the pipeline stage cannot deliver anything.
     fn terminal_closed(&mut self) {
-        tracing::error!("MarketDataActor: every strategy channel is closed; stopping stage");
+        self.stage_failed(StageError::ChannelsClosed);
+    }
+
+    /// End the stage `Errored` so the supervisor can act on it.
+    fn stage_failed(&mut self, err: StageError) {
+        tracing::error!(error = %err, "MarketDataActor: stopping stage");
         if let Some(ref m) = self.metrics {
-            m.record_actor_error("market_data", "strategy_channels_closed");
+            let kind = match err {
+                StageError::ChannelsClosed => "strategy_channels_closed",
+                StageError::BarSendTimeout(_) => "bar_send_timeout_fatal",
+            };
+            m.record_actor_error("market_data", kind);
         }
-        self.status = ActorStatus::Errored("all strategy channels closed".into());
+        self.status = ActorStatus::Errored(err.to_string());
     }
 
     /// Drop closed strategy senders; true while at least one live consumer remains
@@ -235,14 +285,21 @@ impl MarketDataActor {
         }
 
         if self.backpressure_policy == BackpressurePolicy::Passthrough {
+            let timeout = self.bar_send_timeout;
             for sender in &self.strategy_senders {
                 // A closed receiver is detected by `prune_closed_senders` below.
-                if sender
-                    .send(StrategyMsg::OnTick(tick.clone()))
+                match tokio::time::timeout(timeout, sender.send(StrategyMsg::OnTick(tick.clone())))
                     .await
-                    .is_err()
                 {
-                    debug!("strategy channel closed while forwarding tick");
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => debug!("strategy channel closed while forwarding tick"),
+                    Err(_) => {
+                        // Ticks are replaceable market state: drop and count, never wedge.
+                        warn!("strategy channel busy past send timeout; tick dropped");
+                        if let Some(ref m) = self.metrics {
+                            m.record_backpressure_drop("market_data", "passthrough_timeout");
+                        }
+                    }
                 }
             }
             let _ = self.broadcast_tx.send(tick);
@@ -280,32 +337,25 @@ impl MarketDataActor {
         true
     }
 
-    /// Forward a bar losslessly (awaited send). A strategy that stays busy past
-    /// `bar_send_timeout` raises an alarm and the send keeps waiting, so bars are
-    /// never dropped; a closed channel removes that sender. Returns false when
-    /// no live strategy channel remains.
-    async fn handle_bar(&mut self, bar: tantra_core::Bar) -> bool {
+    /// Forward a bar losslessly (awaited send bounded by `bar_send_timeout`).
+    /// A strategy channel that stays full past the bound is wedged: the stage
+    /// ends `Errored` (bars are never dropped silently) so the supervisor can
+    /// restart it. A closed channel removes that sender; no live channel left
+    /// is `ChannelsClosed`.
+    async fn handle_bar(&mut self, bar: tantra_core::Bar) -> Result<(), StageError> {
         let timeout = self.bar_send_timeout;
         for sender in &self.strategy_senders {
-            let permit = match tokio::time::timeout(timeout, sender.reserve()).await {
-                Ok(p) => p,
-                Err(_) => {
-                    tracing::error!(
-                        timeout_ms = timeout.as_millis() as u64,
-                        "strategy channel busy past bar send timeout; still waiting (no bar loss)"
-                    );
-                    if let Some(ref m) = self.metrics {
-                        m.record_actor_error("market_data", "bar_send_timeout");
-                    }
-                    sender.reserve().await
-                }
-            };
-            match permit {
-                Ok(permit) => permit.send(StrategyMsg::OnBar(bar.clone())),
-                Err(_) => debug!("strategy channel closed while forwarding bar"),
+            match tokio::time::timeout(timeout, sender.reserve()).await {
+                Ok(Ok(permit)) => permit.send(StrategyMsg::OnBar(bar.clone())),
+                Ok(Err(_)) => debug!("strategy channel closed while forwarding bar"),
+                Err(_) => return Err(StageError::BarSendTimeout(timeout)),
             }
         }
-        self.prune_closed_senders()
+        if self.prune_closed_senders() {
+            Ok(())
+        } else {
+            Err(StageError::ChannelsClosed)
+        }
     }
 
     async fn flush_buffer(&mut self) {
@@ -342,7 +392,16 @@ impl MarketDataActor {
             let tick_for_strategies = tick.clone();
             let _ = self.broadcast_tx.send(tick);
             for sender in &self.strategy_senders {
-                let _ = sender.try_send(StrategyMsg::OnTick(tick_for_strategies.clone()));
+                if sender
+                    .try_send(StrategyMsg::OnTick(tick_for_strategies.clone()))
+                    .is_err()
+                {
+                    // Full (slow consumer) or closed (pruned on next ingest): ticks are
+                    // replaceable, so count the drop rather than block the flush.
+                    if let Some(ref m) = self.metrics {
+                        m.record_backpressure_drop("market_data", "flush_send_failed");
+                    }
+                }
             }
         }
     }

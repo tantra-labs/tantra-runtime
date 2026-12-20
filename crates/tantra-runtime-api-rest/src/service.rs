@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use tantra_runtime_api::{
     BacktestRequest, BacktestResponse, ErrorCode, ErrorDetail, JournalWriter, ResolvedRequest,
-    RunExecutor, RunId, RunJob, StrategyCatalog, StrategyIr, StrategyManifest, Subscriptions,
-    SweepRequest, TimeframeSpec, Universe, unknown_strategy,
+    RunExecutor, RunId, RunJob, StrategyIr, StrategyManifest, Subscriptions, SweepRequest,
+    TimeframeSpec, Universe, unknown_strategy,
 };
 
 use serde_json::json;
 
+use crate::caller_strategies::CallerStrategies;
 use crate::executor::parse_universe;
 use crate::registry::StrategyRegistry;
 use crate::retention::RetentionPolicy;
@@ -120,18 +121,15 @@ fn to_api_ir(ir: tantra_runtime_strategy::StrategyIr) -> Result<StrategyIr, Erro
 
 /// Resolves `strategy` for a backtest over `universe` (ADR 0017 decision 6).
 pub(crate) fn resolve_strategy(
-    catalog: &Mutex<StrategyCatalog>,
+    catalog: &CallerStrategies,
+    owner: &str,
     registry: &StrategyRegistry,
     strategy: &str,
     universe: &str,
     bar_spec: &str,
 ) -> Result<(String, StrategyIr), ErrorDetail> {
     let instruments = parse_universe(universe)?;
-    let compiled = catalog
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(strategy)
-        .cloned();
+    let compiled = catalog.get(owner, strategy);
     if let Some(compiled) = compiled {
         // A compiled manifest runs only if a Rust strategy carries its name (decision 6).
         if !registry.contains(&compiled.ir.manifest.name) {
@@ -182,7 +180,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// deferred (ADR 0017 decision 7). Dropping the service shuts it down with no grace.
 pub struct RunService {
     shared: Arc<Shared>,
-    strategies: Arc<Mutex<StrategyCatalog>>,
+    strategies: Arc<CallerStrategies>,
     registry: StrategyRegistry,
     max_queued: usize,
     grace: Duration,
@@ -202,7 +200,7 @@ impl RunService {
     pub fn start(
         store: Arc<RunStore>,
         executor: Arc<dyn RunExecutor>,
-        strategies: Arc<Mutex<StrategyCatalog>>,
+        strategies: Arc<CallerStrategies>,
         registry: StrategyRegistry,
         config: RunServiceConfig,
     ) -> Self {
@@ -265,11 +263,13 @@ impl RunService {
     /// `shutting_down`.
     pub fn submit_backtest(
         &self,
+        owner: &str,
         request: &BacktestRequest,
     ) -> Result<BacktestResponse, ErrorDetail> {
         let resolved = request.resolve()?;
         let (strategy_id, ir) = resolve_strategy(
             &self.strategies,
+            owner,
             &self.registry,
             &resolved.strategy,
             &resolved.universe,
@@ -290,10 +290,12 @@ impl RunService {
                 ),
             );
         }
-        let manifest =
-            self.shared
-                .store
-                .submit(strategy_id, ir, ResolvedRequest::Backtest(resolved))?;
+        let manifest = self.shared.store.submit(
+            owner,
+            strategy_id,
+            ir,
+            ResolvedRequest::Backtest(resolved),
+        )?;
         queue.items.push_back(manifest.run_id.clone());
         drop(queue);
         self.shared.work.notify_one();
@@ -311,11 +313,13 @@ impl RunService {
     /// `shutting_down`.
     pub fn submit_sweep(
         &self,
+        owner: &str,
         request: &SweepRequest,
     ) -> Result<tantra_runtime_api::SweepResponse, ErrorDetail> {
         let resolved = request.resolve()?;
         let (strategy_id, ir) = resolve_strategy(
             &self.strategies,
+            owner,
             &self.registry,
             &resolved.strategy,
             &resolved.universe,
@@ -339,7 +343,7 @@ impl RunService {
         let manifest =
             self.shared
                 .store
-                .submit(strategy_id, ir, ResolvedRequest::Sweep(resolved))?;
+                .submit(owner, strategy_id, ir, ResolvedRequest::Sweep(resolved))?;
         queue.items.push_back(manifest.run_id.clone());
         drop(queue);
         self.shared.work.notify_one();

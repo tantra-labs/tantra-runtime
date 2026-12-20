@@ -15,7 +15,7 @@ Engine-side items (actors, backtest, jobs, audit) are in sibling plan [0013](001
 
 | Gap | Title | Kind | Severity |
 |---|---|---|---|
-| [0018](../gaps/0018-caller-scoping-runs-and-catalog.md) | Runs and strategy catalog not Caller-scoped | design-flaw | high |
+| 0018 (closed, see [gaps index](../gaps/README.md)) | Runs and strategy catalog not Caller-scoped | design-flaw | high |
 | [0019](../gaps/0019-bounded-compute-and-request-limits.md) | CPU work on Tokio workers; no timeouts/concurrency limits | design-flaw | high |
 | ~~0020~~ *(closed 2026-11-25)* | Fail-closed non-loopback bind, `Result`-returning `api_router_with_config`, CORS `AUTHORIZATION` | design-flaw | high |
 | [0021](../gaps/0021-durable-trading-state.md) | Order/approval/halt/job state in memory only | design-flaw | high |

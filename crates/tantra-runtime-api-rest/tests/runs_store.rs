@@ -390,6 +390,7 @@ fn shutdown_cancels_every_non_terminal_run_and_stops_admitting() {
     };
     let err = store
         .submit(
+            "local",
             shared.strategy_id.clone(),
             shared.strategy.clone(),
             shared.request.clone(),

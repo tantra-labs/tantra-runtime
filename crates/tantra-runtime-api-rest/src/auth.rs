@@ -189,7 +189,40 @@ impl FileTokenStore {
             last_mtime: Arc::new(RwLock::new(std::time::SystemTime::UNIX_EPOCH)),
         };
         store.reload()?;
+        store.spawn_reloader();
         Ok(store)
+    }
+
+    /// How often the background thread checks the token file for a change.
+    const RELOAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// Polls the token file on a dedicated thread (never in the request path, gap 0025);
+    /// the thread ends once every clone of the store is dropped.
+    fn spawn_reloader(&self) {
+        let weak = Arc::downgrade(&self.records);
+        // Only a weak reference is held between polls, so the store can be dropped.
+        let (path, last_mtime) = (self.path.clone(), Arc::clone(&self.last_mtime));
+        let spawned = std::thread::Builder::new()
+            .name("tantra-token-reload".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Self::RELOAD_INTERVAL);
+                    let Some(records) = weak.upgrade() else {
+                        return;
+                    };
+                    let store = FileTokenStore {
+                        path: path.clone(),
+                        records,
+                        last_mtime: Arc::clone(&last_mtime),
+                    };
+                    if let Err(e) = store.reload() {
+                        tracing::warn!(error = %e, "token file reload failed; keeping previous tokens");
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "cannot start the token reload thread");
+        }
     }
 
     fn reload(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -219,8 +252,6 @@ impl FileTokenStore {
     /// Returns `Ok(TokenInfo)` on success, or an `AuthErrorCode` on failure
     /// (missing, invalid, or expired token).
     pub fn validate(&self, token: &str) -> Result<TokenInfo, AuthErrorCode> {
-        self.reload().ok(); // Best effort
-
         if token.is_empty() {
             return Err(AuthErrorCode::MissingToken);
         }
@@ -322,8 +353,60 @@ pub fn unscoped_routes(routes: &[(&str, &str)]) -> Vec<String> {
 #[derive(Clone)]
 pub struct AuthLayer {
     store: Option<FileTokenStore>,
-    audit_log_path: Option<PathBuf>,
+    audit: Option<AuditWriter>,
     jwt_config: Option<JwtConfig>,
+}
+
+/// Capacity of the audit queue; a full queue drops the newest line and logs it.
+const AUDIT_QUEUE: usize = 4096;
+
+/// Hands audit lines to a single writer thread over a bounded queue (gap 0025), so the auth
+/// middleware never does file I/O. The thread appends, then fsyncs once per drained batch.
+#[derive(Clone)]
+struct AuditWriter {
+    tx: std::sync::mpsc::SyncSender<String>,
+}
+
+impl AuditWriter {
+    fn start(path: PathBuf) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(AUDIT_QUEUE);
+        std::thread::Builder::new()
+            .name("tantra-auth-audit".into())
+            .spawn(move || {
+                use std::io::Write;
+                let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                else {
+                    tracing::error!(path = %path.display(), "cannot open the auth audit log");
+                    return;
+                };
+                while let Ok(line) = rx.recv() {
+                    let mut batch = line;
+                    batch.push('\n');
+                    while let Ok(more) = rx.try_recv() {
+                        batch.push_str(&more);
+                        batch.push('\n');
+                    }
+                    if let Err(e) = file
+                        .write_all(batch.as_bytes())
+                        .and_then(|()| file.sync_data())
+                    {
+                        tracing::error!(error = %e, "auth audit write failed");
+                    }
+                }
+            })
+            .map_err(|e| tracing::error!(error = %e, "cannot start the auth audit thread"))
+            .ok()?;
+        Some(Self { tx })
+    }
+
+    fn send(&self, line: String) {
+        if self.tx.try_send(line).is_err() {
+            tracing::error!("auth audit queue full or closed; line dropped");
+        }
+    }
 }
 
 impl AuthLayer {
@@ -344,7 +427,7 @@ impl AuthLayer {
     ) -> Self {
         Self {
             store,
-            audit_log_path,
+            audit: audit_log_path.and_then(AuditWriter::start),
             jwt_config,
         }
     }
@@ -374,7 +457,7 @@ struct AuditEntry<'a> {
 
 impl AuthLayer {
     fn audit(&self, entry: AuditEntry<'_>) {
-        if let Some(audit_path) = &self.audit_log_path {
+        if let Some(writer) = &self.audit {
             let json = serde_json::json!({
                 "ts": chrono::Utc::now().to_rfc3339(),
                 "event": "auth.decision",
@@ -388,13 +471,7 @@ impl AuthLayer {
                 "client_ip": entry.client_ip,
             });
             let line = serde_json::to_string(&json).unwrap();
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(audit_path)
-                .and_then(|mut f| {
-                    std::io::Write::write_all(&mut f, format!("{}\n", line).as_bytes())
-                });
+            writer.send(line);
         }
     }
 

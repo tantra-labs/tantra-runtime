@@ -16,6 +16,7 @@ use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use tantra_core::TradingCalendar;
+use tantra_market_compute::finance::calendar::{MarketCalendar, Session};
 use tantra_market_store::ManifestResolver;
 use tantra_market_store::manifest::arrow_utf8_array;
 use thiserror::Error;
@@ -522,9 +523,21 @@ impl TradingCalendar for NseTradingCalendar {
         self.is_holiday(date)
     }
 
-    fn session_for_date(&self, date: NaiveDate) -> Option<tantra_core::SessionWindow> {
-        self.session_for_date(date)
-            .map(|sw| tantra_core::SessionWindow::new(sw.open, sw.close))
+    fn sessions_for_date(&self, date: NaiveDate) -> Vec<tantra_core::SessionWindow> {
+        if self.is_muhurat_session(date) {
+            let sw = SessionWindow::muhurat();
+            vec![tantra_core::SessionWindow {
+                open: sw.open,
+                close: sw.close,
+                kind: tantra_core::SessionKind::Special,
+                overnight: false,
+            }]
+        } else if self.is_trading_day(date) {
+            let sw = SessionWindow::regular();
+            vec![tantra_core::SessionWindow::new(sw.open, sw.close)]
+        } else {
+            Vec::new()
+        }
     }
 
     fn holidays(&self) -> Vec<NaiveDate> {
@@ -533,5 +546,15 @@ impl TradingCalendar for NseTradingCalendar {
 
     fn timezone_offset(&self) -> FixedOffset {
         self.ist_offset
+    }
+
+    fn venue_tz(&self) -> &'static str {
+        "Asia/Kolkata"
+    }
+}
+
+impl MarketCalendar for NseTradingCalendar {
+    fn session(&self) -> Session {
+        Session::regular()
     }
 }

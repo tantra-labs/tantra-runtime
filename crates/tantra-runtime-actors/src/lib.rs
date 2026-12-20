@@ -32,7 +32,7 @@ pub use broker_events::{
     spawn_execution_pump,
 };
 pub use execution::ExecutionActor;
-pub use market_data::{BackpressurePolicy, MarketDataActor};
+pub use market_data::{BackpressurePolicy, MarketDataActor, SharedSubscriptions};
 pub use messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PortfolioMsg, PositionSizingMsg, RiskMsg, StrategyMsg,
 };

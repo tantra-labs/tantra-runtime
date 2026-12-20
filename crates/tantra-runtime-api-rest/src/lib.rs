@@ -30,6 +30,9 @@ mod auth;
 mod bar_pump;
 pub mod bootstrap;
 mod caller;
+mod caller_strategies;
+pub mod clock;
+pub use caller_strategies::CallerStrategies;
 mod catalog;
 pub mod chat;
 pub mod chat_adapters;
@@ -56,6 +59,7 @@ mod ingest;
 mod journal;
 pub mod library_client;
 mod library_routes;
+pub mod limits;
 mod market;
 pub mod market_feed;
 mod mcp_ports;
@@ -70,6 +74,7 @@ mod portfolio_risk;
 mod portfolio_risk_series;
 mod portfolio_store;
 mod portfolio_valuation;
+mod probes;
 mod profile;
 mod profile_store;
 pub mod quant_adapters;
@@ -213,6 +218,8 @@ pub struct ApiConfig {
     pub auth: AuthConfig,
     /// Explicitly allow binding a non-loopback address without auth configured (`false` by default).
     pub allow_insecure_bind: bool,
+    /// Concurrency, deadline and rate limits (gap 0019).
+    pub limits: limits::RequestLimits,
 }
 
 impl ApiConfig {
@@ -298,7 +305,13 @@ pub(crate) fn build_router_with_store(
     if let Some(cors) = cors_layer(config) {
         router = router.layer(cors);
     }
-    let router = router.layer(TraceLayer::new_for_http());
+    let router = router
+        .layer(axum::middleware::from_fn_with_state(
+            limits::LimitsState::new(config.limits),
+            limits::request_limits,
+        ))
+        .layer(axum::middleware::from_fn(probes::request_id))
+        .layer(TraceLayer::new_for_http());
 
     // Add auth middleware if configured
     if config.auth.is_enabled() {
@@ -319,6 +332,8 @@ fn root_table() -> route_table::RouteTable {
     route_table::RouteTable::new_root()
         .get("/docs", openapi::get_swagger_ui, RouteScope::Public)
         .get("/swagger-ui", openapi::get_swagger_ui, RouteScope::Public)
+        .get("/livez", probes::get_livez, RouteScope::Public)
+        .get("/readyz", probes::get_readyz, RouteScope::Public)
 }
 
 /// The `/api/v2` route entries and the root documentation entries, each as registered.
@@ -474,10 +489,8 @@ fn endpoint_key((method, path): &(&str, &str)) -> String {
 pub(crate) fn capability_manifest() -> tantra_runtime_api::CapabilityManifest {
     tantra_runtime_api::CapabilityManifest {
         crates: vec![
-            "tantra-api".to_string(),
-            "tantra-api-rest".to_string(),
-            "tantra-messages".to_string(),
-            "tantra-entities".to_string(),
+            "tantra-runtime-api".to_string(),
+            env!("CARGO_PKG_NAME").to_string(),
         ],
         market_packs: vec!["india".to_string(), "null".to_string()],
         endpoints: tantra_runtime_api::ENDPOINTS

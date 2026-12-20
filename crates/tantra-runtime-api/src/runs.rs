@@ -89,6 +89,10 @@ pub struct RunManifest {
     pub manifest_version: u32,
     /// The run's id (directory name on disk).
     pub run_id: RunId,
+    /// The caller that submitted the run (gap 0018). A manifest written before ownership
+    /// existed deserializes with an empty owner, which no caller matches: only an admin sees it.
+    #[serde(default)]
+    pub owner: String,
     /// Backtest or sweep.
     pub kind: RunKind,
     /// Current status.
@@ -141,6 +145,7 @@ impl RunManifest {
     /// A freshly admitted run: `pending`, nothing started.
     pub fn new_pending(
         run_id: RunId,
+        owner: String,
         strategy_id: String,
         strategy: StrategyIr,
         request: ResolvedRequest,
@@ -153,6 +158,7 @@ impl RunManifest {
         Self {
             manifest_version: MANIFEST_VERSION,
             run_id,
+            owner,
             kind,
             status: RunStatus::Pending,
             seed,

@@ -1,6 +1,6 @@
 //! Canonical REST route table and handler wrappers, mounted under `/api/v2`.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -12,6 +12,7 @@ use tantra_runtime_api::{
     VerifyStrategyResponse,
 };
 
+use crate::caller::Caller;
 use crate::chat::{acp_ws_handler, chat_ws_handler};
 use crate::market::{self, ApiQuery};
 use crate::reports::{
@@ -58,27 +59,25 @@ pub async fn get_health(
 /// Lists the strategies compiled in this process, ordered by id.
 pub async fn get_strategies(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
 ) -> Json<ResponseEnvelope<StrategiesResponse>> {
-    let catalog = state
-        .strategies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Json(ApiResponse::success(tantra_runtime_api::list_strategies(
-        &catalog,
-    )))
+    Json(ApiResponse::success(
+        state
+            .strategies
+            .with(&caller.0, |c| tantra_runtime_api::list_strategies(c)),
+    ))
 }
 
 /// Compiles a manifest (the same step as verify) and keeps it in the session catalog.
 pub async fn post_strategies(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     ApiJson(body): ApiJson<serde_json::Value>,
 ) -> (StatusCode, Json<ResponseEnvelope<CompiledStrategy>>) {
     let compiled = tantra_runtime_api::parse_compile_request(body).and_then(|req| {
-        let mut catalog = state
-            .strategies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        tantra_runtime_api::compile_strategy(&mut catalog, req.manifest)
+        state.strategies.with(&caller.0, |catalog| {
+            tantra_runtime_api::compile_strategy(catalog, req.manifest)
+        })
     });
     match compiled {
         Ok(strategy) => (StatusCode::OK, Json(ApiResponse::success(strategy))),
@@ -105,17 +104,19 @@ pub async fn post_verify_strategy(
 /// Post sweeps.
 pub async fn post_sweeps(
     State(state): State<Arc<AppState>>,
+    access: crate::caller::RunAccess,
     ApiJson(request): ApiJson<SweepRequest>,
 ) -> Response {
-    runs::post_sweeps(State(state), ApiJson(request)).await
+    runs::post_sweeps(State(state), access, ApiJson(request)).await
 }
 
 /// Get sweep by id.
 pub async fn get_sweep_by_id(
     State(state): State<Arc<AppState>>,
+    access: crate::caller::RunAccess,
     Path(id): Path<String>,
 ) -> Response {
-    runs::get_sweep_by_id(State(state), Path(id)).await
+    runs::get_sweep_by_id(State(state), access, Path(id)).await
 }
 
 /// Get orders.

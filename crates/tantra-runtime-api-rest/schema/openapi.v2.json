@@ -9375,7 +9375,7 @@
         }
       },
       "FeeBreakdown": {
-        "description": "Itemized Indian equity/F&O transaction cost breakdown for a single fill.\n\nEach component is computed by `tantra-market-finance::india::costs`'s statutory calculators; this type is just the shared wire shape they fill in.",
+        "description": "Itemized Indian equity/F&O transaction cost breakdown for a single fill.\n\nEach component is computed by `tantra-market-compute::finance::india::costs`'s statutory calculators; this type is just the shared wire shape they fill in.",
         "type": "object",
         "required": [
           "brokerage",
@@ -11509,8 +11509,7 @@
         "properties": {
           "amount": {
             "description": "Exact amount",
-            "type": "string",
-            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            "type": "string"
           },
           "currency": {
             "description": "Currency",
@@ -13234,11 +13233,11 @@
           },
           "band_pct": {
             "description": "Band percentage if known (e.g., 0.05 for 5%, 0.10 for 10%, 0.20 for 20%)",
+            "default": null,
             "type": [
               "string",
               "null"
-            ],
-            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            ]
           },
           "lower": {
             "description": "Lower price limit (lower circuit)",
@@ -13838,7 +13837,7 @@
         "type": "object",
         "properties": {
           "freeze_limits": {
-            "description": "Per-scrip freeze limits (exchange single-order quantity ceilings). Maps instrument to maximum allowed quantity per single order. Examples: NIFTY → 1,800, BANKNIFTY → 900.",
+            "description": "Per-scrip freeze limits (exchange single-order quantity ceilings). Maps instrument to maximum allowed quantity per single order. Examples: NIFTY → 1,800, BANKNIFTY → 900.\n\nSerialised as a JSON object keyed by `\"EXCHANGE:SYMBOL\"` (gap 0016).",
             "type": "object",
             "additionalProperties": {
               "type": "string",
@@ -15077,6 +15076,34 @@
                 "type": "string",
                 "enum": [
                   "invalid_order"
+                ]
+              }
+            }
+          },
+          {
+            "description": "A bare symbol is configured under a non-NSE exchange (or several), so the venue cannot be inferred; the caller must qualify it as `EXCHANGE:SYMBOL` (fail-closed; tantra-risk gap 0012).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "symbol"
+                ],
+                "properties": {
+                  "symbol": {
+                    "description": "The bare symbol as submitted",
+                    "type": "string"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "ambiguous_exchange"
                 ]
               }
             }

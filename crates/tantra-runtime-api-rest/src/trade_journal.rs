@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
@@ -624,7 +624,7 @@ pub async fn get_trade_journal_overview(
     // The HTTP layer is allowed the wall clock; the metrics engine itself is
     // domain-pure (tantra-ledger plan 0004 — `MetricsInput::new` takes the
     // as-of explicitly and never queries the clock).
-    let now = Utc::now();
+    let now = state.clock.now();
     let trades = store.closed_trades_in_range(query.from, query.to);
     let input = MetricsInput::new(trades.into_iter().cloned().collect(), now);
     let metrics = match metrics_or_default(&input) {
@@ -899,7 +899,7 @@ pub async fn get_trade_journal_compare(
     let store = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = Utc::now();
+    let now = state.clock.now();
 
     let (trades_a, trades_b, is_prior_period, id_a, id_b) = if let (Some(a), Some(b)) =
         (&query.account_a, &query.account_b)

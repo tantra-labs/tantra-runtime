@@ -1,18 +1,19 @@
 # 0023 — Three parallel route inventories (`ENDPOINTS`, `RouteTable`, hand-built OpenAPI) and stale capability manifest
 
-**Status**: open
+**Status**: partially closed (2026-12-09)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: duplication · **Severity**: medium
 **Plan**: [0012](../plans/0012-api-design-review-2026-11.md)
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-api/src/wire.rs:458` — `pub static ENDPOINTS: &[(&str, &str)]`, a hand-kept list.
-- `crates/tantra-runtime-api-rest/src/route_table.rs` — the real registry (scope + body cap).
-- `crates/tantra-runtime-api-rest/src/openapi.rs` (2648 LOC) — `OpenApiDocument::generate()` registers paths by hand plus `register_schema::<T>` at `openapi.rs:215`.
-- Agreement is enforced only by tests (`tests/capabilities.rs:46-55,118`, `tests/auth_scope.rs:8`): drift is caught after the fact, not by construction.
-- `crates/tantra-runtime-api-rest/src/lib.rs:402-405` — `capability_manifest()` still reports `crates: ["tantra-api","tantra-api-rest","tantra-messages","tantra-entities"]` and `market_packs`, crate names that no longer exist.
-- `crates/tantra-runtime-api-rest/src/lib.rs:392` — `NOT_IMPLEMENTED_ENDPOINTS` is an always-empty const.
-- Client layers keyed off the generated spec: `crates/tantra-runtime-client/src/lib.rs:25-35` `ROUTES` (8 routes, 444 LOC, checked only by `tests/contract.rs`), Python `tantra-ffi/python/tantra/client/_models.py` (generated models, hand-written call layer), TS `tantra-ui-web/src/lib/api-schema.d.ts`; each reimplements envelope/error parsing and idempotency-header logic.
+Done: `capability_manifest()` reports real crate names (`tantra-runtime-api` and `env!("CARGO_PKG_NAME")`).
+
+Remaining:
+
+- `crates/tantra-runtime-api/src/wire.rs` `pub static ENDPOINTS` is still a hand-kept list; `RouteTable` (api-rest) cannot feed it because `tantra-runtime-api` sits below api-rest, so the list must move or be generated (crate split batch).
+- `openapi.rs` still registers paths by hand; schemas are not attached to `RouteTable` entries.
+- `NOT_IMPLEMENTED_ENDPOINTS` is an always-empty const kept because the capability manifest wire field and `tests/capabilities.rs` read it.
+- Client layers (`tantra-runtime-client` `ROUTES`, Python `_models.py`, TS `api-schema.d.ts`) are not generated from `schema/openapi.v2.json`; no cross-client `schema-drift` check.
 
 ## Why
 

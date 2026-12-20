@@ -19,7 +19,6 @@ use tantra_agent_chat_tools::ports::study::{
 };
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId};
-use tantra_market_compute::finance::calendar::{MarketCalendar, Session};
 use tantra_market_compute::finance::studies::{
     self, ExperimentalStudyConfig, IntradayBar, OhlcvBar, OrbConfig,
     PeriodScheduleKind as DomainSchedule, ReturnCalcKind as DomainCalc,
@@ -61,45 +60,6 @@ use crate::market_feed::ports::{
 };
 use crate::market_feed::wire::{BarAggregation, BarSpecification, PriceType, UnixNanos};
 use crate::{ApiJson, AppState};
-
-pub(crate) struct RuntimeNseCalendar(pub(crate) NseTradingCalendar);
-
-impl tantra_core::TradingCalendar for RuntimeNseCalendar {
-    fn is_trading_day(&self, date: NaiveDate) -> bool {
-        self.0.is_trading_day(date)
-    }
-
-    fn is_holiday(&self, date: NaiveDate) -> bool {
-        self.0.is_holiday(date)
-    }
-
-    #[allow(deprecated)]
-    fn session_for_date(&self, date: NaiveDate) -> Option<tantra_core::SessionWindow> {
-        tantra_core::TradingCalendar::session_for_date(&self.0, date)
-    }
-
-    fn sessions_for_date(&self, date: NaiveDate) -> Vec<tantra_core::SessionWindow> {
-        tantra_core::TradingCalendar::sessions_for_date(&self.0, date)
-    }
-
-    fn holidays(&self) -> Vec<NaiveDate> {
-        tantra_core::TradingCalendar::holidays(&self.0)
-    }
-
-    fn timezone_offset(&self) -> chrono::FixedOffset {
-        tantra_core::TradingCalendar::timezone_offset(&self.0)
-    }
-
-    fn venue_tz(&self) -> &'static str {
-        tantra_core::TradingCalendar::venue_tz(&self.0)
-    }
-}
-
-impl MarketCalendar for RuntimeNseCalendar {
-    fn session(&self) -> Session {
-        Session::regular()
-    }
-}
 
 pub(crate) fn invalid_field(field: &str, reason: &str, message: impl Into<String>) -> ErrorDetail {
     ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message)
@@ -1116,11 +1076,10 @@ pub(crate) async fn post_returns(
         }
     }
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
 
     let spread_cost = SpreadCostConfig {
         mode: to_domain_roll_mode(req.roll_basis_mode),
@@ -1631,11 +1590,10 @@ pub(crate) async fn post_intraday(
     // Load 5m bars honestly (if absent, return `available: false` for intraday & ORB).
     let bars_5m = load_5m_intraday_bars(&state, &canonical_id, start_date, end_date).await;
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
     let domain_asset = to_domain_asset_class(req.asset_class);
     let domain_schedule = to_domain_schedule(req.period);
 
@@ -2068,11 +2026,10 @@ pub(crate) async fn post_options_overlay(
         );
     }
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
     let domain_asset = to_domain_asset_class(req.asset_class);
     let domain_schedule = to_domain_schedule(req.period);
 
@@ -2281,11 +2238,10 @@ pub(crate) async fn post_forecast(
         );
     }
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
     let domain_asset = to_domain_asset_class(req.asset_class);
     let domain_schedule = to_domain_schedule(req.period);
     let domain_calc = to_domain_calc(req.calc_type);
@@ -3088,11 +3044,10 @@ impl StudyReader for FeedStudyReader {
             _ => None,
         };
 
-        let cal_inner = match &self.data_root {
+        let calendar = match &self.data_root {
             Some(root) => NseTradingCalendar::from_data_root(root),
             None => NseTradingCalendar::new(),
         };
-        let calendar = RuntimeNseCalendar(cal_inner);
         let domain_asset =
             parse_chat_asset_class(asset_class, canonical_id.exchange(), canonical_id.symbol());
         let domain_schedule = parse_chat_schedule(period, domain_asset);

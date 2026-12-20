@@ -29,7 +29,7 @@ uses, so backtest and live agree byte-for-byte on cost and settlement math.
 | `lib.rs` | Module declarations + re-export surface (incl. ledger types) |
 | `engine.rs` | `BacktestEngine<S>`, `BacktestConfig`, `BacktestResult`, `PendingOrder`, event loop, `execute_order`, MIS square-off, settlement flush, double-entry posting, helpers (`decimal_qty_to_u64`, `to_kokoro_product`, `apply_fill_with_add_support`) |
 | `catalog.rs` | `CatalogLoader` (Arrow/Parquet), `CatalogError`, `CatalogInstrumentSummary`, `CatalogVerificationReport`, `decimal_from_f64_lossless` |
-| `calendar.rs` | `SessionWindow`, `NseTradingCalendar` (+ `TradingCalendar` impl) |
+| `calendar.rs` | `SessionWindow`, `NseTradingCalendar` (`TradingCalendar` + `MarketCalendar` impls) |
 | `events.rs` | Crate-local `MarketEvent`, `SignalEvent`, `OrderEvent`, `FillEvent` |
 | `sim/mod.rs` | `pub mod l2_book; latency; mis; slippage;` |
 | `sim/l2_book.rs` | `OrderBook`, `OrderBookSide`, `OrderBookLevel` |
@@ -198,11 +198,13 @@ strategy).
 - `SessionWindow::regular()` = 09:15–15:30 IST; `muhurat()` = 18:15–19:15 IST.
 - Seeds declared NSE holidays for 2025 (15 dates) and 2026 (9 dates) plus Muhurat sessions
   (2025-10-21, 2026-11-08); `add_holiday`/`add_muhurat_session` for extensions.
-- `is_trading_day` (Muhurat always trading; weekends never), `session_for_date`,
-  `next_trading_day` (strictly after), `is_market_open(utc)` (converts to IST), and
-  `holidays()` (Muhurat dates **excluded** — they are trading days).
-- Implements the object-safe `tantra_core::TradingCalendar` port, so the engine and enhancer
-  stay decoupled from the concrete NSE venue.
+- `is_trading_day` (Muhurat always trading; weekends never), `sessions_for_date`
+  (`session_for_date` deprecated shim), `next_trading_day` (strictly after),
+  `is_market_open(utc)` (converts to IST), and `holidays()` (Muhurat dates **excluded** —
+  they are trading days).
+- Implements both the object-safe `tantra_core::TradingCalendar` port and
+  `tantra_market_compute::finance::calendar::MarketCalendar`, so the engine and enhancer stay
+  decoupled from the concrete NSE venue.
 
 ## 10. `sim/` Modules
 

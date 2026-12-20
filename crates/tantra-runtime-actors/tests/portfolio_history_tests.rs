@@ -60,3 +60,52 @@ fn fill_posts_a_validated_ledger_transaction() {
     assert_eq!(a.fills_retained(), 1);
     assert!(!update.positions.is_empty());
 }
+
+async fn tax_summary(
+    tx: &mpsc::Sender<tantra_runtime_actors::messages::PortfolioMsg>,
+) -> Result<tantra_ledger::portfolio::TaxSummary, PortfolioError> {
+    let (reply_to, rx) = tokio::sync::oneshot::channel();
+    let d = chrono::NaiveDate::from_ymd_opt(2024, 4, 1).unwrap();
+    tx.send(
+        tantra_runtime_actors::messages::PortfolioMsg::GetTaxSummary {
+            period_start: d,
+            period_end: d + chrono::Days::new(365),
+            reply_to,
+        },
+    )
+    .await
+    .unwrap();
+    rx.await.unwrap()
+}
+
+#[tokio::test]
+async fn tax_summary_refuses_when_history_was_truncated() {
+    let (tx, rx) = mpsc::channel(8);
+    let mut a =
+        PortfolioActor::new(Money::inr(Decimal::from(10_000_000)), rx).with_history_capacity(2);
+    for n in 0..5 {
+        a.process_fill(&fill(n, OrderSide::Buy, Quantity::from_u64(1), "100.00"))
+            .unwrap();
+    }
+    let h = tokio::spawn(a.run());
+    let err = tax_summary(&tx).await.expect_err("truncated window");
+    assert!(
+        matches!(err, PortfolioError::TaxWindowTruncated { evicted_fills: 3 }),
+        "{err:?}"
+    );
+    drop(tx);
+    h.await.unwrap();
+}
+
+#[tokio::test]
+async fn tax_summary_succeeds_when_nothing_evicted() {
+    let (tx, rx) = mpsc::channel(8);
+    let mut a =
+        PortfolioActor::new(Money::inr(Decimal::from(10_000_000)), rx).with_history_capacity(8);
+    a.process_fill(&fill(1, OrderSide::Buy, Quantity::from_u64(1), "100.00"))
+        .unwrap();
+    let h = tokio::spawn(a.run());
+    tax_summary(&tx).await.expect("complete history");
+    drop(tx);
+    h.await.unwrap();
+}

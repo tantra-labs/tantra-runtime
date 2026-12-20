@@ -324,6 +324,8 @@ struct Monitor {
     shared: Arc<Shared>,
     risk: SharedRiskEngine,
     halted_by_us: bool,
+    /// `halted_at` of the halt this supervisor imposed; identifies it later.
+    our_halt_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Monitor {
@@ -352,6 +354,7 @@ impl Monitor {
             shared,
             risk,
             halted_by_us: false,
+            our_halt_at: None,
         }
     }
 
@@ -400,10 +403,27 @@ impl Monitor {
                     }
                 },
                 Some(ev) = self.join.join_next(), if !self.join.is_empty() => {
-                    if let Ok(ev) = ev {
-                        self.on_event(ev);
+                    match ev {
+                        Ok(ev) => self.on_event(ev),
+                        Err(e) => self.on_join_error(&e),
                     }
                 }
+            }
+        }
+    }
+
+    /// A supervisor-owned helper task (exit watcher or restart timer) died.
+    /// Its event is lost, so a restart it would have delivered must not stay
+    /// marked pending forever.
+    fn on_join_error(&mut self, e: &JoinError) {
+        if e.is_cancelled() {
+            return; // abort_all / shutdown
+        }
+        error!(error = %e, "supervisor helper task panicked; releasing pending restarts");
+        for idx in 0..self.state.len() {
+            if self.state[idx].restart_pending && !self.state[idx].failed {
+                self.state[idx].restart_pending = false;
+                self.schedule_restart(idx, 1);
             }
         }
     }
@@ -431,8 +451,20 @@ impl Monitor {
                 self.state[idx].alive = false;
                 let name = self.slots[idx].kind().name();
                 match result {
-                    Ok(ActorStatus::Stopped | ActorStatus::Draining | ActorStatus::Running) => {
-                        info!(actor = name, "actor exited cleanly; not restarting");
+                    Ok(
+                        status @ (ActorStatus::Stopped
+                        | ActorStatus::Draining
+                        | ActorStatus::Running),
+                    ) => {
+                        if self.slots[idx].kind().halts_on_crash() {
+                            // Supervisor-initiated shutdown marks every slot `failed`
+                            // first, so reaching here means an unrequested stop of a
+                            // trading-critical actor: orders would queue silently.
+                            error!(actor = name, ?status, "critical actor exited unexpectedly");
+                            self.on_failure(idx);
+                        } else {
+                            info!(actor = name, "actor exited cleanly; not restarting");
+                        }
                     }
                     Ok(status) => {
                         error!(actor = name, ?status, "actor failed");
@@ -541,19 +573,26 @@ impl Monitor {
 
     fn halt(&mut self, kind: ActorKind) {
         let reason = format!("supervisor: {} actor failed", kind.name());
-        let already = self.risk.with(|e| {
+        let now = chrono::Utc::now();
+        let ours = self.risk.with(|e| {
             let halted = matches!(e.global_state(), tantra_risk::GlobalState::Halted { .. });
             if !halted {
-                e.halt_global(reason, chrono::Utc::now());
+                e.halt_global(reason, now);
             }
-            halted
+            !halted
         });
-        if !already {
+        if ours {
             self.halted_by_us = true;
+            self.our_halt_at = Some(now);
         }
     }
 
     /// Clear a supervisor-owned halt once risk and execution are alive again.
+    ///
+    /// The halt is cleared only if the engine is still in the very halt this
+    /// supervisor imposed (same `halted_at`, operator-class cause); an operator
+    /// or limit-breach halt layered on top is left in place. Clearing goes
+    /// through the audited `resume_global_by`.
     fn maybe_resume(&mut self) {
         if !self.halted_by_us {
             return;
@@ -565,11 +604,40 @@ impl Monitor {
             .filter(|(s, _)| s.kind().halts_on_crash())
             .all(|(_, st)| st.alive && !st.failed);
         let none_failed = self.state.iter().all(|s| !s.failed);
-        if healthy && none_failed {
-            self.risk.with(|e| e.resume_global());
-            self.halted_by_us = false;
-            info!("supervisor: recovery complete, global halt cleared");
+        if !(healthy && none_failed) {
+            return;
         }
+        let Some(ours) = self.our_halt_at else {
+            self.halted_by_us = false;
+            return;
+        };
+        let operator = match tantra_risk::OperatorId::new("system:supervisor") {
+            Ok(o) => o,
+            Err(e) => {
+                error!(error = %e, "supervisor operator id invalid; halt left in place");
+                return;
+            }
+        };
+        let outcome = self.risk.with(|e| {
+            let still_ours = matches!(
+                e.global_state(),
+                tantra_risk::GlobalState::Halted { halted_at, .. } if *halted_at == ours
+            );
+            if !still_ours {
+                return Ok(false);
+            }
+            e.resume_global_by(&operator, chrono::Utc::now())
+                .map(|_| true)
+        });
+        match outcome {
+            Ok(true) => info!("supervisor: recovery complete, global halt cleared"),
+            Ok(false) => {
+                warn!("supervisor: global halt was replaced by another cause; left in place")
+            }
+            Err(e) => error!(error = %e, "supervisor: audited resume refused; halt left in place"),
+        }
+        self.halted_by_us = false;
+        self.our_halt_at = None;
     }
 
     async fn shutdown(&mut self, timeout: Duration) -> Result<(), ShutdownError> {
@@ -783,13 +851,17 @@ impl Supervisor {
             let strat_tx = strat_tx.clone();
             let metrics = metrics.clone();
             let broadcast_tx = broadcast_tx.clone();
+            // Subscriptions outlive the actor so a restarted feed keeps flowing.
+            let subscriptions = crate::market_data::SharedSubscriptions::default();
             slots.push(Box::new(Slot {
                 kind: ActorKind::MarketData,
                 mailbox: md_box,
                 spawner: Box::new(move |rx| {
                     let (mut actor, _rx) =
                         MarketDataActor::new(rx, vec![strat_tx.clone()], broadcast_capacity);
-                    actor = actor.with_broadcast_sender(broadcast_tx.clone());
+                    actor = actor
+                        .with_broadcast_sender(broadcast_tx.clone())
+                        .with_shared_subscriptions(Arc::clone(&subscriptions));
                     if let Some(m) = &metrics {
                         actor = actor.with_metrics(Arc::clone(m));
                     }
@@ -986,7 +1058,9 @@ impl Supervisor {
             .await
             .map_err(|_| ShutdownError::MonitorStopped)?;
         let result = rx.await.map_err(|_| ShutdownError::MonitorStopped)?;
-        let _ = self.monitor.await;
+        if let Err(e) = self.monitor.await {
+            error!(error = %e, "supervisor monitor task panicked during shutdown");
+        }
         result
     }
 

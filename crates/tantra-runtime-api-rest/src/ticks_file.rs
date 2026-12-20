@@ -19,7 +19,7 @@ use crate::market_feed::{
     InMemoryTickReader, ParquetBarSource, ParquetTickStore, TICK_DIR, write_tick_file,
 };
 use anyhow::{Context, Result, bail};
-use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use tantra_agent_analytics::RoundTrip;
 use tantra_core::{Exchange, FillReport, InstrumentId};
@@ -238,11 +238,11 @@ pub fn pair_fills(fills: &[FillReport]) -> Vec<RoundTrip> {
 }
 
 /// Builds a cumulative equity curve starting from `starting` across `trips`.
-pub fn equity_curve(starting: f64, trips: &[RoundTrip]) -> Vec<f64> {
+pub fn equity_curve(starting: Decimal, trips: &[RoundTrip]) -> Vec<Decimal> {
     let mut equity = vec![starting];
     let mut cur = starting;
     for t in trips {
-        cur += t.net_pnl.to_f64().unwrap_or(0.0);
+        cur += t.net_pnl;
         equity.push(cur);
     }
     equity

@@ -157,7 +157,7 @@ pub fn sweep_request(seed: u64) -> ResolvedRequest {
 
 pub fn submit(store: &RunStore, request: ResolvedRequest) -> RunManifest {
     let c = compiled();
-    store.submit(c.id, c.ir, request).unwrap()
+    store.submit("default", c.id, c.ir, request).unwrap()
 }
 
 pub fn submit_backtest(store: &RunStore, seed: u64) -> RunManifest {

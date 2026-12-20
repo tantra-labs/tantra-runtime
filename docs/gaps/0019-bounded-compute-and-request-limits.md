@@ -1,14 +1,18 @@
 # 0019 — Heavy CPU study/sweep work runs inline on Tokio workers; no request timeout or concurrency limit
 
-**Status**: open
+**Status**: partially closed (2026-12-09)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0012](../plans/0012-api-design-review-2026-11.md)
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-runtime-api-rest/src/strategy_loop.rs:1307,1438` — `async fn post_sweep` calls the synchronous `ParameterSweepRunner::run` (up to 64 candidates x IS/OOS evaluation) directly; same for `post_evaluate` (`:1083`). There is no `spawn_blocking` anywhere in `strategy_loop.rs` or `experimental_analysis.rs` (`post_returns` 981, `post_correlation` 1776, `post_forecast` 2192, `post_events` 2347 ...).
-- `crates/tantra-runtime-api-rest/src/lib.rs:239-241` — layers are only `CompressionLayer`, `CorsLayer`, `TraceLayer`; no `TimeoutLayer`, `ConcurrencyLimitLayer`, `LoadShed` or per-caller rate limit (`rg TimeoutLayer|ConcurrencyLimit` over the crate: 0 hits).
-- Only `RunService` (`service.rs`) has a bounded queue (`RateLimited` "run queue is full", `service.rs:283`).
+Done: `limits.rs` (`ComputePool` semaphore, 429 `compute_saturated`; `request_limits` middleware with global in-flight cap shed as 503, 10 s / 120 s deadlines answering 504, per-caller token bucket 429; `ApiConfig::limits`), `post_sweep` and `post_evaluate` run their kernels through `AppState::compute`; `tests/overload.rs`.
+
+Remaining:
+
+- The other study handlers still run their kernels inline on the worker, outside `ComputePool`: `experimental_analysis.rs` (`post_returns`, `post_intraday`, `post_correlation`, `post_options_overlay`, `post_forecast`, `post_events`, `post_outlier_news`) and `post_recommend_hedge` in `strategy_loop.rs`. Each needs its kernel call wrapped in `state.compute.run(|| ..)`.
+- `ComputePool::run` uses `block_in_place` (borrowing closures); it needs a multi-thread runtime to relieve the worker (it runs inline on a current-thread runtime).
+- Limits are fixed by `RequestLimits::default()`; no CLI/env/config surface (gap 0026).
 
 ## Why
 
@@ -16,9 +20,7 @@ A handful of concurrent `/studies/strategy-loop/sweep` calls pins every worker t
 
 ## How to close it
 
-1. Wrap CPU handlers in `spawn_blocking` behind a `tokio::sync::Semaphore` held in `AppState` (`ComputePool`); answer 429 `rate_limited` when saturated.
-2. Add `tower::timeout`/`TimeoutLayer` with per-route classes (10 s default, 120 s studies) and a global `ConcurrencyLimitLayer`.
-3. Add a per-Caller token-bucket middleware reading `TokenInfo`.
+Wrap the remaining kernels listed above in `state.compute.run`, and expose `RequestLimits` through the serve config.
 
 **Verification**: `tests/overload.rs` — N parallel sweeps while `/health` latency stays bounded; saturation returns 429; a slow handler hits the timeout. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --test overload --profile prod`.
 

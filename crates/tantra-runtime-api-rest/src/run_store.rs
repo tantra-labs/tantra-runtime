@@ -185,6 +185,7 @@ impl RunStore {
     /// [`RunStore::shutdown`] ran. A refusal leaves nothing on disk.
     pub fn submit(
         &self,
+        owner: &str,
         strategy_id: String,
         strategy: StrategyIr,
         request: ResolvedRequest,
@@ -198,7 +199,14 @@ impl RunStore {
         }
         let (ms, at) = self.now();
         let id = inner.ids.next(ms, self.entropy.next_bits()?)?;
-        let manifest = RunManifest::new_pending(id.clone(), strategy_id, strategy, request, at);
+        let manifest = RunManifest::new_pending(
+            id.clone(),
+            owner.to_owned(),
+            strategy_id,
+            strategy,
+            request,
+            at,
+        );
         let dir = self.dir(&id);
         let create = || -> Result<(), ErrorDetail> {
             std::fs::create_dir_all(&self.root).map_err(|e| io_error("manifest_write", &e))?;

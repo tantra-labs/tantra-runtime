@@ -200,7 +200,7 @@ fn rerun_hits_cache_end_to_end_service() {
 
     // Submit first run
     let req1 = sma_request(42);
-    let resp1 = service.submit_backtest(&req1).unwrap();
+    let resp1 = service.submit_backtest("local", &req1).unwrap();
     let done1 = wait_terminal(service.store(), &resp1.run_id);
     assert_eq!(done1.status, RunStatus::Completed);
     let body1 = done1.to_backtest_response().unwrap();
@@ -212,7 +212,7 @@ fn rerun_hits_cache_end_to_end_service() {
 
     // Submit rerun with identical request
     let req2 = sma_request(42);
-    let resp2 = service.submit_backtest(&req2).unwrap();
+    let resp2 = service.submit_backtest("local", &req2).unwrap();
     let done2 = wait_terminal(service.store(), &resp2.run_id);
     assert_eq!(done2.status, RunStatus::Completed);
     let body2 = done2.to_backtest_response().unwrap();

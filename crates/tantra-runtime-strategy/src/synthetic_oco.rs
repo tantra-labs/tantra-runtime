@@ -204,6 +204,9 @@ pub enum TrailError {
     /// the next trail or bar) and must be reconciled against the broker.
     #[error("stop sibling cancel failed (retry queued): {0}")]
     StaleCancelPending(String),
+    /// The stop replacement counter would overflow; no further trails possible.
+    #[error("stop version counter exhausted")]
+    VersionExhausted,
 }
 
 /// A target leg's deterministic client order id.
@@ -238,6 +241,8 @@ pub struct SyntheticBracket {
     stop_version: u32,
     /// Superseded stop orders whose cancel failed and must be retried.
     stale_stop_ids: Vec<String>,
+    /// Cancel retries of superseded stops that failed (monotone counter).
+    stale_cancel_failures: u64,
 }
 
 impl SyntheticBracket {
@@ -263,6 +268,7 @@ impl SyntheticBracket {
             target_broker_ids,
             stop_version: 0,
             stale_stop_ids: Vec::new(),
+            stale_cancel_failures: 0,
         })
     }
 
@@ -307,6 +313,11 @@ impl SyntheticBracket {
     }
 
     /// Superseded stop orders whose cancel failed and is queued for retry.
+    pub fn stale_cancel_failures(&self) -> u64 {
+        self.stale_cancel_failures
+    }
+
+    /// Superseded stop order ids whose cancel is still queued for retry.
     pub fn stale_stop_ids(&self) -> &[String] {
         &self.stale_stop_ids
     }
@@ -614,7 +625,10 @@ impl<'a> SyntheticOco<'a> {
             .modify_stop(new_stop, Some(qty), ts)
             .map_err(|e| TrailError::Bracket(e.to_string()))?;
 
-        let next_version = self.bracket.stop_version + 1;
+        let Some(next_version) = self.bracket.stop_version.checked_add(1) else {
+            self.bracket.tracker = snapshot;
+            return Err(TrailError::VersionExhausted);
+        };
         let req = self.stop_child_request_versioned(next_version);
         let new_id = match self.broker.submit_order(&req, ts) {
             Ok(id) => id,
@@ -638,7 +652,14 @@ impl<'a> SyntheticOco<'a> {
     fn flush_stale_stops(&mut self, ts: DateTime<Utc>) {
         let pending = std::mem::take(&mut self.bracket.stale_stop_ids);
         for id in pending {
-            if self.broker.cancel_order(&id, ts).is_err() {
+            if let Err(e) = self.broker.cancel_order(&id, ts) {
+                self.bracket.stale_cancel_failures += 1;
+                tracing::error!(
+                    bracket = %self.bracket.bracket_id,
+                    stale_order = %id,
+                    error = %e,
+                    "stale stop cancel retry failed; requeued (reconcile with broker)"
+                );
                 self.bracket.stale_stop_ids.push(id);
             }
         }

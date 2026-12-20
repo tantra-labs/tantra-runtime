@@ -14,6 +14,7 @@ tantra-core.workspace = true
 tantra-exec-paper.workspace = true
 tantra-risk.workspace = true
 tantra-ledger.workspace = true
+tantra-market-compute.workspace = true
 tantra-market-store.workspace = true
 tantra-runtime-strategy.workspace = true
 arrow.workspace = true

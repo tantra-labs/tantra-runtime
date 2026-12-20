@@ -27,6 +27,7 @@ toml.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tantra-exec-zerodha.workspace = true

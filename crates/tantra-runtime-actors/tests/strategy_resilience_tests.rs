@@ -95,7 +95,7 @@ async fn slow_strategy_loses_no_bars() {
     let (md_tx, md_rx) = mpsc::channel(64);
     let (strat_tx, mut strat_rx) = mpsc::channel(1);
     let (actor, _ticks) = MarketDataActor::new(md_rx, vec![strat_tx], 16);
-    let actor = actor.with_bar_send_timeout(Duration::from_millis(5));
+    let actor = actor.with_bar_send_timeout(Duration::from_secs(2));
     let handle = tokio::spawn(actor.run());
 
     const N: usize = 20;
@@ -144,4 +144,93 @@ async fn closed_strategy_channel_is_terminal_for_the_stage() {
         .expect("stage stops")
         .unwrap();
     assert!(matches!(status, ActorStatus::Errored(_)), "{status:?}");
+}
+
+#[tokio::test]
+async fn wedged_strategy_channel_ends_stage_errored_instead_of_hanging() {
+    let (md_tx, md_rx) = mpsc::channel(8);
+    // Capacity 1 and never drained: the second bar can never be delivered.
+    let (strat_tx, _strat_rx) = mpsc::channel(1);
+    let (actor, _ticks) = MarketDataActor::new(md_rx, vec![strat_tx], 16);
+    let actor = actor.with_bar_send_timeout(Duration::from_millis(50));
+    let handle = tokio::spawn(actor.run());
+
+    for i in 0..2 {
+        md_tx
+            .send(MarketDataMsg::IngestBar(flat_bar("SBIN", 100.0, i)))
+            .await
+            .unwrap();
+    }
+    let status = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("stage must not hang")
+        .unwrap();
+    assert!(matches!(status, ActorStatus::Errored(_)), "{status:?}");
+}
+
+#[tokio::test]
+async fn passthrough_tick_to_wedged_channel_is_dropped_not_hung() {
+    let (md_tx, md_rx) = mpsc::channel(8);
+    let (strat_tx, _strat_rx) = mpsc::channel(1);
+    let (actor, _ticks) = MarketDataActor::new(md_rx, vec![strat_tx], 16);
+    let actor = actor
+        .with_backpressure_policy(tantra_runtime_actors::BackpressurePolicy::Passthrough)
+        .with_bar_send_timeout(Duration::from_millis(50));
+    let handle = tokio::spawn(actor.run());
+
+    let inst = InstrumentId::try_new(Exchange::Nse, "SBIN").unwrap();
+    md_tx
+        .send(MarketDataMsg::Subscribe(inst.clone()))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        md_tx
+            .send(MarketDataMsg::IngestTick(tick("100.00")))
+            .await
+            .unwrap();
+    }
+    md_tx.send(MarketDataMsg::Shutdown).await.unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("stage must not hang")
+        .unwrap();
+    assert_eq!(status, ActorStatus::Stopped);
+}
+
+#[tokio::test]
+async fn restarted_actor_keeps_subscriptions() {
+    let shared: tantra_runtime_actors::SharedSubscriptions = Default::default();
+    let inst = InstrumentId::try_new(Exchange::Nse, "SBIN").unwrap();
+
+    // First incarnation subscribes, then dies.
+    let (md_tx, md_rx) = mpsc::channel(8);
+    let (strat_tx, _strat_rx) = mpsc::channel(8);
+    let (actor, _t) = MarketDataActor::new(md_rx, vec![strat_tx], 16);
+    let h = tokio::spawn(actor.with_shared_subscriptions(shared.clone()).run());
+    md_tx
+        .send(MarketDataMsg::Subscribe(inst.clone()))
+        .await
+        .unwrap();
+    md_tx.send(MarketDataMsg::Shutdown).await.unwrap();
+    h.await.unwrap();
+
+    // Successor starts without any Subscribe message and still forwards ticks.
+    let (md_tx, md_rx) = mpsc::channel(8);
+    let (strat_tx, mut strat_rx) = mpsc::channel(8);
+    let (actor, _t) = MarketDataActor::new(md_rx, vec![strat_tx], 16);
+    let actor = actor
+        .with_backpressure_policy(tantra_runtime_actors::BackpressurePolicy::Passthrough)
+        .with_shared_subscriptions(shared);
+    let h = tokio::spawn(actor.run());
+    md_tx
+        .send(MarketDataMsg::IngestTick(tick("100.00")))
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(2), strat_rx.recv())
+        .await
+        .expect("tick forwarded after restart")
+        .expect("open");
+    assert!(matches!(got, StrategyMsg::OnTick(_)), "{got:?}");
+    md_tx.send(MarketDataMsg::Shutdown).await.unwrap();
+    h.await.unwrap();
 }

@@ -55,9 +55,9 @@ use tantra_runtime_api::{
 use tantra_runtime_backtest::NseTradingCalendar;
 
 use crate::experimental_analysis::{
-    RuntimeNseCalendar, invalid_field, load_daily_study_bars, load_intraday_study_bars,
-    parse_date_range, parse_study_instrument_id, read_live_spot, resolve_study_instrument,
-    to_domain_asset_class, to_domain_roll_mode,
+    invalid_field, load_daily_study_bars, load_intraday_study_bars, parse_date_range,
+    parse_study_instrument_id, read_live_spot, resolve_study_instrument, to_domain_asset_class,
+    to_domain_roll_mode,
 };
 use crate::market::{failure, success, unprocessable};
 use crate::market_feed::ports::{BarReader, BarRequest, InstrumentMaster, QuoteReader};
@@ -1136,11 +1136,10 @@ pub(crate) async fn post_evaluate(
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.asset_class);
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
 
     let eval_req = LoopEvalRequest {
         strategy_id: pipeline.canonical_strategy_id.to_string(),
@@ -1160,26 +1159,30 @@ pub(crate) async fn post_evaluate(
     let stop_policy = OuterBufferStopPolicy::new(params.stop_mode);
     let hedge_policy = HedgeSynthesizer;
 
-    let report: LoopEvalReport = match StrategyLoopKernel::evaluate(
-        &eval_req,
-        &calendar,
-        pipeline.zone_extractor.as_ref(),
-        pipeline.entry_filter.as_ref(),
-        &stop_policy,
-        &hedge_policy,
-    ) {
-        Ok(r) => r,
-        Err(e) => return map_study_err(e),
-    };
-
-    let cmp_report = match StrategyLoopKernel::compare_stop_policies(
-        &eval_req,
-        &calendar,
-        pipeline.zone_extractor.as_ref(),
-        pipeline.entry_filter.as_ref(),
-    ) {
-        Ok(c) => c,
-        Err(e) => return map_study_err(e),
+    let computed = state
+        .compute
+        .run(|| {
+            let report: LoopEvalReport = StrategyLoopKernel::evaluate(
+                &eval_req,
+                &calendar,
+                pipeline.zone_extractor.as_ref(),
+                pipeline.entry_filter.as_ref(),
+                &stop_policy,
+                &hedge_policy,
+            )?;
+            let cmp = StrategyLoopKernel::compare_stop_policies(
+                &eval_req,
+                &calendar,
+                pipeline.zone_extractor.as_ref(),
+                pipeline.entry_filter.as_ref(),
+            )?;
+            Ok((report, cmp))
+        })
+        .await;
+    let (report, cmp_report) = match computed {
+        Err(detail) => return crate::market::error(detail),
+        Ok(Err(e)) => return map_study_err(e),
+        Ok(Ok(pair)) => pair,
     };
 
     let clean = SplitArtifactGuard::default().clean(&raw_bars);
@@ -1389,11 +1392,10 @@ pub(crate) async fn post_sweep(
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.base.asset_class);
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
 
     let base_eval_req = LoopEvalRequest {
         strategy_id: base_pipeline.canonical_strategy_id.to_string(),
@@ -1435,15 +1437,22 @@ pub(crate) async fn post_sweep(
         },
     };
 
-    let sweep_report = match ParameterSweepRunner::run(
-        &sweep_req,
-        &calendar,
-        base_pipeline.zone_extractor.as_ref(),
-        base_pipeline.entry_filter.as_ref(),
-        &hedge_policy,
-    ) {
-        Ok(r) => r,
-        Err(e) => return map_study_err(e),
+    let sweep_report = match state
+        .compute
+        .run(|| {
+            ParameterSweepRunner::run(
+                &sweep_req,
+                &calendar,
+                base_pipeline.zone_extractor.as_ref(),
+                base_pipeline.entry_filter.as_ref(),
+                &hedge_policy,
+            )
+        })
+        .await
+    {
+        Err(detail) => return crate::market::error(detail),
+        Ok(Err(e)) => return map_study_err(e),
+        Ok(Ok(r)) => r,
     };
 
     // Winner pipeline evaluated with winner parameters so winner_scene reflects winning SL buffer/horizon/target
@@ -1745,11 +1754,10 @@ pub(crate) async fn post_recommend_hedge(
         include_statutory_costs: req.include_statutory_costs,
     };
 
-    let cal_inner = match state.lakehouse_root() {
+    let calendar = match state.lakehouse_root() {
         Some(root) => NseTradingCalendar::from_data_root(root),
         None => NseTradingCalendar::new(),
     };
-    let calendar = RuntimeNseCalendar(cal_inner);
 
     let eval_req = LoopEvalRequest {
         strategy_id: pipeline.canonical_strategy_id.to_string(),
@@ -2022,12 +2030,11 @@ impl RuntimeStrategyRunner {
         }
     }
 
-    fn calendar(&self) -> RuntimeNseCalendar {
-        let cal = match &self.lakehouse_root {
+    fn calendar(&self) -> NseTradingCalendar {
+        match &self.lakehouse_root {
             Some(root) => NseTradingCalendar::from_data_root(root),
             None => NseTradingCalendar::new(),
-        };
-        RuntimeNseCalendar(cal)
+        }
     }
 
     fn infer_asset_class(inst: &Instrument) -> DomainAssetClass {

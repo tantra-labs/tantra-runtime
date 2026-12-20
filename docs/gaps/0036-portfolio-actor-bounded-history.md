@@ -21,7 +21,7 @@ Persist and replay the fill history (see Progress).
 ## Progress (2026-12-09)
 
 - Done: `InvalidQuantity` / `InvalidFill` (no `unwrap_or(0)`), no `unwrap` on the `"default"` account, per-fill entries hold only the traded `HeldPosition`, the history is a bounded ring (`with_history_capacity`, default `DEFAULT_HISTORY_CAPACITY`; oldest evicted, `evicted_fills()` counts them), realized PnL is a running total independent of eviction, and the ledger `Transaction` is built with `Transaction::try_new` (gap 0058 c).
-- Still open: the history is not persisted, so portfolio state is lost on actor restart and the tax summary only covers the retained window. Close by persisting a `PortfolioEvent` log via `tantra-runtime-persistence` (ledger `PortfolioState::{apply, from_events, to_snapshot}` from `tantra-ledger` gap 0019 are the building blocks) and rebuilding on start.
+- Still open: the history is not persisted, so portfolio state is lost on actor restart. `GetTaxSummary` now fails closed with `PortfolioError::TaxWindowTruncated { evicted_fills }` once any fill was evicted (reply type is `Result<TaxSummary, PortfolioError>`), so it never under-reports; a complete summary after eviction needs the persisted log. Close by persisting a `PortfolioEvent` log via `tantra-runtime-persistence` (ledger `PortfolioState::{apply, from_events, to_snapshot}` from `tantra-ledger` gap 0019 are the building blocks) and rebuilding on start.
 
 ## Related
 

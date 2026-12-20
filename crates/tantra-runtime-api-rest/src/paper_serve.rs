@@ -154,8 +154,8 @@ pub fn parse_tape(path: &Path) -> Result<Tape, ErrorDetail> {
                     .map_err(|e| err(e.to_string()))?,
                 parse_kind(&ti.kind)?,
                 parse_currency(&ti.currency)?,
-                ti.lot_size,
-                ti.tick_size,
+                positive_f64("lot_size", ti.lot_size)?,
+                positive_f64("tick_size", ti.tick_size)?,
             ))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -400,6 +400,17 @@ fn parse_currency(s: &str) -> Result<Currency, ErrorDetail> {
     }
 }
 
+/// The tape's exact decimal as the feed `Instrument`'s f64 (the wire type is upstream-owned,
+/// provider gap in `tantra-market`); a non-positive or unrepresentable value is an error,
+/// never a silent `0`.
+fn positive_f64(field: &str, value: Decimal) -> Result<f64, ErrorDetail> {
+    use rust_decimal::prelude::ToPrimitive;
+    value
+        .to_f64()
+        .filter(|v| *v > 0.0)
+        .ok_or_else(|| err(format!("{field} must be a positive number, got {value}")))
+}
+
 fn parse_decimal(s: &str) -> Result<Decimal, ErrorDetail> {
     s.parse::<Decimal>()
         .map_err(|e| err(format!("invalid decimal {s:?}: {e}")))
@@ -421,8 +432,8 @@ struct TapeInstrument {
     exchange: String,
     kind: String,
     currency: String,
-    lot_size: f64,
-    tick_size: f64,
+    lot_size: Decimal,
+    tick_size: Decimal,
 }
 
 #[derive(Deserialize)]

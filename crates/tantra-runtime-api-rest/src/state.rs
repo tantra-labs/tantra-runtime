@@ -139,12 +139,13 @@ pub struct AppState {
     pub quotes: Arc<dyn QuoteReader>,
     /// Order-book depth.
     pub depth: Arc<dyn DepthReader>,
-    /// Strategies compiled by `POST /strategies` in this process.
+    /// Strategies compiled by `POST /strategies` in this process, one catalog per caller
+    /// (gap 0018).
     ///
     /// Session-scoped and in memory: it is a plain pure value from `tantra-api`, not a port,
     /// because it holds no external resource and nothing else implements it. Clones of the
     /// state share it.
-    pub strategies: Arc<Mutex<StrategyCatalog>>,
+    pub strategies: Arc<crate::caller_strategies::CallerStrategies>,
     /// Bounded FIFO store for interactive strategy loop refinement sessions.
     pub strategy_loops: LoopSessionStore,
     /// The run service behind `/backtests` and `/journals`; `None` until a journals root is
@@ -190,6 +191,10 @@ pub struct AppState {
     /// Serializes snapshot-then-save so an older snapshot can never be written after a newer
     /// one (a stale save would otherwise overwrite a just-persisted halt).
     pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Wall clock for handlers (gap 0025); the system clock unless a test injects one.
+    pub clock: Arc<dyn crate::clock::WallClock>,
+    /// Admission for CPU-heavy study handlers (gap 0019).
+    pub compute: crate::limits::ComputePool,
     /// Approval queue for order placements (E5-S4).
     ///
     /// When enabled, `POST /orders` is held in the queue until approved by an operator.
@@ -299,6 +304,8 @@ impl AppState {
             risk_engine: SharedRiskEngine::new(engine),
             risk_snapshots: None,
             risk_persist_lock: Arc::default(),
+            compute: crate::limits::ComputePool::default(),
+            clock: Arc::new(crate::clock::SystemWallClock),
             approval_queue: None,
             journal: None,
             orders: orders.clone(),
@@ -367,9 +374,24 @@ impl AppState {
         self.data_commit.as_ref()
     }
 
-    /// Replaces the strategy catalog.
+    /// Injects the wall clock handlers read (tests use a fixed clock).
+    pub fn with_clock(mut self, clock: Arc<dyn crate::clock::WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Bounds concurrent CPU-heavy study handlers to `slots`.
+    pub fn with_compute_slots(mut self, slots: usize) -> Self {
+        self.compute = crate::limits::ComputePool::new(slots);
+        self
+    }
+
+    /// Replaces the strategy catalog (seeded for the default user).
     pub fn with_strategies(mut self, strategies: StrategyCatalog) -> Self {
-        self.strategies = Arc::new(Mutex::new(strategies));
+        self.strategies = Arc::new(crate::caller_strategies::CallerStrategies::seeded(
+            crate::profile_store::DEFAULT_USER_ID,
+            strategies,
+        ));
         self
     }
 
@@ -707,7 +729,10 @@ impl AppState {
 
     /// Replaces the strategy catalog (for a non-default capacity).
     pub fn with_strategy_catalog(mut self, catalog: StrategyCatalog) -> Self {
-        self.strategies = Arc::new(Mutex::new(catalog));
+        self.strategies = Arc::new(crate::caller_strategies::CallerStrategies::seeded(
+            crate::profile_store::DEFAULT_USER_ID,
+            catalog,
+        ));
         self
     }
 

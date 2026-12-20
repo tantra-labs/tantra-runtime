@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use parquet::arrow::ArrowWriter;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
+use rust_decimal_macros::dec;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -201,6 +202,9 @@ fn equity_curve_accumulates_net_pnl_from_the_start() {
         fill(OrderSide::Buy, 100.0, 3),
         fill(OrderSide::Sell, 130.0, 4),
     ]);
-    assert_eq!(equity_curve(1_000.0, &trips), [1_000.0, 990.0, 1_020.0]);
-    assert_eq!(equity_curve(1_000.0, &[]), [1_000.0]);
+    assert_eq!(
+        equity_curve(dec!(1000), &trips),
+        [dec!(1000), dec!(990), dec!(1020)]
+    );
+    assert_eq!(equity_curve(dec!(1000), &[]), [dec!(1000)]);
 }

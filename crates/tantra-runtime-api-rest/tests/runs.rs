@@ -26,7 +26,7 @@ fn service_at(scratch: &Scratch, config: tantra_runtime_api_rest::RunServiceConf
 fn submit_poll_journal() {
     let scratch = Scratch::new("svc-submit");
     let service = service_at(&scratch, config(2, 8, 1_000));
-    let response = service.submit_backtest(&sma_request(42)).unwrap();
+    let response = service.submit_backtest("local", &sma_request(42)).unwrap();
     assert_eq!(response.status, RunStatus::Pending);
     assert!(response.metrics.is_none());
 
@@ -67,14 +67,14 @@ fn submit_poll_journal() {
 fn responses_leak_no_paths() {
     let scratch = Scratch::new("svc-leak");
     let service = service_at(&scratch, config(1, 8, 1_000));
-    let ok = service.submit_backtest(&sma_request(1)).unwrap();
+    let ok = service.submit_backtest("local", &sma_request(1)).unwrap();
     let mut bad_window = sma_request(2);
     bad_window.start = Some("2030-01-01".into());
     bad_window.end = Some("2030-02-01".into());
-    let failed = service.submit_backtest(&bad_window).unwrap();
+    let failed = service.submit_backtest("local", &bad_window).unwrap();
     let panicked = {
         let s = service_with_failing(&scratch, true);
-        let r = s.submit_backtest(&sma_request(3)).unwrap();
+        let r = s.submit_backtest("local", &sma_request(3)).unwrap();
         let m = wait_terminal(s.store(), &r.run_id);
         s.shutdown();
         m
@@ -103,7 +103,7 @@ fn responses_leak_no_paths() {
         serde_json::to_string(&panicked.to_backtest_response()).unwrap(),
     ];
     let err = service
-        .submit_backtest(&BacktestRequest::default())
+        .submit_backtest("local", &BacktestRequest::default())
         .unwrap_err();
     bodies.push(serde_json::to_string(&err).unwrap());
     for body in bodies {
@@ -130,13 +130,13 @@ fn unknown_strategy_is_422_at_admission_and_leaves_nothing() {
     for strategy in ["nope", "sha256:deadbeef"] {
         let mut request = sma_request(1);
         request.strategy = Some(strategy.into());
-        let err = service.submit_backtest(&request).unwrap_err();
+        let err = service.submit_backtest("local", &request).unwrap_err();
         assert_eq!(err.code, ErrorCode::ValidationInvalidRequest);
         assert_eq!(err.context.unwrap()["field"], "strategy");
     }
     // A resolver failure is 422 too, and also leaves nothing.
     let err = service
-        .submit_backtest(&BacktestRequest::default())
+        .submit_backtest("local", &BacktestRequest::default())
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationInvalidRequest);
     assert!(service.store().list().is_empty());
@@ -151,13 +151,13 @@ fn unknown_strategy_is_422_at_admission_and_leaves_nothing() {
 fn a_catalog_strategy_without_a_rust_implementation_is_422() {
     let scratch = Scratch::new("svc-catalog");
     let clock = FakeClock::at(T0);
-    let catalog = Arc::new(std::sync::Mutex::new(
-        tantra_runtime_api::StrategyCatalog::default(),
-    ));
+    let catalog = Arc::new(tantra_runtime_api_rest::CallerStrategies::default());
     let compiled = {
         let mut manifest = tests_manifest("py_only");
         manifest.name = "py_only".into();
-        tantra_runtime_api::compile_strategy(&mut catalog.lock().unwrap(), manifest).unwrap()
+        catalog.with("local", |c| {
+            tantra_runtime_api::compile_strategy(c, manifest).unwrap()
+        })
     };
     let service = RunService::start(
         Arc::new(store(scratch.journals(), &clock)),
@@ -168,7 +168,7 @@ fn a_catalog_strategy_without_a_rust_implementation_is_422() {
     );
     let mut request = sma_request(1);
     request.strategy = Some(compiled.id);
-    let err = service.submit_backtest(&request).unwrap_err();
+    let err = service.submit_backtest("local", &request).unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationInvalidRequest);
     assert_eq!(err.context.unwrap()["reason"], "no_rust_implementation");
     assert!(service.store().list().is_empty());
@@ -185,12 +185,14 @@ fn queue_full_is_429_and_writes_nothing() {
         Arc::new(GatedExecutor(gate.clone())),
         config(1, 1, 500),
     );
-    let first = service.submit_backtest(&sma_request(1)).unwrap();
+    let first = service.submit_backtest("local", &sma_request(1)).unwrap();
     wait_started(&gate, 1); // the worker holds it: running, not queued
-    let second = service.submit_backtest(&sma_request(2)).unwrap();
+    let second = service.submit_backtest("local", &sma_request(2)).unwrap();
     assert_eq!(second.status, RunStatus::Pending);
 
-    let err = service.submit_backtest(&sma_request(3)).unwrap_err();
+    let err = service
+        .submit_backtest("local", &sma_request(3))
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::RateLimited);
     assert!(err.retryable);
     assert_eq!(
@@ -212,7 +214,7 @@ fn queue_full_is_429_and_writes_nothing() {
         );
     }
     // Space again: the queue drained.
-    let third = service.submit_backtest(&sma_request(3)).unwrap();
+    let third = service.submit_backtest("local", &sma_request(3)).unwrap();
     assert_eq!(
         wait_terminal(service.store(), &third.run_id).status,
         RunStatus::Completed
@@ -231,7 +233,12 @@ fn at_most_max_concurrent_runs_execute_at_once() {
         config(2, 8, 500),
     );
     let ids: Vec<String> = (1..=5)
-        .map(|seed| service.submit_backtest(&sma_request(seed)).unwrap().run_id)
+        .map(|seed| {
+            service
+                .submit_backtest("local", &sma_request(seed))
+                .unwrap()
+                .run_id
+        })
         .collect();
     wait_started(&gate, 2);
     std::thread::sleep(Duration::from_millis(100));
@@ -259,7 +266,7 @@ fn at_most_max_concurrent_runs_execute_at_once() {
 fn an_executor_failure_is_a_failed_run_with_its_error() {
     let scratch = Scratch::new("svc-fail");
     let service = service_with_failing(&scratch, false);
-    let response = service.submit_backtest(&sma_request(1)).unwrap();
+    let response = service.submit_backtest("local", &sma_request(1)).unwrap();
     let done = wait_terminal(service.store(), &response.run_id);
     assert_eq!(done.status, RunStatus::Failed);
     let body = done.to_backtest_response().unwrap();
@@ -274,8 +281,8 @@ fn an_executor_failure_is_a_failed_run_with_its_error() {
 fn an_executor_panic_is_a_failed_run_and_the_worker_survives() {
     let scratch = Scratch::new("svc-panic");
     let service = service_with_failing(&scratch, true);
-    let first = service.submit_backtest(&sma_request(1)).unwrap();
-    let second = service.submit_backtest(&sma_request(2)).unwrap();
+    let first = service.submit_backtest("local", &sma_request(1)).unwrap();
+    let second = service.submit_backtest("local", &sma_request(2)).unwrap();
     for id in [&first.run_id, &second.run_id] {
         let done = wait_terminal(service.store(), id);
         assert_eq!(done.status, RunStatus::Failed);
@@ -294,7 +301,7 @@ fn a_real_failure_surfaces_on_the_run() {
     let mut request = sma_request(1);
     request.start = Some("2030-01-01".into());
     request.end = Some("2030-02-01".into());
-    let response = service.submit_backtest(&request).unwrap();
+    let response = service.submit_backtest("local", &request).unwrap();
     let done = wait_terminal(service.store(), &response.run_id);
     assert_eq!(done.status, RunStatus::Failed);
     assert_eq!(done.error.unwrap().code, ErrorCode::NotFound);
@@ -311,9 +318,9 @@ fn shutdown_cancels_pending_and_a_running_run_that_outlives_the_grace() {
         Arc::new(GatedExecutor(gate.clone())),
         config(1, 8, 200),
     );
-    let running = service.submit_backtest(&sma_request(1)).unwrap();
+    let running = service.submit_backtest("local", &sma_request(1)).unwrap();
     wait_started(&gate, 1);
-    let pending = service.submit_backtest(&sma_request(2)).unwrap();
+    let pending = service.submit_backtest("local", &sma_request(2)).unwrap();
 
     let began = Instant::now();
     let report = service.shutdown();
@@ -351,7 +358,9 @@ fn shutdown_cancels_pending_and_a_running_run_that_outlives_the_grace() {
         assert!(m.metrics.is_none());
     }
     // Admission is closed.
-    let err = service.submit_backtest(&sma_request(9)).unwrap_err();
+    let err = service
+        .submit_backtest("local", &sma_request(9))
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::ServiceUnavailable);
     assert_eq!(err.context.unwrap()["reason"], "shutting_down");
     // Idempotent.
@@ -368,7 +377,7 @@ fn shutdown_lets_a_run_finish_within_the_grace() {
         Arc::new(GatedExecutor(gate.clone())),
         config(1, 8, 20_000),
     );
-    let running = service.submit_backtest(&sma_request(1)).unwrap();
+    let running = service.submit_backtest("local", &sma_request(1)).unwrap();
     wait_started(&gate, 1);
     let opener = {
         let gate = gate.clone();
@@ -455,7 +464,7 @@ fn start_recovers_interrupted_runs_then_applies_retention() {
         assert_eq!(m.error.unwrap().context.unwrap()["reason"], "interrupted");
     }
     // And the restarted service runs new work.
-    let response = service.submit_backtest(&sma_request(5)).unwrap();
+    let response = service.submit_backtest("local", &sma_request(5)).unwrap();
     assert_eq!(
         wait_terminal(service.store(), &response.run_id).status,
         RunStatus::Completed

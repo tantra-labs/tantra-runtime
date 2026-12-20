@@ -39,6 +39,8 @@ async fn every_registry_get_is_enveloped_with_matching_status() {
             || e.path == "/acp"
             || e.path == "/stream"
             || e.path == "/docs"
+            || e.path == "/livez"
+            || e.path == "/readyz"
             || e.path.starts_with("/swagger-ui")
         {
             continue;

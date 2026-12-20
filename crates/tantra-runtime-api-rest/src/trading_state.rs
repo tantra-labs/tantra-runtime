@@ -38,19 +38,27 @@ pub(crate) async fn put_trading_state(
     let changed = previous != request.state;
     if changed {
         // The halt is already in force in memory; a failed write must not fail the request.
-        if let Err(err) = state.persist_risk_snapshot(chrono::Utc::now()).await {
+        let at = state.clock.now();
+        if let Err(err) = state.persist_risk_snapshot(at).await {
             tracing::error!(error = %err, "persisting the risk gate snapshot failed");
         }
         info!(from = ?previous, to = ?request.state, reason, "trading state changed");
         if let Some(path) = &state.operator_journal {
-            let token_id = token.as_ref().map(|t| t.token_id.as_str());
-            crate::operator_journal::record_change(
-                path,
-                previous,
-                request.state,
-                request.reason.as_deref(),
-                token_id,
-            );
+            let path = path.clone();
+            let token_id = token.as_ref().map(|t| t.token_id.clone());
+            let (to, why) = (request.state, request.reason.clone());
+            // Sync file append: off the async workers (gap 0025).
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::operator_journal::record_change(
+                    &path,
+                    at,
+                    previous,
+                    to,
+                    why.as_deref(),
+                    token_id.as_deref(),
+                );
+            })
+            .await;
         }
     } else {
         info!(state = ?request.state, reason, "trading state unchanged");

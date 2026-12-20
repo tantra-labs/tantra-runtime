@@ -227,3 +227,24 @@ fn test_from_data_root_env_reads_tantra_data_dir() {
     // SAFETY: restore so a later test's `from_data_root_env` call is unaffected.
     unsafe { std::env::remove_var("TANTRA_DATA_DIR") };
 }
+
+#[test]
+fn test_trading_and_market_calendar_traits_on_nse_calendar() {
+    use tantra_core::{SessionKind, TradingCalendar};
+    use tantra_market_compute::finance::calendar::{MarketCalendar, Session};
+
+    let cal = NseTradingCalendar::new();
+    let wed = NaiveDate::from_ymd_opt(2025, 1, 15).unwrap();
+    let diwali = NaiveDate::from_ymd_opt(2025, 10, 21).unwrap();
+    let sat = NaiveDate::from_ymd_opt(2025, 1, 18).unwrap();
+
+    assert_eq!(TradingCalendar::venue_tz(&cal), "Asia/Kolkata");
+    let reg = TradingCalendar::sessions_for_date(&cal, wed);
+    assert_eq!(reg.len(), 1);
+    assert_eq!(reg[0].kind, SessionKind::Regular);
+    let spec = TradingCalendar::sessions_for_date(&cal, diwali);
+    assert_eq!(spec.len(), 1);
+    assert_eq!(spec[0].kind, SessionKind::Special);
+    assert!(TradingCalendar::sessions_for_date(&cal, sat).is_empty());
+    assert_eq!(MarketCalendar::session(&cal), Session::regular());
+}

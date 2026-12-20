@@ -617,4 +617,21 @@ mod trail_atomicity {
         oco.trail_stop(price("99.00"), at(1004)).unwrap();
         assert!(oco.bracket().stale_stop_ids().is_empty());
     }
+
+    #[test]
+    fn stale_cancel_retry_failures_are_counted_not_swallowed() {
+        let (flaky, _view) = armed();
+        let spec = plan_to_spec(&long_plan()).unwrap();
+        let mut oco = SyntheticOco::new(spec, &flaky, 9, at(1000)).unwrap();
+        oco.submit_entry(at(1001)).unwrap();
+        oco.on_entry_fill(price("100.00"), qty(30), at(1002))
+            .unwrap();
+        flaky.fail_cancel.store(true, Ordering::SeqCst);
+        let _ = oco.trail_stop(price("98.00"), at(1003)).unwrap_err();
+        assert_eq!(oco.bracket().stale_cancel_failures(), 0);
+
+        // Next trail first retries the stale cancel, which fails again.
+        let _ = oco.trail_stop(price("99.00"), at(1004));
+        assert!(oco.bracket().stale_cancel_failures() >= 1);
+    }
 }

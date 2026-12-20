@@ -210,3 +210,45 @@ async fn shutdown_timeout_aborts_stuck_actor_and_names_it() {
         }
     );
 }
+
+#[tokio::test]
+async fn clean_exit_of_risk_actor_halts_and_restarts_it() {
+    let (sup, engine) = spawn_idle(RestartStrategy::OneForOne, fast_policy(5));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // A clean (Shutdown message) exit outside supervisor shutdown is a failure.
+    sup.risk_sender()
+        .send(RiskMsg::Shutdown)
+        .await
+        .expect("risk mailbox open");
+    wait_for("halt on unexpected stop", || halted(&engine)).await;
+    wait_for("restart", || sup.restart_count("risk") == 1).await;
+    wait_for("halt cleared after recovery", || !halted(&engine)).await;
+
+    sup.shutdown_gracefully(Duration::from_secs(2))
+        .await
+        .expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn recovery_does_not_clear_an_operator_halt_layered_on_ours() {
+    let (sup, engine) = spawn_idle(RestartStrategy::OneForOne, fast_policy(5));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    sup.kill_actor("risk").await.expect("risk is running");
+    wait_for("halt on crash", || halted(&engine)).await;
+    // Operator re-halts while the supervisor's halt is in place.
+    engine.with(|e| {
+        e.halt_global(
+            "operator: manual stop",
+            Utc::now() + chrono::Duration::seconds(1),
+        )
+    });
+    wait_for("restart", || sup.restart_count("risk") == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(halted(&engine), "operator halt must survive recovery");
+
+    sup.shutdown_gracefully(Duration::from_secs(2))
+        .await
+        .expect("clean shutdown");
+}

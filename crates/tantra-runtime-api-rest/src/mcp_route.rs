@@ -210,6 +210,13 @@ fn session_key(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
+tokio::task_local! {
+    /// The authenticated caller of the MCP request being handled. The in-process run-job port
+    /// reads it, because `RunJobPort` carries no caller (gap 0018); outside a request it is
+    /// unset and the port fails closed.
+    pub(crate) static MCP_CALLER: String;
+}
+
 /// `POST /api/v2/mcp`.
 pub async fn post_mcp(
     State(state): State<Arc<AppState>>,
@@ -276,11 +283,14 @@ pub async fn post_mcp(
     // blocking thread, capped at `MAX_CONCURRENT_MCP_CALLS`.
     let mcp = Arc::clone(&tools.mcp);
     let handle = tokio::runtime::Handle::current();
+    let owner = caller.0.clone();
     // The permit moves into the blocking task, so a client disconnect (which drops this handler
     // future) does not free a slot while the call is still running.
     let out = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        handle.block_on(async move { mcp.handle_message_in_session(&msg, Some(sid)).await })
+        handle.block_on(MCP_CALLER.scope(owner, async move {
+            mcp.handle_message_in_session(&msg, Some(sid)).await
+        }))
     })
     .await;
     let resp = match out {

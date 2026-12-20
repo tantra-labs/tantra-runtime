@@ -23,7 +23,7 @@ fn journals_at(workers: usize, n: usize, seed: u64, window_end: &str) -> Vec<Vec
         .map(|_| {
             let mut request = sma_request(seed);
             request.end = Some(window_end.into());
-            service.submit_backtest(&request).unwrap().run_id
+            service.submit_backtest("local", &request).unwrap().run_id
         })
         .collect();
     let bytes = ids
@@ -72,7 +72,10 @@ fn run_ids_and_timestamps_stay_out_of_the_journal() {
         real_executor(),
         config(2, 8, 500),
     );
-    let id = service.submit_backtest(&sma_request(42)).unwrap().run_id;
+    let id = service
+        .submit_backtest("local", &sma_request(42))
+        .unwrap()
+        .run_id;
     wait_terminal(service.store(), &id);
     let text = std::fs::read_to_string(scratch.journals().join(&id).join("events.ndjson")).unwrap();
     assert!(!text.contains(&id));

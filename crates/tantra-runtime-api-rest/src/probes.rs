@@ -1,0 +1,88 @@
+//! Kubernetes-style probes and request correlation (gap 0022).
+//!
+//! * `GET /livez`: the process answers; no dependency is touched.
+//! * `GET /readyz`: 200 only when every configured dependency answers (database ping,
+//!   lakehouse root readable); otherwise 503 with the failing checks named.
+//! * [`request_id`]: every response carries `x-request-id` (the caller's, when it is a short
+//!   visible-ASCII token, else a fresh UUID) and the request runs inside a span carrying it.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+use tracing::Instrument;
+
+use crate::AppState;
+
+const REQUEST_ID: &str = "x-request-id";
+const MAX_REQUEST_ID_LEN: usize = 128;
+
+/// `GET /livez`.
+pub(crate) async fn get_livez() -> Response {
+    Json(json!({"status": "alive"})).into_response()
+}
+
+/// `GET /readyz`.
+pub(crate) async fn get_readyz(State(state): State<Arc<AppState>>) -> Response {
+    let mut checks = serde_json::Map::new();
+    let mut ready = true;
+
+    if let Some(db) = state.database.as_ref() {
+        let ok = db.ping().await.is_ok();
+        ready &= ok;
+        checks.insert("database".into(), status(ok));
+    }
+    if let Some(root) = state.lakehouse_root() {
+        let root = root.to_path_buf();
+        let ok = tokio::task::spawn_blocking(move || std::fs::read_dir(root).is_ok())
+            .await
+            .unwrap_or(false);
+        ready &= ok;
+        checks.insert("lakehouse".into(), status(ok));
+    }
+    let code = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": if ready { "ready" } else { "not_ready" },
+            "checks": Value::Object(checks),
+        })),
+    )
+        .into_response()
+}
+
+fn status(ok: bool) -> Value {
+    json!(if ok { "ok" } else { "failing" })
+}
+
+fn acceptable(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_REQUEST_ID_LEN && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Sets or propagates `x-request-id` and opens a span carrying it.
+pub async fn request_id(mut request: Request, next: Next) -> Response {
+    let name = HeaderName::from_static(REQUEST_ID);
+    let id = request
+        .headers()
+        .get(&name)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| acceptable(v))
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        request.headers_mut().insert(name.clone(), value);
+    }
+    let span = tracing::info_span!("request", request_id = %id);
+    let mut response = next.run(request).instrument(span).await;
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        response.headers_mut().insert(name, value);
+    }
+    response
+}

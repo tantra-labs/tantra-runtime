@@ -21,7 +21,7 @@ use tantra_agent_core::run_jobs::{
 use tantra_agent_core::strategy_loop::{StrategyLoopPortError, StrategyLoopPortErrorKind};
 use tantra_runtime_api::{BacktestRequest, SweepRequest};
 
-use crate::caller::Caller;
+use crate::caller::{Caller, RunAccess};
 use crate::library_routes::{
     IndicatorComputeRequest, LibraryDescribeQuery, LibrarySearchQuery, SignalStudyRequest,
     get_entries, get_entry, post_compute, post_signal_study,
@@ -121,8 +121,9 @@ impl IndicatorLibraryPort for RuntimeLibraryPort {
 /// In-process [`RunJobPort`] over the `/backtests` and `/sweeps` handlers (gap 0045 item 3).
 /// Answers `unavailable` when the runtime has no run service configured.
 ///
-/// Runs are not caller-scoped: status lookups load by bare id, as the HTTP routes do (see
-/// tantra-runtime/docs/gaps/0018-caller-scoping-runs-and-catalog.md).
+/// Runs are caller-scoped (gap 0018): the MCP request's authenticated caller (a task-local set
+/// by `post_mcp`) owns submissions and is the only non-admin reader. With no caller bound the
+/// port fails closed.
 pub(crate) struct RuntimeRunJobPort {
     state: Arc<OnceLock<Weak<AppState>>>,
 }
@@ -138,6 +139,12 @@ impl RuntimeRunJobPort {
     }
 }
 
+fn run_access() -> Result<RunAccess, StrategyLoopPortError> {
+    crate::mcp_route::MCP_CALLER
+        .try_with(|c| RunAccess::owner(c.clone()))
+        .map_err(|_| StrategyLoopPortError::unavailable("no authenticated MCP caller bound"))
+}
+
 #[async_trait::async_trait]
 impl RunJobPort for RuntimeRunJobPort {
     async fn submit_backtest(
@@ -145,30 +152,35 @@ impl RunJobPort for RuntimeRunJobPort {
         req: BacktestJobRequest,
     ) -> Result<Value, StrategyLoopPortError> {
         let state = self.state()?;
+        let access = run_access()?;
         let rt: BacktestRequest = Helpers::convert(&req)?;
-        Helpers::unwrap_response(crate::runs::post_backtests(State(state), ApiJson(rt)).await).await
+        Helpers::unwrap_response(crate::runs::submit_backtest_for(state, access.owner, rt).await)
+            .await
     }
 
     async fn backtest_status(&self, run_id: &str) -> Result<Value, StrategyLoopPortError> {
         validate_run_id(run_id)?;
         let state = self.state()?;
+        let access = run_access()?;
         Helpers::unwrap_response(
-            crate::runs::get_backtest_by_id(State(state), Path(run_id.to_owned())).await,
+            crate::runs::get_backtest_by_id(State(state), access, Path(run_id.to_owned())).await,
         )
         .await
     }
 
     async fn submit_sweep(&self, req: SweepJobRequest) -> Result<Value, StrategyLoopPortError> {
         let state = self.state()?;
+        let access = run_access()?;
         let rt: SweepRequest = Helpers::convert(&req)?;
-        Helpers::unwrap_response(crate::runs::post_sweeps(State(state), ApiJson(rt)).await).await
+        Helpers::unwrap_response(crate::runs::submit_sweep_for(state, access.owner, rt).await).await
     }
 
     async fn sweep_status(&self, job_id: &str) -> Result<Value, StrategyLoopPortError> {
         validate_run_id(job_id)?;
         let state = self.state()?;
+        let access = run_access()?;
         Helpers::unwrap_response(
-            crate::runs::get_sweep_by_id(State(state), Path(job_id.to_owned())).await,
+            crate::runs::get_sweep_by_id(State(state), access, Path(job_id.to_owned())).await,
         )
         .await
     }

@@ -44,6 +44,7 @@ fn sample_manifest(id_str: &str, status: RunStatus) -> RunManifest {
 
     let mut manifest = RunManifest::new_pending(
         run_id,
+        "local".to_owned(),
         compiled.id,
         compiled.ir,
         req,

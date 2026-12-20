@@ -328,7 +328,7 @@ impl BacktestExecutor {
         }
         grid.truncate(spec.trials as usize);
 
-        let mut ranked: Vec<(f64, Value)> = Vec::with_capacity(grid.len());
+        let mut ranked: Vec<(rust_decimal::Decimal, Value)> = Vec::with_capacity(grid.len());
         for trial in &grid {
             let strategy = self.trial_strategy(strategy_name, instruments, spec.seed, trial)?;
             let result = self.run_engine(
@@ -344,12 +344,12 @@ impl BacktestExecutor {
                 FillModel::BarFill,
                 None,
             )?;
-            let fitness = result.net_pnl.to_f64().unwrap_or(0.0);
+            let fitness = result.net_pnl;
             let mut entry: serde_json::Map<String, Value> = trial.clone().into_iter().collect();
             entry.insert("fitness".to_string(), json!(fitness));
             ranked.push((fitness, Value::Object(entry)));
         }
-        ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+        ranked.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         let best = ranked.first().map(|(_, entry)| entry.clone());
         Ok(SweepReportResponse {
             ranked: ranked.into_iter().map(|(_, entry)| entry).collect(),

@@ -95,6 +95,19 @@ pub(crate) fn read_journal_from(
     })
 }
 
+/// [`read_journal_from`] on a blocking thread, so the SSE loop never does file I/O on a worker.
+async fn read_chunk(path: &StdPath, from_seq: u64) -> Result<JournalChunk, ErrorDetail> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_journal_from(&path, from_seq))
+        .await
+        .unwrap_or_else(|_| {
+            Err(
+                ErrorDetail::new(ErrorCode::InternalError, "journal read task failed")
+                    .with_context(json!({"reason": "journal_io"})),
+            )
+        })
+}
+
 /// Decodes one complete journal line into a `Message`, enforcing `SCHEMA_VERSION`.
 fn decode_record(line: &[u8]) -> Result<Message, ErrorDetail> {
     serde_json::from_slice::<Message>(line).map_err(|e| {
@@ -150,6 +163,7 @@ fn make_status_frame(
 /// JSON-serialized `StreamFrame`. The connection is kept alive with periodic keep-alive comments.
 pub async fn get_backtest_events(
     State(state): State<Arc<AppState>>,
+    access: crate::caller::RunAccess,
     Path(id): Path<String>,
     Query(query): Query<BacktestEventsQuery>,
 ) -> Response {
@@ -177,9 +191,13 @@ pub async fn get_backtest_events(
     };
 
     let store = runs.store().clone();
-    let manifest = match store.load(run_id.as_str(), RunKind::Backtest) {
-        Ok(m) => m,
-        Err(_) => {
+    let manifest = match store
+        .load(run_id.as_str(), RunKind::Backtest)
+        .ok()
+        .filter(|m| access.can_see(m))
+    {
+        Some(m) => m,
+        None => {
             return failure(
                 StatusCode::NOT_FOUND,
                 ErrorDetail::new(ErrorCode::NotFound, "run not found"),
@@ -213,7 +231,7 @@ pub async fn get_backtest_events(
         // 2. Replay records from `resume_from_seq`.
         if resume_from_seq > 0 || !eof_reached {
             loop {
-                let chunk = match read_journal_from(&events_path, delivered_seq) {
+                let chunk = match read_chunk(&events_path, delivered_seq).await {
                     Ok(c) => c,
                     Err(e) => {
                         yield EventResult::Ok(Event::default()
@@ -254,7 +272,7 @@ pub async fn get_backtest_events(
                 _ = tick.tick() => {
                     // Read new records.
                     if !eof_reached {
-                        match read_journal_from(&events_path, delivered_seq) {
+                        match read_chunk(&events_path, delivered_seq).await {
                             Ok(chunk) => {
                                 for (seq, message) in chunk.records {
                                     let frame = StreamFrame::Record { seq, message };

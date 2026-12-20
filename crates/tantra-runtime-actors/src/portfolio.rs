@@ -380,7 +380,13 @@ impl PortfolioActor {
         &self,
         period_start: chrono::NaiveDate,
         period_end: chrono::NaiveDate,
-    ) -> TaxSummary {
+    ) -> Result<TaxSummary, PortfolioError> {
+        // Fail closed: never report a summary over an incomplete fill window.
+        if self.evicted_fills > 0 {
+            return Err(PortfolioError::TaxWindowTruncated {
+                evicted_fills: self.evicted_fills,
+            });
+        }
         // `TaxSummary::from_fills` reads positions through an `AccountState`;
         // wrap each stored single position (built at summary time, not per fill).
         let accounts: Vec<AccountState> = self
@@ -404,12 +410,12 @@ impl PortfolioActor {
             })
             .collect();
 
-        TaxSummary::from_fills(
+        Ok(TaxSummary::from_fills(
             &fills_refs,
             period_start,
             period_end,
             &self.corporate_actions,
-        )
+        ))
     }
 
     /// Perform T+1 settlement.

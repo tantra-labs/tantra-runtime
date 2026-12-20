@@ -14,6 +14,8 @@
 - An interrupted trail is resumable only in memory (`stale_stop_ids`); it is not reconciled against broker state after a restart.
 - The rest of the driver still returns `Result<_, String>` (root plan 0019 P3.3).
 
+- Fixed (review): the trail version uses `checked_add` (`TrailError::VersionExhausted`); stale-stop cancel retry failures are logged and counted (`stale_cancel_failures`).
+
 ## How to close it
 
 1. Re-arm the stop for the remaining quantity right after a partial target fill (submit new, then cancel old) and update the lifecycle test that currently asserts `stop_broker_id` is `None`.

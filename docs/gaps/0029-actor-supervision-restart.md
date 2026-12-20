@@ -15,6 +15,8 @@ Done in `crates/tantra-runtime-actors/src/supervisor.rs`: each actor sits behind
 - The supervisor is still not linked into a production binary (root plan 0019 §4.2).
 - `spawn_with_*` take the strategy by value, so the strategy actor is only restartable through `Supervisor::spawn` with a factory.
 
+- Fixed (review): a clean exit of the risk/execution actor outside shutdown halts and restarts; recovery clears only the supervisor's own halt via audited `resume_global_by`; market-data subscriptions survive restarts; helper-task panics and monitor panics are logged.
+
 ## How to close it
 
 1. Persist and restore OMS state across an `ExecutionActor` restart (via `tantra-runtime-persistence`, see [0021](0021-durable-trading-state.md)) and call it from the execution spawner.

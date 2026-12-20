@@ -137,7 +137,7 @@ pub(crate) async fn create_alert(
     if req.workspace_id.trim().is_empty() {
         return invalid("workspaceId must not be empty", "workspaceId");
     }
-    let now = chrono::Utc::now();
+    let now = state.clock.now();
     let id = match req.id {
         Some(id) if !id.trim().is_empty() => id,
         Some(_) => return invalid("id must not be empty", "id"),

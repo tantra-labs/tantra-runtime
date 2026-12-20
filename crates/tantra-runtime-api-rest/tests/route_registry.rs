@@ -32,6 +32,8 @@ const SNAPSHOT: &[(&str, &str, RouteScope, bool)] = &[
     ("GET", "/studies/library/entries", READ, false),
     ("POST", "/approvals/:id/approve", ADMIN, false),
     ("GET", "/docs", PUBLIC, true),
+    ("GET", "/livez", PUBLIC, true),
+    ("GET", "/readyz", PUBLIC, true),
 ];
 
 #[test]
@@ -76,7 +78,10 @@ fn no_duplicate_entries() {
 fn served_routes_length_follows_registry() {
     let reg = route_registry();
     let root = reg.iter().filter(|e| e.root).count();
-    assert_eq!(root, 2, "expected the two root documentation routes");
+    assert_eq!(
+        root, 4,
+        "expected the two documentation and two probe routes"
+    );
     assert_eq!(served_routes().len(), reg.len());
 }
 

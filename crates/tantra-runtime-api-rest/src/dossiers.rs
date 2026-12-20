@@ -6,7 +6,7 @@
 //! run ownership, a missing run service or lakehouse) are stored, and the effective status is
 //! downgraded `verified` -> `partial_unavailable` with the reasons in the server check report.
 //! The stored dossier keeps the agent's claimed receipt unchanged. Backtest runs are not
-//! caller-scoped, so run ownership is reported unverifiable (gap 0018).
+//! caller-scoped, so run ownership is reported unverifiable (gap 0049: receipt checks do not yet compare the run owner).
 
 use std::sync::Arc;
 
@@ -206,7 +206,7 @@ pub(crate) async fn check_receipt(
                     Ok(true) => {
                         checked.push(format!("backtest_run:{id}"));
                         unverifiable.push(format!(
-                            "run_ownership:{id} (runs are not caller-scoped, gap 0018)"
+                            "run_ownership:{id} (the run exists; its owner is not compared to the dossier owner, gap 0049)"
                         ));
                     }
                     Ok(false) => unknown.push(id),

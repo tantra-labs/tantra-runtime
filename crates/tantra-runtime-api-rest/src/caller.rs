@@ -38,3 +38,45 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
         Ok(Self(DEFAULT_USER_ID.to_owned()))
     }
 }
+
+/// Scope name that lifts per-caller run isolation (gap 0018).
+pub(crate) const ADMIN_SCOPE: &str = "admin";
+
+/// Whose runs a request may see: its own, or every run when the token carries `admin`.
+#[derive(Clone, Debug)]
+pub struct RunAccess {
+    pub(crate) owner: String,
+    pub(crate) admin: bool,
+}
+
+impl RunAccess {
+    /// Access for a plain (non-admin) caller.
+    pub(crate) fn owner(owner: impl Into<String>) -> Self {
+        Self {
+            owner: owner.into(),
+            admin: false,
+        }
+    }
+
+    /// True when the run belongs to this caller, or the caller is an admin.
+    pub(crate) fn can_see(&self, manifest: &tantra_runtime_api::RunManifest) -> bool {
+        self.admin || manifest.owner == self.owner
+    }
+}
+
+#[axum::async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for RunAccess {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> std::result::Result<Self, Response> {
+        let admin = parts
+            .extensions
+            .get::<TokenInfo>()
+            .is_some_and(|t| t.scopes.iter().any(|s| s == ADMIN_SCOPE));
+        let Caller(owner) = Caller::from_request_parts(parts, state).await?;
+        Ok(Self { owner, admin })
+    }
+}
