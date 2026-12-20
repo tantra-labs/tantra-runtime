@@ -1,7 +1,7 @@
 # 0046 — Derivatives Labs: `ToolCatalog` exposure and universe-wide futures heatmap still missing
 
 **Status**: partial (2026-12-20) — REST endpoints landed; remainder below
-**Area**: `tantra-runtime-api-rest` (`derivatives_lab.rs`, `tool_runtime.rs`); `tantra-agent` tool catalog (upstream) (medium)
+**Area**: `tantra-runtime-server` (`derivatives_lab.rs`, `tool_runtime.rs`); `tantra-agent` tool catalog (upstream) (medium)
 **Related**: `tantra-market/docs/gaps/0020-options-intraday-oi-timeseries-and-futures-buildup-projections.md`, `tantra-data/docs/gaps/0037-intraday-chain-timeseries-and-rolling-futures-oi-cycle-projections.md`, `tantra-ui-web` design `0003` (`Options Lab` & `Futures Lab`)
 
 ## Done

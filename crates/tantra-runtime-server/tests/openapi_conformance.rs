@@ -1,0 +1,229 @@
+//! Conformance tests: the generated OpenAPI 3.1 document must cover every
+//! route, register the wire/profile component schemas, and match the
+//! checked-in static artifact (`schema/openapi.v2.json`).
+
+use tantra_runtime_server::openapi::{OpenApiDocument, Operation};
+use tantra_runtime_server::{RouteScope, route_registry};
+
+fn brace(path: &str) -> String {
+    path.split('/')
+        .map(|s| match s.strip_prefix(':') {
+            Some(n) => format!("{{{n}}}"),
+            None => s.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn op<'a>(doc: &'a OpenApiDocument, method: &str, path: &str) -> Option<&'a Operation> {
+    let item = doc.paths.get(&brace(path))?;
+    match method {
+        "GET" => item.get.as_ref(),
+        "POST" => item.post.as_ref(),
+        "PUT" => item.put.as_ref(),
+        "PATCH" => item.patch.as_ref(),
+        "DELETE" => item.delete.as_ref(),
+        other => panic!("unknown method {other}"),
+    }
+}
+
+fn all_ops(doc: &OpenApiDocument) -> Vec<&Operation> {
+    doc.paths
+        .values()
+        .flat_map(|i| [&i.get, &i.post, &i.put, &i.patch, &i.delete])
+        .filter_map(|o| o.as_ref())
+        .collect()
+}
+
+/// Every registry entry (minus root doc routes) has an operation in the document.
+#[test]
+fn every_registry_route_has_an_operation() {
+    let doc = OpenApiDocument::generate();
+    for e in route_registry().iter().filter(|e| !e.root) {
+        assert!(
+            op(&doc, e.method, e.path).is_some(),
+            "missing {} {}",
+            e.method,
+            e.path
+        );
+    }
+}
+
+/// Every operation's security comes from its route's scope.
+#[test]
+fn operation_security_matches_scope() {
+    let v2 = OpenApiDocument::generate();
+    for e in route_registry().iter().filter(|e| !e.root) {
+        let o = op(&v2, e.method, e.path).expect("operation exists");
+        let got = serde_json::to_value(&o.security).expect("serializes");
+        let want = match e.scope {
+            RouteScope::Public => serde_json::json!([]),
+            RouteScope::Required(s) => serde_json::json!([{"Bearer": [s]}]),
+            RouteScope::Authenticated => serde_json::json!([{"Bearer": []}]),
+        };
+        assert_eq!(got, want, "security mismatch for {} {}", e.method, e.path);
+    }
+}
+
+/// No hand-written operation lacks a route.
+#[test]
+fn no_phantom_operations() {
+    assert_eq!(OpenApiDocument::phantom_operations(), Vec::<String>::new());
+}
+
+/// operationIds are unique within each document.
+#[test]
+fn operation_ids_are_unique() {
+    {
+        let doc = OpenApiDocument::generate();
+        let mut seen = std::collections::BTreeSet::new();
+        for o in all_ops(&doc) {
+            assert!(
+                seen.insert(o.operation_id.clone()),
+                "duplicate operationId {}",
+                o.operation_id
+            );
+        }
+    }
+}
+
+/// `x-tantra-max-body-bytes` equals the registry body limit.
+#[test]
+fn max_body_bytes_matches_registry() {
+    let v2 = OpenApiDocument::generate();
+    for e in route_registry().iter().filter(|e| !e.root) {
+        let o = op(&v2, e.method, e.path).expect("operation exists");
+        assert_eq!(
+            o.max_body_bytes, e.body_limit,
+            "body cap {} {}",
+            e.method, e.path
+        );
+    }
+}
+
+/// Regenerates `schema/openapi.v2.json`; run with `-- --ignored write_static_artifact`.
+#[test]
+#[ignore = "writes schema/openapi.v2.json"]
+fn write_static_artifact() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/openapi.v2.json");
+    std::fs::write(path, OpenApiDocument::v2_json()).expect("write artifact");
+}
+
+/// The gap's listed wire models are registered as component schemas.
+#[test]
+fn wire_schemas_are_registered() {
+    let doc = OpenApiDocument::generate();
+    for name in [
+        "ResponseEnvelope",
+        "ErrorDetail",
+        "Profile",
+        "QuoteTick",
+        "TradingState",
+        "StrategyLoopRequest",
+        "StrategyLoopResponse",
+        "StrategySweepRequest",
+        "StrategySweepResponse",
+        "ExpiryHedgeRequest",
+        "ExpiryHedgeResponse",
+        "OverlaySceneDto",
+        "ChatThreadDto",
+        "ChatThreadsListDto",
+        "ChatThreadMessageDto",
+        "ChatThreadDetailDto",
+        "CreateChatThreadRequest",
+        "PatchChatThreadRequest",
+        "DeleteChatThreadResponse",
+        "OptionsChainResponse",
+        "OptionChainRowDto",
+        "OptionLegSnapshotDto",
+        "OptionExpiryDto",
+        "OptionChainSource",
+        "UniversesResponse",
+        "UniverseSummaryDto",
+        "UniverseDetailResponse",
+        "UniverseMemberDto",
+        "ScreenerQuery",
+        "ScreenerResponse",
+        "ScreenerResultRow",
+        "BacktestMetrics",
+        "BacktestEquityPoint",
+        "PortfolioRebalanceRequest",
+        "PortfolioRebalanceResponse",
+        "RebalanceLegDto",
+        "RebalanceTargetDto",
+    ] {
+        assert!(
+            doc.components.schemas.contains_key(name),
+            "missing component schema {name}"
+        );
+    }
+}
+
+/// The checked-in static artifact matches the generated v2 document
+/// (compared as JSON values, so formatting differences are tolerated).
+#[test]
+fn static_artifact_is_current() {
+    let artifact_path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/openapi.v2.json");
+    let artifact = std::fs::read_to_string(artifact_path)
+        .unwrap_or_else(|e| panic!("failed to read {artifact_path}: {e}"));
+    let artifact_value: serde_json::Value = serde_json::from_str(&artifact)
+        .unwrap_or_else(|e| panic!("artifact is not valid JSON: {e}"));
+    let generated = serde_json::to_value(OpenApiDocument::generate())
+        .expect("generated document serializes to JSON");
+    assert_eq!(
+        artifact_value, generated,
+        "static artifact is stale; regenerate it from OpenApiDocument::v2_json()"
+    );
+}
+
+fn collect_refs(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, val) in m {
+                if k == "$ref"
+                    && let Some(s) = val.as_str()
+                {
+                    let name = s
+                        .strip_prefix("#/definitions/")
+                        .or_else(|| s.strip_prefix("#/components/schemas/"))
+                        .unwrap_or(s);
+                    out.insert(name.to_string());
+                } else {
+                    collect_refs(val, out);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_refs(x, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_schema_ref_resolves() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let mut refs = std::collections::BTreeSet::new();
+    collect_refs(&doc, &mut refs);
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas");
+    let missing: Vec<&String> = refs.iter().filter(|r| !schemas.contains_key(*r)).collect();
+    assert!(missing.is_empty(), "dangling $ref targets: {missing:?}");
+}
+
+/// Paging and fee/equity-curve fields are visible in the component schemas.
+#[test]
+fn screener_backtest_and_rebalance_schemas_expose_their_fields() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    let props = |name: &str| schemas[name]["properties"].clone();
+    assert!(props("ScreenerResponse").get("next_cursor").is_some());
+    assert!(props("ScreenerQuery").get("limit").is_some());
+    assert!(props("ScreenerQuery").get("cursor").is_some());
+    assert!(props("BacktestMetrics").get("total_fees").is_some());
+    assert!(props("BacktestMetrics").get("equity_curve").is_some());
+    assert!(props("PortfolioRebalanceResponse").is_object());
+    let summary = doc["paths"]["/portfolios/{id}/rebalance"]["post"]["summary"]
+        .as_str()
+        .unwrap();
+    assert!(summary.contains("Read-only dry-run"), "{summary}");
+}

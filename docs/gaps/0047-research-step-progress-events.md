@@ -1,7 +1,7 @@
 # 0047 — Research progress reaches only chat sessions, not external MCP clients
 
 **Status**: partial (2026-12-20)
-**Area**: `tantra-runtime-api-rest` (`stream.rs`, `dossiers.rs`, `chat.rs`); progress source in `tantra-agent` (medium)
+**Area**: `tantra-runtime-server` (`stream.rs`, `dossiers.rs`, `chat.rs`); progress source in `tantra-agent` (medium)
 **Split from**: gap `0045` item 4 (carried over from closed gap 0041)
 
 ## Done (option b)

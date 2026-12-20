@@ -55,12 +55,12 @@ own `Mutex`.
 ## Files
 
 - `tantra-runtime-api/src/shared_ledger.rs` — `SharedLedger` + `ClosedLotEntry`.
-- `tantra-runtime-api-rest/src/state.rs` — `AppState::shared_ledger`.
-- `tantra-runtime-api-rest/src/orders.rs` — `record_into_shared` (account + order on approval).
-- `tantra-runtime-api-rest/src/exec.rs` — `record_fill` + `update_order_fill` on every sim fill.
-- `tantra-runtime-api-rest/src/chat.rs` — `LedgerPortfolioReader` built from the shared ledger.
+- `tantra-runtime-server/src/state.rs` — `AppState::shared_ledger`.
+- `tantra-runtime-server/src/orders.rs` — `record_into_shared` (account + order on approval).
+- `tantra-runtime-server/src/exec.rs` — `record_fill` + `update_order_fill` on every sim fill.
+- `tantra-runtime-server/src/chat.rs` — `LedgerPortfolioReader` built from the shared ledger.
 - Tests: `tantra-runtime-api/tests/shared_ledger_tests.rs` (6), plus the order-flow→portfolio/tax
-  integration in `tantra-runtime-api-rest/tests/chat_remaining_t7_tests.rs`.
+  integration in `tantra-runtime-server/tests/chat_remaining_t7_tests.rs`.
 
 ## Follow-up
 

@@ -22,7 +22,7 @@ A handful of concurrent `/studies/strategy-loop/sweep` calls pins every worker t
 
 Wrap the remaining kernels listed above in `state.compute.run`, and expose `RequestLimits` through the serve config.
 
-**Verification**: `tests/overload.rs` — N parallel sweeps while `/health` latency stays bounded; saturation returns 429; a slow handler hits the timeout. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --test overload --profile prod`.
+**Verification**: `tests/overload.rs` — N parallel sweeps while `/health` latency stays bounded; saturation returns 429; a slow handler hits the timeout. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-server --test overload --profile prod`.
 
 ## Related
 

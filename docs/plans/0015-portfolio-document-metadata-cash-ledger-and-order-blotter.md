@@ -54,7 +54,7 @@ SQL: migration `postgres/010` / `sqlite/009` `portfolio_document_extras` adds
 <json>`, cascade on delete), mirroring `portfolio_trades`. The file backend needs no
 change beyond `PortfolioMeta`'s new fields.
 
-### Phase B — `tantra-runtime-api` / `tantra-runtime-api-rest`
+### Phase B — `tantra-runtime-api` / `tantra-runtime-server`
 
 - `PortfolioMetaDto` gains `name: String` and `workspace_id: Option<String>`;
   `list_portfolios` maps them; regenerate `schema/openapi.v2.json`.

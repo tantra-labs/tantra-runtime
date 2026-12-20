@@ -1,6 +1,6 @@
-# `tantra-runtime-api-rest` — Axum REST & WebSocket Gateway Reference
+# `tantra-runtime-server` — Axum REST & WebSocket Gateway Reference
 
-Crate `crates/tantra-runtime-api-rest/` (41 src files, 39 test files + `tests/support/`).
+Crate `crates/tantra-runtime-server/` (41 src files, 39 test files + `tests/support/`).
 
 ## 1. Purpose
 

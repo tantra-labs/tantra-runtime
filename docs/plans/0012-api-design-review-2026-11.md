@@ -1,13 +1,13 @@
 # 0012 — tantra-runtime API design review (2026-11): tenant scoping, fail-closed serving, bounded work & one composition root
 
 **Status**: In Progress (`0020` closed 2026-11-25)
-**Scope**: `tantra-runtime` (`tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-client`) · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-runtime` (`tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-client`) · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
 
 ## 0. Executive Summary & Objective
 
 The REST/API layer still serves several tenant, availability and deployment hazards: runs and strategies are visible across callers, CPU-heavy studies run on Tokio workers with no deadlines, an unauthenticated `0.0.0.0` bind only warns, order/approval/halt state is lost on restart, there are no readiness or metrics surfaces, route inventories are triplicated, Decimal money is cast to f64 on the wire, and two composition roots diverge. This plan sequences gaps 0018-0027 plus six plan-only items (R1-R6) so that the API can run as an authenticated, restart-safe, multi-replica service.
 
-Evidence lines reference the 2026-11-23 working tree (line numbers in `crates/tantra-runtime-api-rest` include uncommitted edits from another session).
+Evidence lines reference the 2026-11-23 working tree (line numbers in `crates/tantra-runtime-server` include uncommitted edits from another session).
 
 Engine-side items (actors, backtest, jobs, audit) are in sibling plan [0013](0013-engine-design-review-2026-11.md) (gaps 0028-0037). Non-goals: file splitting of `strategy_loop.rs`/`openapi.rs` and the P2.7 file-store wiring, which stay with root plan 0019.
 
@@ -28,8 +28,8 @@ Engine-side items (actors, backtest, jobs, audit) are in sibling plan [0013](001
 
 Plan-only items (no standalone gap doc):
 
-- **R1 — Single global SEBI algo id and `AppState` god object**: `REST_ALGO_ID = "rest-api"` at `crates/tantra-runtime-api-rest/src/orders.rs:83` for every caller; `AppState` has 33 fields mixing ports, concrete stores, config and channels (`state.rs:133-237`), 11 `Option<..>` fields force per-handler 503 branching. `RiskEngine::default()` at `state.rs:247`.
-- **R2 — Chat data adapters live in the REST crate**: 3806 LOC of `chat*.rs` in `tantra-runtime-api-rest`; production dependency on `tantra-runtime-testing` in its `Cargo.toml`.
+- **R1 — Single global SEBI algo id and `AppState` god object**: `REST_ALGO_ID = "rest-api"` at `crates/tantra-runtime-server/src/orders.rs:83` for every caller; `AppState` has 33 fields mixing ports, concrete stores, config and channels (`state.rs:133-237`), 11 `Option<..>` fields force per-handler 503 branching. `RiskEngine::default()` at `state.rs:247`.
+- **R2 — Chat data adapters live in the REST crate**: 3806 LOC of `chat*.rs` in `tantra-runtime-server`; production dependency on `tantra-runtime-testing` in its `Cargo.toml`.
 - **R3 — Fire-and-forget background tasks**: three `tokio::spawn` per `/ws/chat` connection (`chat.rs:898,904,921`), detached supervisor in `library_client.rs:148,334`, bar pump handle not tracked (`bar_pump.rs:62`, `state.rs:207`); no `TaskTracker`/`CancellationToken`.
 - **R4 — Hand-maintained client call layers**: Rust `ROUTES` in `crates/tantra-runtime-client/src/lib.rs:25-35` and Python call layer are hand-written; generation from OpenAPI is the follow-up to gap 0023 (root gap 0022).
 - **R5 — Journal/portfolio/P&L computed in browser localStorage**: `tantra-ui-web/src/lib/portfolios-store.ts:187` and `tantra-ui-web/src/lib/journal-store.ts:108` persist whole arrays client-side and compute stats with `decimal.js`; server endpoints must become the source of truth.
@@ -44,7 +44,7 @@ Plan-only items (no standalone gap doc):
 4. ~~**0027**~~ (closed `ed447c7`): make OI, OI-change and LTP-change nullable, tag IV/greeks provenance (`Quoted | Derived | Modelled | Unavailable`), never emit `Decimal::ZERO` for missing data; regenerate OpenAPI and TS types.
 5. **R1 (part)**: derive algo id per `(caller, strategy)` via an `AlgoRegistry` port; stop sharing one `RiskEngine` OTR bucket across callers.
 
-**Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --test runs_tenant_isolation --profile prod`, `--test bootstrap`, `--test openapi_conformance`, `make prod`.
+**Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-server --test runs_tenant_isolation --profile prod`, `--test bootstrap`, `--test openapi_conformance`, `make prod`.
 
 ### Phase B — Structural refactors (gaps 0019, 0023, 0025, 0026; R1-R4)
 1. **0019**: `ComputePool` semaphore + `spawn_blocking`, `TimeoutLayer`, `ConcurrencyLimitLayer`, per-caller bucket.
@@ -55,7 +55,7 @@ Plan-only items (no standalone gap doc):
 6. **R2**: new `tantra-runtime-chat-adapters` crate (ports only); move `tantra-runtime-testing` to `[dev-dependencies]`; cargo-tree dependency test.
 7. **R3**: `AppState.tasks` (`TaskTracker` + `CancellationToken`), per-caller chat-session `Semaphore`, drain in `serve_with_shutdown`.
 
-**Gate**: Phase A gate plus `cargo test -p tantra-runtime-api-rest --test overload --profile prod`, golden `schema/openapi.v2.json` unchanged, config precedence test. If the full test-bin LTO link OOMs, run `make check` plus the targeted binaries and record the exact commands.
+**Gate**: Phase A gate plus `cargo test -p tantra-runtime-server --test overload --profile prod`, golden `schema/openapi.v2.json` unchanged, config precedence test. If the full test-bin LTO link OOMs, run `make check` plus the targeted binaries and record the exact commands.
 
 ### Phase C — Deployment readiness (gaps 0021, 0022; R5, R6)
 1. **0021**: repository ports + migrations (`trading_state`, `approval_queue`, `jobs`), boot restore fail-closed, retention, cross-replica halt.
@@ -80,7 +80,7 @@ Plan-only items (no standalone gap doc):
 4. Restarting the process preserves idempotency keys, halts and pending approvals; exec maps are bounded.
 5. `/livez`, `/readyz` and `/metrics` exist and reflect DB, feed and broker health; SIGTERM drains cleanly.
 6. OpenAPI paths and `ENDPOINTS` are generated from `RouteTable`; clients are drift-checked in CI.
-7. No `to_f64().unwrap_or(0.0)` on monetary values in `tantra-runtime-api-rest`.
+7. No `to_f64().unwrap_or(0.0)` on monetary values in `tantra-runtime-server`.
 8. `tantra serve` and the runtime bin share one `ServerRuntime` and one config loader.
 9. `/api/v2/options/chain` returns real OI-change/LTP-change/IV or explicit `unavailable`.
 10. `make prod` green; closed gaps removed and recorded in `docs/gaps/README.md`.

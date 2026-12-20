@@ -21,7 +21,7 @@ Breaks the zero-floats rule (`.agents/rules/interface-first-and-modularity.md` Â
 
 File the provider gap so the `tantra-market` wire `Bar`, tick and `Instrument` carry `Decimal`, then drop the f64 conversions in `bar_pump.rs`, `ticks_file.rs`, `paper_serve.rs`.
 
-**Verification**: proptest decimal round-trip for approvals and tape parsing; golden approval JSON; a conversion failure surfaces as an error, never `0`. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --profile prod`.
+**Verification**: proptest decimal round-trip for approvals and tape parsing; golden approval JSON; a conversion failure surfaces as an error, never `0`. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-server --profile prod`.
 
 ## Related
 

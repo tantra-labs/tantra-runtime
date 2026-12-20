@@ -1,7 +1,7 @@
 # 0049 — Agent-checked data refs are downgraded when a dossier is stored
 
 **Status**: open (blocked on a `DossierSinkPort` change in `tantra-agent-core`; `tantra-agent` gap 0027 closed 2026-12-08)
-**Area**: `tantra-runtime-api-rest` (`dossiers.rs` `check_receipt` / `store_dossier`, `dossier_sink.rs`); `tantra-agent-core` `DossierSinkPort` (medium)
+**Area**: `tantra-runtime-server` (`dossiers.rs` `check_receipt` / `store_dossier`, `dossier_sink.rs`); `tantra-agent-core` `DossierSinkPort` (medium)
 **Split from**: gap `0045` item 2 (2026-11-30)
 
 ## What's missing

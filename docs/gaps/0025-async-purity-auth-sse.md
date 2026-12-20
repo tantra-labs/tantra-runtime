@@ -22,7 +22,7 @@ Auth is on every request: a slow disk or NFS mount stalls a worker per call (`.a
 
 Thread the `Clock` into the remaining sites, and route the auth audit through the hash-chained ledger.
 
-**Verification**: tests with a fixed `Clock` (deterministic timestamps in journal/alerts/exec); token-file change picked up without per-request I/O; audit writer back-pressure test; hash-chain verification of the audit file. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --profile prod`.
+**Verification**: tests with a fixed `Clock` (deterministic timestamps in journal/alerts/exec); token-file change picked up without per-request I/O; audit writer back-pressure test; hash-chain verification of the audit file. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-server --profile prod`.
 
 ## Related
 

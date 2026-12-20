@@ -11,7 +11,7 @@ Core orchestration engine uniting data feeds, risk gates, strategies, and execut
 - `tantra-runtime-engine` (`strategy`) — Strategy lifecycle manager, signal pipeline, and `config` (TOML schema + presets)
 - `tantra-runtime-persistence` — SQLite state snapshots & git2 versioned state
 - `tantra-runtime-api` — Core RPC/API definitions + opt-in `client` / `client-blocking` HTTP/REST client
-- `tantra-runtime-api-rest` — Axum REST & WebSocket server
+- `tantra-runtime-server` — Axum REST & WebSocket server
 - `tantra-runtime-engine` (`jobs`) — Cron scheduler & background task worker
 - `tantra-runtime-engine` (`testing`) — Mock brokers, feeds, and harness fixtures
 

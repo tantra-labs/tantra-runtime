@@ -18,7 +18,7 @@
 | 7 | `honba-ya-actors` | `tantra-runtime-engine` (`actors`) | Port actor pipeline and supervision tree. |
 | 8 | *(New Crate)* | `tantra-runtime-engine` (`jobs`) | Implement deterministic `JobScheduler`, `CronSchedule`, `JobSpec` + `tests/unit_tests.rs`. |
 | 9 | `honba-ya-api` | `tantra-runtime-api` | Port API service traits and models. |
-| 10 | `honba-ya-api-rest` | `tantra-runtime-api-rest` | Port Axum REST routes, `/ws/live` WebSocket broadcaster, screener endpoints, and OpenAPI generator. |
+| 10 | `honba-ya-api-rest` | `tantra-runtime-server` | Port Axum REST routes, `/ws/live` WebSocket broadcaster, screener endpoints, and OpenAPI generator. |
 | *(new)* | *(new)* | `tantra-runtime-feed` | Market data feed adapter crate. |
 | *(new)* | *(new)* | `tantra-runtime-market` | Market data normalization crate. |
 | *(new)* | *(new)* | `tantra-indicators` | Technical indicators crate. |

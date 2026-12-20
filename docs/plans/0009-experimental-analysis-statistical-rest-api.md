@@ -9,7 +9,7 @@ Depends on: [`tantra-data` plan 0010](../../../tantra-data/docs/plans/0010-exper
 
 ## 0. Executive Summary & Objective
 
-Expose versioned, OpenAPI-documented REST endpoints under `/api/v2/experimental-analysis/*` in `tantra-runtime-api` and `tantra-runtime-api-rest` serving cross-asset statistical return, **F&O bid-ask spread / roll-basis / statutory cost adjustment**, streak, Markov, distribution, outlier, intraday/ORB, correlation, multi-leg option-spread, and event-study reports computed by `tantra-market-finance` over Lakehouse v3 bars (`2014–2026+`) and live `tantra-adapters` feeds — without adding domain types to `tantra-core`.
+Expose versioned, OpenAPI-documented REST endpoints under `/api/v2/experimental-analysis/*` in `tantra-runtime-api` and `tantra-runtime-server` serving cross-asset statistical return, **F&O bid-ask spread / roll-basis / statutory cost adjustment**, streak, Markov, distribution, outlier, intraday/ORB, correlation, multi-leg option-spread, and event-study reports computed by `tantra-market-finance` over Lakehouse v3 bars (`2014–2026+`) and live `tantra-adapters` feeds — without adding domain types to `tantra-core`.
 
 ---
 
@@ -33,7 +33,7 @@ All monetary prices, returns, spreads, basis bps, ratios, percentiles, and proba
 
 ---
 
-## 2. REST Routes (`tantra-runtime-api-rest/src/experimental_analysis.rs` + `v2.rs`)
+## 2. REST Routes (`tantra-runtime-server/src/experimental_analysis.rs` + `v2.rs`)
 
 Mount under `/api/v1` and `/api/v2` (`/experimental-analysis`):
 
@@ -53,4 +53,4 @@ Mount under `/api/v1` and `/api/v2` (`/experimental-analysis`):
 
 - **ResponseEnvelope & Status Codes**: `422 Unprocessable Entity` on invalid dates / empty range / unsupported schedule for an asset class / negative spread input; `404` for unknown instrument; `503` (honest availability error, never fake live quotes or bid-ask spreads) when a broker option-chain or depth adapter is offline.
 - **Data Pinning**: Optional `data_ref` / `commit_sha` query parameter matching `BacktestRequest.data_ref` (Lakehouse v3 plan 0011) so statistical backtests are 100% reproducible.
-- **OpenAPI Conformance**: Static OpenAPI artifact conformance tests + route integration tests in `tantra-runtime-api-rest/tests/experimental_analysis.rs` covering indices, F&O stocks, ETFs, FX, and commodities (plus net-of-spread parity checks in Phase 2–3).
+- **OpenAPI Conformance**: Static OpenAPI artifact conformance tests + route integration tests in `tantra-runtime-server/tests/experimental_analysis.rs` covering indices, F&O stocks, ETFs, FX, and commodities (plus net-of-spread parity checks in Phase 2–3).

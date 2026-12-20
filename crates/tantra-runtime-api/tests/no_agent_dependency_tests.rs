@@ -14,7 +14,7 @@ fn runtime_api_dependencies_exclude_agent_and_transport_crates() {
         deps.contains("tantra-core"),
         "failed to parse [dependencies]"
     );
-    for banned in ["tantra-agent", "axum", "tower", "tantra-runtime-api-rest"] {
+    for banned in ["tantra-agent", "axum", "tower", "tantra-runtime-server"] {
         assert!(
             !deps.contains(banned),
             "[dependencies] must not contain `{banned}`"

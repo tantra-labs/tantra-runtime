@@ -23,7 +23,7 @@ Kubernetes needs `/livez` and `/readyz` (gate traffic until DB, lakehouse and fe
 
 Add the remaining readiness checks, serve `/metrics` behind an admin scope from the actors registry merged with `tantra-exec` `telemetry::registry()`, install a tracing subscriber, and accept SIGTERM with a drain.
 
-**Verification**: `readyz` returns 503 when the DB is down; `/metrics` contains broker and actor series; request-id propagates; SIGTERM drain test. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-api-rest --profile prod`.
+**Verification**: `readyz` returns 503 when the DB is down; `/metrics` contains broker and actor series; request-id propagates; SIGTERM drain test. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-runtime-server --profile prod`.
 
 ## Related
 

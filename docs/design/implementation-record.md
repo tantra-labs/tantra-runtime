@@ -10,7 +10,7 @@ Completed milestones are recorded here; remaining future work moved to
 |-----------|--------|
 | Milestone 1: Config, Testing Harness & Pure Strategy Runtime (`tantra-runtime-config`, `tantra-runtime-engine` (`testing`), `tantra-runtime-engine` (`strategy`)) | Complete |
 | Milestone 2: Persistence, Backtester & Strategy Enhancer (`tantra-runtime-persistence`, `tantra-runtime-engine` (`backtest`), `tantra-runtime-enhancer`) | Complete |
-| Milestone 3: Supervised Actors, Cron Jobs & Axum REST/WS Gateway (`tantra-runtime-engine` (`actors`), `tantra-runtime-api`, `tantra-runtime-api-rest`, `tantra-runtime-engine` (`jobs`)) | Complete |
+| Milestone 3: Supervised Actors, Cron Jobs & Axum REST/WS Gateway (`tantra-runtime-engine` (`actors`), `tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-engine` (`jobs`)) | Complete |
 | Zero inline `#[cfg(test)]` in `crates/*/src/` (all tests in `tests/`, parallel to `src/`) | Complete |
 | `cargo fmt --check` | Clean |
 | `cargo clippy --all-targets -- -D warnings` | Clean |

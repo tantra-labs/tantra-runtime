@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
   "crates/tantra-runtime-api",
-  "crates/tantra-runtime-api-rest",
+  "crates/tantra-runtime-server",
   "crates/tantra-runtime-engine",
   "crates/tantra-runtime-persistence",
 ]
@@ -21,7 +21,7 @@ tantra-research = { path = "../tantra-core/crates/tantra-research" }
 tantra-risk = { path = "../tantra-risk" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
 tantra-runtime-api = { path = "crates/tantra-runtime-api" }
-tantra-runtime-api-rest = { path = "crates/tantra-runtime-api-rest" }
+tantra-runtime-server = { path = "crates/tantra-runtime-server" }
 tantra-runtime-engine = { path = "crates/tantra-runtime-engine" }
 tantra-runtime-persistence = { path = "crates/tantra-runtime-persistence" }
 tantra-market-store = { path = "../tantra-market/crates/tantra-market-store" }

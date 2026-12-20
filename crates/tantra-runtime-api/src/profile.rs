@@ -1,7 +1,7 @@
 //! Wire types of the per-user profile (`/profile` routes).
 //!
 //! The server stores a profile as one JSON document per user; these are the shapes the
-//! routes read and write. The store itself lives in `tantra-runtime-api-rest`.
+//! routes read and write. The store itself lives in `tantra-runtime-server`.
 
 use std::collections::BTreeMap;
 

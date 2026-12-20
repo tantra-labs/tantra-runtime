@@ -7,7 +7,7 @@ Crate `crates/tantra-runtime-feed/` (1 src file, 30 lines).
 A pure re-export shim. The Parquet tick store, the market-data catalog, and the
 local wire types live in `tantra-market-store` (the `tantra-market` repo,
 Tier 2A). This crate keeps the historical `tantra_runtime_feed` import path
-working for `tantra-runtime-api-rest` and other runtime consumers, so runtime
+working for `tantra-runtime-server` and other runtime consumers, so runtime
 crates don't have to be renamed in one sweep.
 
 ## 2. Public API (all re-exports of `tantra_market_store`)

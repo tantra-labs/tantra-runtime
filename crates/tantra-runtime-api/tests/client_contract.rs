@@ -7,7 +7,7 @@ use tantra_runtime_api::client::{ClientError, ROUTES, RuntimeClient};
 fn routes_exist_in_openapi_and_are_not_deprecated() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../tantra-runtime-api-rest/schema/openapi.v2.json"
+        "/../tantra-runtime-server/schema/openapi.v2.json"
     );
     let text = std::fs::read_to_string(path).expect("read openapi.v2.json");
     let doc: serde_json::Value = serde_json::from_str(&text).expect("parse openapi.v2.json");

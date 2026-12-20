@@ -12,7 +12,7 @@ The pure "API contract" crate — zero HTTP. It defines:
 - request validation and resolution (limits, defaults),
 - strategy-IR compilation and screener AST evaluation,
 - the reader-adapter traits (`JournalWriter`, `RunExecutor`, `PortfolioReader`,
-  `MarketReader`) that `tantra-runtime-api-rest` implements.
+  `MarketReader`) that `tantra-runtime-server` implements.
 
 Both the Axum server and the Python FFI dispatch layer speak these types, so client and server
 cannot drift.

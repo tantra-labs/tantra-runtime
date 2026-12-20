@@ -2,7 +2,7 @@
 
 - **Severity**: high
 - **Status**: partial (2026-12-20): `total_fees` and a daily `equity_curve` (IST session close, capped at 2000 points) are on `BacktestMetrics`; `MAX_BASKET_ORDERS` is 100; `GET /api/v2/universes[/{id}]` is served; `POST /api/v2/portfolios/{id}/rebalance` dry-run preview is served (`tantra-ledger` `rebalance_equal_weight_lot_pool`, live marks, no trades). Remaining: items 1, 2, the series fields of item 3, and optional paper execution / portfolio-seeded backtest of item 4.
-- **Target Scope**: `tantra-runtime-api`, `tantra-runtime-api-rest` (`runs.rs`, `portfolio.rs`, `orders_basket.rs`, `registry.rs`), `tantra-runtime-engine` (`strategy`) (`sip_rebalancer.rs`), `tantra-runtime-engine` (`backtest`)
+- **Target Scope**: `tantra-runtime-api`, `tantra-runtime-server` (`runs.rs`, `portfolio.rs`, `orders_basket.rs`, `registry.rs`), `tantra-runtime-engine` (`strategy`) (`sip_rebalancer.rs`), `tantra-runtime-engine` (`backtest`)
 - **Related**: `tantra-runtime` gap `0044`, `tantra-core` gap `0014`, `tantra-ledger` gap `0027`, `tantra-strategies` gap `0021`, `tantra-ui-web` gap `0093`
 
 ## Problem
