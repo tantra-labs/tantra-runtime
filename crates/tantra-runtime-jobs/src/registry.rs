@@ -24,6 +24,19 @@ fn default_true() -> bool {
     true
 }
 
+/// Default number of consecutive failed runs after which a job is marked `Failed`.
+pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u32 = 3;
+
+fn default_max_consecutive_failures() -> u32 {
+    DEFAULT_MAX_CONSECUTIVE_FAILURES
+}
+
+/// `last_error` recorded when a lease expires without release.
+pub const EXPIRED_LEASE_ERROR: &str = "lease expired before release (worker crashed or stalled)";
+
+/// Maximum number of characters retained in [`JobSpec::last_error`].
+const LAST_ERROR_MAX_CHARS: usize = 512;
+
 /// Operational status of a scheduled job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
@@ -132,6 +145,15 @@ pub struct JobSpec {
     /// Whether to run only once then mark completed.
     #[serde(default)]
     pub once: bool,
+    /// Failed runs (op error or expired lease) since the last success.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    /// Consecutive failures after which the job becomes `Failed` (min 1).
+    #[serde(default = "default_max_consecutive_failures")]
+    pub max_consecutive_failures: u32,
+    /// Message of the most recent failed run (truncated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 impl JobSpec {
@@ -158,7 +180,35 @@ impl JobSpec {
             next_run_at: None,
             read_only: false,
             once: false,
+            consecutive_failures: 0,
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+            last_error: None,
         }
+    }
+
+    /// Sets how many consecutive failures turn the job `Failed` (clamped to at least 1).
+    pub fn with_max_consecutive_failures(mut self, max: u32) -> Self {
+        self.max_consecutive_failures = max.max(1);
+        self
+    }
+
+    /// Records a failed run: counts the attempt, stores `error`, and marks an
+    /// `Active` job `Failed` only once `max_consecutive_failures` is reached;
+    /// otherwise it stays `Active` (transient failure policy).
+    pub fn record_failure(&mut self, error: &str) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.last_error = Some(error.chars().take(LAST_ERROR_MAX_CHARS).collect());
+        if self.status == JobStatus::Active
+            && self.consecutive_failures >= self.max_consecutive_failures.max(1)
+        {
+            self.status = JobStatus::Failed;
+        }
+    }
+
+    /// Records a successful run, clearing the failure streak.
+    pub fn record_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.last_error = None;
     }
 
     /// Sets the high-level goal.
@@ -242,6 +292,15 @@ pub enum RegistryError {
     #[error("Invalid job state transition: {0}")]
     InvalidState(String),
 
+    /// The worker's lease was lost (expired, stolen, or fence mismatch) while a job ran.
+    #[error("Lease lost for job {job_id}: {reason}")]
+    LeaseLost {
+        /// Job whose lease was lost.
+        job_id: Uuid,
+        /// Why renewal failed.
+        reason: String,
+    },
+
     #[error("File I/O error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -308,6 +367,18 @@ pub trait JobRegistry: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<(), RegistryError>;
 
+    /// Releases the lease after a failed run: counts the failure, stores `error`,
+    /// and keeps an `Active` job `Active` until `max_consecutive_failures` is hit
+    /// (then `Failed`). Returns the resulting status. Fenced by `(worker_id, token)`.
+    async fn release_lease_failed(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError>;
+
     /// Merges incremental resource usage and transitions to `PendingApproval`
     /// when budgets are exceeded or `approval_policy == ApprovalPolicy::Manual`.
     async fn record_usage(
@@ -317,7 +388,9 @@ pub trait JobRegistry: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<JobStatus, RegistryError>;
 
-    /// Clears expired leases and marks affected active jobs `Failed`.
+    /// Clears expired leases (crashed/stalled workers). Each affected job counts one
+    /// failed attempt and returns to `Active`, or becomes `Failed` once
+    /// `max_consecutive_failures` is reached.
     async fn sweep_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError>;
 
     /// Returns all jobs currently in `PendingApproval`.
@@ -538,13 +611,36 @@ impl FileJobRegistry {
         }
 
         job.active_lease = None;
-        job.status = if job.once && next_status == JobStatus::Completed {
-            JobStatus::Completed
-        } else {
-            next_status
-        };
+        job.status = next_status;
+        if next_status != JobStatus::Failed {
+            job.record_success();
+        }
 
         self.save()
+    }
+
+    /// Releases the lease after a failed run (see [`JobRegistry::release_lease_failed`]).
+    pub fn release_lease_failed(
+        &mut self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError> {
+        let job = self
+            .jobs
+            .get_mut(id)
+            .ok_or(RegistryError::JobNotFound(*id))?;
+        match &job.active_lease {
+            Some(lease) => lease.validate(worker_id, token, now)?,
+            None => return Err(RegistryError::Lease(FencingError::NoActiveLease(*id))),
+        }
+        job.active_lease = None;
+        job.record_failure(error);
+        let status = job.status;
+        self.save()?;
+        Ok(status)
     }
 
     /// Records resource usage and checks if the job's budget is exceeded.
@@ -574,25 +670,23 @@ impl FileJobRegistry {
         Ok(status)
     }
 
-    /// Sweeps all jobs with expired leases and marks them failed or cleans the stale lease.
+    /// Sweeps all jobs with expired leases, counting one failed attempt each.
     /// Returns the list of recovered job IDs.
-    pub fn sweep_expired_leases(&mut self, now: DateTime<Utc>) -> Vec<Uuid> {
+    pub fn sweep_expired_leases(&mut self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError> {
         let mut swept = Vec::new();
         for job in self.jobs.values_mut() {
             if let Some(lease) = &job.active_lease {
                 if lease.is_expired(now) {
                     swept.push(job.id);
                     job.active_lease = None;
-                    if job.status == JobStatus::Active {
-                        job.status = JobStatus::Failed;
-                    }
+                    job.record_failure(EXPIRED_LEASE_ERROR);
                 }
             }
         }
         if !swept.is_empty() {
-            let _ = self.save();
+            self.save()?;
         }
-        swept
+        Ok(swept)
     }
 
     /// Returns all jobs currently in the `PendingApproval` queue.
@@ -732,6 +826,21 @@ impl JobRegistry for AsyncFileJobRegistry {
             .await
     }
 
+    async fn release_lease_failed(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError> {
+        let id = *id;
+        let worker_id = worker_id.to_string();
+        let error = error.to_string();
+        self.run_blocking(move |reg| reg.release_lease_failed(&id, &worker_id, token, &error, now))
+            .await
+    }
+
     async fn record_usage(
         &self,
         id: &Uuid,
@@ -745,7 +854,7 @@ impl JobRegistry for AsyncFileJobRegistry {
     }
 
     async fn sweep_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError> {
-        self.run_blocking(move |reg| Ok(reg.sweep_expired_leases(now)))
+        self.run_blocking(move |reg| reg.sweep_expired_leases(now))
             .await
     }
 

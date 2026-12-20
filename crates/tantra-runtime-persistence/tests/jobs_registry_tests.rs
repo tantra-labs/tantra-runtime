@@ -162,12 +162,12 @@ async fn multi_worker_run_claimed_executes_exactly_once() {
         worker_a.run_claimed(&job_id, t0(), move |lease| async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             runs_a.fetch_add(1, Ordering::SeqCst);
-            Ok::<u64, ()>(lease.fencing_token)
+            Ok::<u64, String>(lease.fencing_token)
         }),
         worker_b.run_claimed(&job_id, t0(), move |lease| async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             runs_b.fetch_add(1, Ordering::SeqCst);
-            Ok::<u64, ()>(lease.fencing_token)
+            Ok::<u64, String>(lease.fencing_token)
         }),
     );
 
@@ -220,7 +220,7 @@ async fn sqlx_job_registry_survives_restart_approvals_and_expired_sweep() {
         Err(RegistryError::InvalidState(_))
     ));
 
-    // Approve -> Active -> claim -> expire -> sweep marks Failed.
+    // Approve -> Active -> claim -> expire -> sweep counts an attempt, stays Active.
     reg.approve_job(&job_id).await.unwrap();
     reg.claim_job(&job_id, "w1", Duration::from_secs(5), t0())
         .await
@@ -231,8 +231,216 @@ async fn sqlx_job_registry_survives_restart_approvals_and_expired_sweep() {
         .unwrap();
     assert_eq!(swept, vec![job_id]);
     let job = reg.get_job(&job_id).await.unwrap().unwrap();
-    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.status, JobStatus::Active);
+    assert_eq!(job.consecutive_failures, 1);
+    assert!(job.last_error.as_deref().unwrap().contains("lease expired"));
     assert!(job.active_lease.is_none());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn cron() -> CronSchedule {
+    CronSchedule::new("0 10 * * 1-5").unwrap()
+}
+
+#[tokio::test]
+async fn long_running_op_beyond_ttl_keeps_lease_and_is_not_double_run() {
+    let (reg_a, reg_b, _url, dir) = shared_sqlite_pair().await;
+    let job_id = reg_a
+        .add_job(JobSpec::new("long_op", cron()))
+        .await
+        .unwrap();
+    let worker_a = JobWorker::new(Arc::new(reg_a), "worker-a", Duration::from_secs(2));
+    let worker_b = JobWorker::new(Arc::new(reg_b), "worker-b", Duration::from_secs(2));
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let runs_a = Arc::clone(&runs);
+    let a = tokio::spawn(async move {
+        worker_a
+            .run_claimed(&job_id, t0(), move |_| async move {
+                runs_a.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(3200)).await;
+                Ok::<(), String>(())
+            })
+            .await
+    });
+
+    // After the original 2s TTL has elapsed (simulated clock), the renewed lease still blocks B.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let runs_b = Arc::clone(&runs);
+    let b = worker_b
+        .run_claimed(
+            &job_id,
+            t0() + chrono::Duration::milliseconds(2500),
+            move |_| async move {
+                runs_b.fetch_add(1, Ordering::SeqCst);
+                Ok::<(), String>(())
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b, WorkerOutcome::AlreadyClaimed);
+
+    let a = a.await.unwrap().unwrap().unwrap();
+    assert!(matches!(a, WorkerOutcome::Executed { .. }));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct DropFlag(Arc<AtomicUsize>);
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn lost_lease_cancels_op_and_reports_lease_lost() {
+    let (reg_a, reg_b, _url, dir) = shared_sqlite_pair().await;
+    let job_id = reg_a.add_job(JobSpec::new("steal", cron())).await.unwrap();
+    let worker_a = JobWorker::new(Arc::new(reg_a), "worker-a", Duration::from_secs(1));
+    let dropped = Arc::new(AtomicUsize::new(0));
+
+    let guard = Arc::clone(&dropped);
+    let a = tokio::spawn(async move {
+        worker_a
+            .run_claimed(&job_id, t0(), move |_| async move {
+                let _flag = DropFlag(guard);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok::<(), String>(())
+            })
+            .await
+    });
+
+    // Another worker takes over (its clock says A's lease expired).
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    reg_b
+        .claim_job(
+            &job_id,
+            "worker-b",
+            Duration::from_secs(60),
+            t0() + chrono::Duration::seconds(100),
+        )
+        .await
+        .unwrap();
+
+    let res = a.await.unwrap();
+    assert!(
+        matches!(res, Err(RegistryError::LeaseLost { .. })),
+        "{res:?}"
+    );
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        1,
+        "op future must be cancelled"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stale_token_cannot_release_or_fail_a_reclaimed_job() {
+    let (reg, _b, _url, dir) = shared_sqlite_pair().await;
+    let job_id = reg.add_job(JobSpec::new("stale", cron())).await.unwrap();
+    let l1 = reg
+        .claim_job(&job_id, "w1", Duration::from_secs(5), t0())
+        .await
+        .unwrap();
+    let later = t0() + chrono::Duration::seconds(10);
+    let l2 = reg
+        .claim_job(&job_id, "w1", Duration::from_secs(60), later)
+        .await
+        .unwrap();
+    assert!(l2.fencing_token > l1.fencing_token);
+
+    let r = reg
+        .release_lease(&job_id, "w1", l1.fencing_token, JobStatus::Completed, later)
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(RegistryError::Lease(FencingError::TokenMismatch { .. }))
+        ),
+        "{r:?}"
+    );
+    let r = reg
+        .release_lease_failed(&job_id, "w1", l1.fencing_token, "boom", later)
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(RegistryError::Lease(FencingError::TokenMismatch { .. }))
+        ),
+        "{r:?}"
+    );
+
+    let job = reg.get_job(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Active);
+    assert_eq!(job.consecutive_failures, 0);
+    assert_eq!(job.active_lease.unwrap().fencing_token, l2.fencing_token);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn transient_op_error_keeps_job_active_until_max_consecutive_failures() {
+    let (reg, _b, _url, dir) = shared_sqlite_pair().await;
+    let spec = JobSpec::new("flaky", cron()).with_max_consecutive_failures(2);
+    let job_id = reg.add_job(spec).await.unwrap();
+    let reg = Arc::new(reg);
+    let worker = JobWorker::new(reg.clone(), "w", Duration::from_secs(30));
+
+    let out = worker
+        .run_claimed(&job_id, t0(), |_| async {
+            Err::<(), String>("upstream 503".into())
+        })
+        .await
+        .unwrap();
+    assert_eq!(out.unwrap_err(), "upstream 503");
+    let job = reg.get_job(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Active);
+    assert_eq!(job.consecutive_failures, 1);
+    assert_eq!(job.last_error.as_deref(), Some("upstream 503"));
+    assert!(job.active_lease.is_none());
+
+    // A success resets the streak.
+    worker
+        .run_claimed(&job_id, t0(), |_| async { Ok::<(), String>(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    let job = reg.get_job(&job_id).await.unwrap().unwrap();
+    assert_eq!((job.consecutive_failures, job.last_error), (0, None));
+
+    for _ in 0..2 {
+        let _ = worker
+            .run_claimed(&job_id, t0(), |_| async {
+                Err::<(), String>("down".into())
+            })
+            .await
+            .unwrap();
+    }
+    let job = reg.get_job(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.consecutive_failures, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn record_usage_does_not_overwrite_concurrent_pause() {
+    let (reg_a, reg_b, _url, dir) = shared_sqlite_pair().await;
+    for i in 0..15 {
+        let id = reg_a
+            .add_job(JobSpec::new(format!("race_{i}"), cron()))
+            .await
+            .unwrap();
+        let mut usage = BudgetUsage::new();
+        usage.record_inr_cost(dec!(1), t0());
+        let (p, u) = tokio::join!(reg_a.pause_job(&id), reg_b.record_usage(&id, &usage, t0()));
+        p.unwrap();
+        u.unwrap();
+        let job = reg_a.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Paused, "pause lost in race {i}");
+        assert_eq!(job.usage.accrued_inr, dec!(1));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

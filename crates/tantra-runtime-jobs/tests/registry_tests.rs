@@ -260,12 +260,14 @@ fn test_crash_recovery_sweeper_cleans_expired_leases() {
 
     // Advance 5 seconds (worker died and stopped heartbeating)
     let future = now + chrono::Duration::seconds(5);
-    let swept = registry.sweep_expired_leases(future);
+    let swept = registry.sweep_expired_leases(future).unwrap();
 
     assert_eq!(swept, vec![id]);
     let recovered_job = registry.get_job(&id).unwrap();
     assert!(recovered_job.active_lease.is_none());
-    assert_eq!(recovered_job.status, JobStatus::Failed);
+    // Crashed worker: attempt counted, job returns to Active (not terminal Failed).
+    assert_eq!(recovered_job.status, JobStatus::Active);
+    assert_eq!(recovered_job.consecutive_failures, 1);
 }
 
 #[tokio::test]

@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tantra_runtime_jobs::{
-    ApprovalPolicy, BudgetUsage, FencingError, FencingLease, JobRegistry, JobSpec, JobStatus,
-    RegistryError,
+    ApprovalPolicy, BudgetUsage, EXPIRED_LEASE_ERROR, FencingError, FencingLease, JobRegistry,
+    JobSpec, JobStatus, RegistryError,
 };
 use uuid::Uuid;
 
@@ -22,6 +22,21 @@ use crate::{Database, with_executor};
 const COLUMNS: &str = "id, name, status, enabled, fencing_counter, lease_id, lease_worker_id, \
     lease_granted_at, lease_expires_at, lease_ttl_secs, created_at, last_run_at, next_run_at, \
     spec_json";
+
+/// Bounded optimistic-concurrency retries before reporting contention.
+const CAS_RETRIES: usize = 8;
+
+fn cas_exhausted(id: &Uuid) -> RegistryError {
+    RegistryError::Backend(format!(
+        "job {id} update lost {CAS_RETRIES} concurrent races"
+    ))
+}
+
+/// Row snapshot used for compare-and-swap updates.
+struct Snapshot {
+    job: JobSpec,
+    raw_json: String,
+}
 
 fn db_err(e: sqlx::Error) -> RegistryError {
     RegistryError::Backend(e.to_string())
@@ -146,6 +161,119 @@ impl SqlxJobRegistry {
                 .map(|r| from_row(&r))
                 .transpose(),
         }
+    }
+
+    /// Reads a job together with the raw `spec_json` it was parsed from.
+    async fn fetch_snapshot(&self, id: &Uuid) -> Result<Option<Snapshot>, RegistryError> {
+        let sql = format!("SELECT {COLUMNS} FROM scheduled_jobs WHERE id = $1");
+        let id_str = id.to_string();
+        match &self.db {
+            Database::Postgres(p) => {
+                let Some(r) = sqlx::query(&sql)
+                    .bind(&id_str)
+                    .fetch_optional(p)
+                    .await
+                    .map_err(db_err)?
+                else {
+                    return Ok(None);
+                };
+                let raw_json: String = sqlx::Row::try_get(&r, "spec_json").map_err(db_err)?;
+                Ok(Some(Snapshot {
+                    job: from_row(&r)?,
+                    raw_json,
+                }))
+            }
+            Database::Sqlite(p) => {
+                let Some(r) = sqlx::query(&sql)
+                    .bind(&id_str)
+                    .fetch_optional(p)
+                    .await
+                    .map_err(db_err)?
+                else {
+                    return Ok(None);
+                };
+                let raw_json: String = sqlx::Row::try_get(&r, "spec_json").map_err(db_err)?;
+                Ok(Some(Snapshot {
+                    job: from_row(&r)?,
+                    raw_json,
+                }))
+            }
+        }
+    }
+
+    /// Writes `new` (status + spec_json, optionally clearing the lease) only if the
+    /// row still equals `snap`. Returns `false` when another writer won the race.
+    async fn cas_write(
+        &self,
+        snap: &Snapshot,
+        new: &JobSpec,
+        clear_lease: bool,
+    ) -> Result<bool, RegistryError> {
+        let spec_json = serde_json::to_string(new)?;
+        let id_str = snap.job.id.to_string();
+        let old_lease = snap
+            .job
+            .active_lease
+            .as_ref()
+            .map(|l| l.lease_id.to_string())
+            .unwrap_or_default();
+        let lease_clear = if clear_lease {
+            "lease_id = NULL, lease_worker_id = NULL, lease_granted_at = NULL, \
+             lease_expires_at = NULL, lease_expires_at_ms = NULL, lease_ttl_secs = NULL, "
+        } else {
+            ""
+        };
+        let sql = format!(
+            "UPDATE scheduled_jobs SET {lease_clear}status = $1, spec_json = $2 \
+             WHERE id = $3 AND status = $4 AND fencing_counter = $5 \
+               AND spec_json = $6 AND COALESCE(lease_id, '') = $7"
+        );
+        let affected = with_executor!(&self.db, |ex| {
+            sqlx::query(&sql)
+                .bind(status_as_str(new.status))
+                .bind(&spec_json)
+                .bind(&id_str)
+                .bind(status_as_str(snap.job.status))
+                .bind(snap.job.fencing_counter as i64)
+                .bind(&snap.raw_json)
+                .bind(&old_lease)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected())
+        })
+        .map_err(db_err)?;
+        Ok(affected == 1)
+    }
+
+    /// Fenced read-modify-write that also clears the lease. The caller's
+    /// `(worker_id, token)` must match the live lease, so a stale holder is
+    /// rejected with a typed fencing error and never mutates the row.
+    async fn mutate_fenced(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        now: DateTime<Utc>,
+        mutate: impl Fn(&mut JobSpec),
+    ) -> Result<JobStatus, RegistryError> {
+        for _ in 0..CAS_RETRIES {
+            let snap = self
+                .fetch_snapshot(id)
+                .await?
+                .ok_or(RegistryError::JobNotFound(*id))?;
+            snap.job
+                .active_lease
+                .as_ref()
+                .ok_or(FencingError::NoActiveLease(*id))?
+                .validate(worker_id, token, now)?;
+            let mut job = snap.job.clone();
+            job.active_lease = None;
+            mutate(&mut job);
+            if self.cas_write(&snap, &job, true).await? {
+                return Ok(job.status);
+            }
+        }
+        Err(cas_exhausted(id))
     }
 
     async fn fetch_many(&self, sql: &str) -> Result<Vec<JobSpec>, RegistryError> {
@@ -439,63 +567,26 @@ impl JobRegistry for SqlxJobRegistry {
         next_status: JobStatus,
         now: DateTime<Utc>,
     ) -> Result<(), RegistryError> {
-        let job = self
-            .fetch_one_opt(id)
-            .await?
-            .ok_or(RegistryError::JobNotFound(*id))?;
-        let lease = job
-            .active_lease
-            .as_ref()
-            .ok_or(FencingError::NoActiveLease(*id))?;
-        lease.validate(worker_id, token, now)?;
-
-        let final_status = if job.once && next_status == JobStatus::Completed {
-            JobStatus::Completed
-        } else {
-            next_status
-        };
-        let now_ms = now.timestamp_millis();
-        let id_str = id.to_string();
-
-        let affected = with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "UPDATE scheduled_jobs \
-                 SET lease_id = NULL, \
-                     lease_worker_id = NULL, \
-                     lease_granted_at = NULL, \
-                     lease_expires_at = NULL, \
-                     lease_expires_at_ms = NULL, \
-                     lease_ttl_secs = NULL, \
-                     status = $1 \
-                 WHERE id = $2 \
-                   AND lease_worker_id = $3 \
-                   AND fencing_counter = $4 \
-                   AND lease_expires_at_ms IS NOT NULL \
-                   AND lease_expires_at_ms > $5",
-            )
-            .bind(status_as_str(final_status))
-            .bind(&id_str)
-            .bind(worker_id)
-            .bind(token as i64)
-            .bind(now_ms)
-            .execute(ex)
-            .await
-            .map(|r| r.rows_affected())
+        self.mutate_fenced(id, worker_id, token, now, |job| {
+            job.status = next_status;
+            if next_status != JobStatus::Failed {
+                job.record_success();
+            }
         })
-        .map_err(db_err)?;
+        .await
+        .map(|_| ())
+    }
 
-        if affected == 0 {
-            let latest = self
-                .fetch_one_opt(id)
-                .await?
-                .ok_or(RegistryError::JobNotFound(*id))?;
-            let latest_lease = latest
-                .active_lease
-                .as_ref()
-                .ok_or(FencingError::NoActiveLease(*id))?;
-            latest_lease.validate(worker_id, token, now)?;
-        }
-        Ok(())
+    async fn release_lease_failed(
+        &self,
+        id: &Uuid,
+        worker_id: &str,
+        token: u64,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, RegistryError> {
+        self.mutate_fenced(id, worker_id, token, now, |job| job.record_failure(error))
+            .await
     }
 
     async fn record_usage(
@@ -504,53 +595,36 @@ impl JobRegistry for SqlxJobRegistry {
         additional_usage: &BudgetUsage,
         now: DateTime<Utc>,
     ) -> Result<JobStatus, RegistryError> {
-        let mut job = self
-            .fetch_one_opt(id)
-            .await?
-            .ok_or(RegistryError::JobNotFound(*id))?;
-        job.usage.merge(additional_usage, now);
-
-        if job.budgets.validate(&job.usage).is_err()
-            || job.approval_policy == ApprovalPolicy::Manual
-        {
-            job.status = JobStatus::PendingApproval;
+        // Compare-and-swap on (status, fencing, lease, spec_json): a concurrent
+        // pause/release/approve/heartbeat-less change forces a re-read instead of
+        // being overwritten by a stale snapshot.
+        for _ in 0..CAS_RETRIES {
+            let snap = self
+                .fetch_snapshot(id)
+                .await?
+                .ok_or(RegistryError::JobNotFound(*id))?;
+            let mut job = snap.job.clone();
+            job.usage.merge(additional_usage, now);
+            if job.status == JobStatus::Active
+                && (job.budgets.validate(&job.usage).is_err()
+                    || job.approval_policy == ApprovalPolicy::Manual)
+            {
+                job.status = JobStatus::PendingApproval;
+            }
+            if self.cas_write(&snap, &job, false).await? {
+                return Ok(job.status);
+            }
         }
-        let status = job.status;
-        let spec_json = serde_json::to_string(&job)?;
-        let id_str = id.to_string();
-
-        let affected = with_executor!(&self.db, |ex| {
-            sqlx::query("UPDATE scheduled_jobs SET status = $1, spec_json = $2 WHERE id = $3")
-                .bind(status_as_str(status))
-                .bind(&spec_json)
-                .bind(&id_str)
-                .execute(ex)
-                .await
-                .map(|r| r.rows_affected())
-        })
-        .map_err(db_err)?;
-
-        if affected == 0 {
-            return Err(RegistryError::JobNotFound(*id));
-        }
-        Ok(status)
+        Err(cas_exhausted(id))
     }
 
     async fn sweep_expired_leases(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, RegistryError> {
         let now_ms = now.timestamp_millis();
-        let ids: Vec<String> = with_executor!(&self.db, |ex| {
+        let candidates: Vec<String> = with_executor!(&self.db, |ex| {
             sqlx::query_scalar(
-                "UPDATE scheduled_jobs \
-                 SET lease_id = NULL, \
-                     lease_worker_id = NULL, \
-                     lease_granted_at = NULL, \
-                     lease_expires_at = NULL, \
-                     lease_expires_at_ms = NULL, \
-                     lease_ttl_secs = NULL, \
-                     status = CASE WHEN status = 'Active' THEN 'Failed' ELSE status END \
-                 WHERE lease_expires_at_ms IS NOT NULL \
-                   AND lease_expires_at_ms <= $1 \
-                 RETURNING id",
+                "SELECT id FROM scheduled_jobs \
+                 WHERE lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= $1 \
+                 ORDER BY created_at ASC, id ASC",
             )
             .bind(now_ms)
             .fetch_all(ex)
@@ -558,12 +632,39 @@ impl JobRegistry for SqlxJobRegistry {
         })
         .map_err(db_err)?;
 
-        ids.into_iter()
-            .map(|s| {
-                Uuid::parse_str(&s)
-                    .map_err(|e| RegistryError::Backend(format!("invalid job uuid '{s}': {e}")))
-            })
-            .collect()
+        let mut swept = Vec::new();
+        for raw in candidates {
+            let id = Uuid::parse_str(&raw)
+                .map_err(|e| RegistryError::Backend(format!("invalid job uuid '{raw}': {e}")))?;
+            let mut done = false;
+            for _ in 0..CAS_RETRIES {
+                let Some(snap) = self.fetch_snapshot(&id).await? else {
+                    done = true;
+                    break;
+                };
+                // Lease renewed or released since the candidate scan: not ours to sweep.
+                if !snap
+                    .job
+                    .active_lease
+                    .as_ref()
+                    .is_some_and(|l| l.is_expired(now))
+                {
+                    done = true;
+                    break;
+                }
+                let mut job = snap.job.clone();
+                job.record_failure(EXPIRED_LEASE_ERROR);
+                if self.cas_write(&snap, &job, true).await? {
+                    swept.push(id);
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                return Err(cas_exhausted(&id));
+            }
+        }
+        Ok(swept)
     }
 
     async fn approvals_queue(&self) -> Result<Vec<JobSpec>, RegistryError> {
