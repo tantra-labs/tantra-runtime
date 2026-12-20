@@ -2677,7 +2677,7 @@
         "tags": [
           "portfolios"
         ],
-        "summary": "POST /portfolios/{id}/rebalance",
+        "summary": "Read-only dry-run rebalance preview; places no orders and changes no state",
         "operationId": "postPortfoliosByIdRebalance",
         "parameters": [
           {
@@ -2695,18 +2695,83 @@
           "content": {
             "application/json": {
               "schema": {
-                "title": "AnyValue"
+                "title": "PortfolioRebalanceRequest",
+                "description": "`POST /portfolios/{id}/rebalance` request.",
+                "type": "object",
+                "properties": {
+                  "ignore_unaffordable": {
+                    "description": "Drop universe names that one equal-weight target cannot afford one share of, unless held.",
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "lots": {
+                    "description": "Fresh SIP tranches injected before rebalancing: `lots * sum(prices)` (default 0).",
+                    "default": "0",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "sweep_residual": {
+                    "description": "Spend residual cash on one-share buys of the most underweight names (default true).",
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "universe": {
+                    "description": "Target universe (1 to 100). Empty: the instruments currently held long.",
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/InstrumentId"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Planned whole-share legs and post-trade targets",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "AnyValue"
+                  "title": "ResponseEnvelope_for_PortfolioRebalanceResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/PortfolioRebalanceResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -3594,17 +3659,108 @@
         "tags": [
           "screener"
         ],
-        "summary": "GET /screener/scans",
+        "summary": "Scan a universe with structured filters; paged by limit and next_cursor",
         "operationId": "getScreenerScans",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "filters",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "universe",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "tf",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": null,
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Matching rows and the next page cursor",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "AnyValue"
+                  "title": "ResponseEnvelope_for_ScreenerResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ScreenerResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -6951,6 +7107,105 @@
             ]
           }
         ]
+      },
+      "BacktestEquityPoint": {
+        "title": "BacktestEquityPoint",
+        "description": "One daily point of a backtest equity curve.",
+        "type": "object",
+        "required": [
+          "date",
+          "equity"
+        ],
+        "properties": {
+          "date": {
+            "description": "IST session date, `YYYY-MM-DD`.",
+            "type": "string"
+          },
+          "equity": {
+            "description": "Mark-to-market equity at the session's last mark (settled cash plus open positions).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "BacktestMetrics": {
+        "title": "BacktestMetrics",
+        "description": "Headline performance numbers for a completed backtest.\n\nA fixed, documented set rather than a free-form object, so a dashboard can bind to fields that are guaranteed present.",
+        "type": "object",
+        "required": [
+          "max_drawdown",
+          "net_pnl",
+          "sharpe",
+          "total_return",
+          "trades"
+        ],
+        "properties": {
+          "equity_curve": {
+            "description": "Daily mark-to-market equity: the last mark of each IST session, oldest first, capped at `MAX_EQUITY_CURVE_POINTS` (the series is thinned evenly, keeping the final point, when the run spans more sessions). Empty on runs persisted before this field existed.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/BacktestEquityPoint"
+            }
+          },
+          "max_drawdown": {
+            "description": "Maximum peak-to-trough drawdown, as a positive fraction.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "net_pnl": {
+            "description": "Net profit across the run.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sharpe": {
+            "description": "Annualized Sharpe ratio.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "total_contributed": {
+            "description": "Initial capital plus credited contributions; only for runs with a cash-flow schedule.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "total_fees": {
+            "description": "Total statutory charges and brokerage paid across every fill (gap 0056 item 3).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "total_return": {
+            "description": "Total return as a fraction of initial capital.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "trades": {
+            "description": "Number of completed round trips.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "twrr": {
+            "description": "Cumulative time-weighted return as a fraction; only for runs with a cash-flow schedule.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "xirr": {
+            "description": "Annualized money-weighted return (XIRR) as a fraction; only for runs with a cash-flow schedule.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
       },
       "BarAggregation": {
         "title": "BarAggregation",
@@ -13895,6 +14150,138 @@
           }
         }
       },
+      "PortfolioRebalanceRequest": {
+        "title": "PortfolioRebalanceRequest",
+        "description": "`POST /portfolios/{id}/rebalance` request.",
+        "type": "object",
+        "properties": {
+          "ignore_unaffordable": {
+            "description": "Drop universe names that one equal-weight target cannot afford one share of, unless held.",
+            "default": false,
+            "type": "boolean"
+          },
+          "lots": {
+            "description": "Fresh SIP tranches injected before rebalancing: `lots * sum(prices)` (default 0).",
+            "default": "0",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sweep_residual": {
+            "description": "Spend residual cash on one-share buys of the most underweight names (default true).",
+            "default": true,
+            "type": "boolean"
+          },
+          "universe": {
+            "description": "Target universe (1 to 100). Empty: the instruments currently held long.",
+            "default": [],
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InstrumentId"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PortfolioRebalanceResponse": {
+        "title": "PortfolioRebalanceResponse",
+        "description": "Dry-run rebalance preview.",
+        "type": "object",
+        "required": [
+          "buys",
+          "cash_after",
+          "currency",
+          "dry_run",
+          "fees",
+          "ignored_unaffordable",
+          "per_stock_target",
+          "revision",
+          "sells",
+          "sip_budget",
+          "target_quantities",
+          "total_equity_before_trades",
+          "unaffordable"
+        ],
+        "properties": {
+          "buys": {
+            "description": "Whole-share buys.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/RebalanceLegDto"
+            }
+          },
+          "cash_after": {
+            "description": "Cash left after all trades.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "currency": {
+            "description": "Currency of every amount.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Currency"
+              }
+            ]
+          },
+          "dry_run": {
+            "description": "Always true: the preview trades nothing.",
+            "type": "boolean"
+          },
+          "fees": {
+            "description": "Estimated fees across all trades.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "ignored_unaffordable": {
+            "description": "Universe names pruned by `ignore_unaffordable`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InstrumentId"
+            }
+          },
+          "per_stock_target": {
+            "description": "Equal-weight target value per instrument.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "revision": {
+            "description": "The stored document revision the plan ran over.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "sells": {
+            "description": "Whole-share sells (executed first).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/RebalanceLegDto"
+            }
+          },
+          "sip_budget": {
+            "description": "Fresh budget injected: `lots * sum(prices)`.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "target_quantities": {
+            "description": "Post-trade quantity per instrument.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/RebalanceTargetDto"
+            }
+          },
+          "total_equity_before_trades": {
+            "description": "Cash + budget + market value before any trade.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "unaffordable": {
+            "description": "Instruments that end with zero shares.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InstrumentId"
+            }
+          }
+        }
+      },
       "Position": {
         "title": "PortfolioPosition",
         "description": "An open intraday or carried position.",
@@ -14284,6 +14671,60 @@
               "string",
               "null"
             ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "RebalanceLegDto": {
+        "title": "RebalanceLegDto",
+        "description": "One whole-share trade of the plan, priced at the live mark.",
+        "type": "object",
+        "required": [
+          "instrument",
+          "price",
+          "quantity"
+        ],
+        "properties": {
+          "instrument": {
+            "description": "The instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "price": {
+            "description": "The live mark the plan used.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "quantity": {
+            "description": "Whole shares.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "RebalanceTargetDto": {
+        "title": "RebalanceTargetDto",
+        "description": "Post-trade quantity of one instrument.",
+        "type": "object",
+        "required": [
+          "instrument",
+          "quantity"
+        ],
+        "properties": {
+          "instrument": {
+            "description": "The instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "quantity": {
+            "description": "Whole shares held after the plan.",
+            "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
         }
@@ -16213,6 +16654,117 @@
           "label": {
             "description": "Human display label.",
             "type": "string"
+          }
+        }
+      },
+      "ScreenerQuery": {
+        "title": "ScreenerQuery",
+        "description": "`GET /screener/scans` query parameters.\n\nThe structured values are JSON text inside the query string, so the whole request is one flat string map on every transport.",
+        "type": "object",
+        "properties": {
+          "as_of": {
+            "description": "Evaluate on the bars known at this time (RFC3339 or ISO-8601 date, inclusive); the latest held when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "description": "Resume after this instrument id (a previous response's `next_cursor`); rows are in canonical instrument-id order, so the next page holds only ids sorting after it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filters": {
+            "description": "JSON-encoded filter group, `{\"operator\": \"AND\"|\"OR\", \"items\": [...]}`; items are predicates (`{\"key\", \"op\", \"value\"}`) or nested groups. Omitted means no filter: every instrument of the universe matches.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Page size: at most this many matching rows are returned (default and maximum `MAX_SCREENER_ROWS`). More matches set `truncated` and a `next_cursor`.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "tf": {
+            "description": "Timeframe of the bars evaluated (default `1d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "universe": {
+            "description": "JSON-encoded array of instrument ids (`[\"NSE:TCS\", ...]`) to scan; required, at most `MAX_SCREENER_UNIVERSE` entries.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScreenerResponse": {
+        "title": "ScreenerResponse",
+        "description": "Screener scan response.",
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "next_cursor": {
+            "description": "Instrument id to pass as `cursor` for the next page; present only when `truncated`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "description": "Matching instruments in instrument-id order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/ScreenerResultRow"
+            }
+          },
+          "truncated": {
+            "description": "True when more instruments match beyond this page; pass `next_cursor` to continue.",
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      },
+      "ScreenerResultRow": {
+        "title": "ScreenerResultRow",
+        "description": "One instrument that passed a screener scan.",
+        "type": "object",
+        "required": [
+          "instrument_id",
+          "metrics"
+        ],
+        "properties": {
+          "instrument_id": {
+            "description": "The instrument that matched.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "metrics": {
+            "description": "Latest value of every metric the filter reads, by key as written in the filter; `null` while a metric is still warming up. Decimal values serialize as strings.",
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            }
           }
         }
       },

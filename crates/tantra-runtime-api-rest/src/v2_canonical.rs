@@ -42,6 +42,8 @@ fn v2_only_table() -> RouteTable {
         .get("/calendar", market::get_market_calendar, READ)
         .get("/block-deals", market::get_block_deals, READ)
         .get("/options/chain", options_chain::get_options_chain, READ)
+        // Dry-run preview: reads the stored portfolio and live marks, places no orders and
+        // mutates nothing (documented as such in the OpenAPI summary), so READ is the scope.
         .post(
             "/portfolios/:id/rebalance",
             crate::portfolio::post_portfolio_rebalance,

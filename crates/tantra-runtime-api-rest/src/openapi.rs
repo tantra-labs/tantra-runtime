@@ -2165,6 +2165,7 @@ impl OpenApiDocument {
         base.add_v2_options_chain_paths();
         base.add_v2_derivatives_lab_paths();
         base.add_v2_universes_paths();
+        base.add_v2_screener_rebalance_paths();
         (base.paths, base.components.schemas)
     }
 
@@ -2698,6 +2699,96 @@ impl OpenApiDocument {
                 fut_schema,
             ),
         );
+    }
+
+    /// Registers typed `/screener/scans` and `/portfolios/{id}/rebalance` operations and the
+    /// component schemas for their paged scan rows, backtest metrics (`total_fees`,
+    /// `equity_curve`) and the rebalance preview.
+    fn add_v2_screener_rebalance_paths(&mut self) {
+        use tantra_runtime_api::ScreenerQuery;
+        use tantra_runtime_api::rebalance::{
+            PortfolioRebalanceRequest, PortfolioRebalanceResponse, RebalanceLegDto,
+            RebalanceTargetDto,
+        };
+        use tantra_runtime_api::responses::{
+            BacktestEquityPoint, BacktestMetrics, ScreenerResponse, ScreenerResultRow,
+        };
+        let json_content = |schema: Schema| {
+            BTreeMap::from([("application/json".to_string(), MediaType { schema })])
+        };
+        let ok = |description: &str, schema: Schema| {
+            BTreeMap::from([(
+                "200".to_string(),
+                Response {
+                    description: description.to_string(),
+                    content: json_content(schema),
+                },
+            )])
+        };
+        let scan_schema =
+            register_schema::<ResponseEnvelope<ScreenerResponse>>(&mut self.components.schemas);
+        let rebalance_schema = register_schema::<ResponseEnvelope<PortfolioRebalanceResponse>>(
+            &mut self.components.schemas,
+        );
+        for (name, schema) in [
+            ("ScreenerQuery", schema_of::<ScreenerQuery>()),
+            ("ScreenerResponse", schema_of::<ScreenerResponse>()),
+            ("ScreenerResultRow", schema_of::<ScreenerResultRow>()),
+            ("BacktestMetrics", schema_of::<BacktestMetrics>()),
+            ("BacktestEquityPoint", schema_of::<BacktestEquityPoint>()),
+            (
+                "PortfolioRebalanceRequest",
+                schema_of::<PortfolioRebalanceRequest>(),
+            ),
+            (
+                "PortfolioRebalanceResponse",
+                schema_of::<PortfolioRebalanceResponse>(),
+            ),
+            ("RebalanceLegDto", schema_of::<RebalanceLegDto>()),
+            ("RebalanceTargetDto", schema_of::<RebalanceTargetDto>()),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+
+        let mut scan = empty_path_item();
+        scan.get = Some(Operation {
+            tags: vec!["screener".to_string()],
+            summary: "Scan a universe with structured filters; paged by limit and next_cursor"
+                .to_string(),
+            operation_id: "getScreenerScans".to_string(),
+            parameters: ["filters", "universe", "tf", "as_of", "limit", "cursor"]
+                .into_iter()
+                .map(query_param)
+                .collect(),
+            request_body: None,
+            responses: ok("Matching rows and the next page cursor", scan_schema),
+            max_body_bytes: None,
+            deprecated: false,
+            security: vec![],
+        });
+        self.paths.insert("/screener/scans".to_string(), scan);
+
+        let mut rebalance = empty_path_item();
+        rebalance.post = Some(Operation {
+            tags: vec!["portfolios".to_string()],
+            summary: "Read-only dry-run rebalance preview; places no orders and changes no state"
+                .to_string(),
+            operation_id: "postPortfoliosByIdRebalance".to_string(),
+            parameters: vec![path_param("id")],
+            request_body: Some(RequestBody {
+                required: true,
+                content: json_content(schema_of::<PortfolioRebalanceRequest>()),
+            }),
+            responses: ok(
+                "Planned whole-share legs and post-trade targets",
+                rebalance_schema,
+            ),
+            max_body_bytes: None,
+            deprecated: false,
+            security: vec![],
+        });
+        self.paths
+            .insert("/portfolios/{id}/rebalance".to_string(), rebalance);
     }
 
     /// Registers the v2-only `/universes` and `/universes/{id}` routes and component schemas.

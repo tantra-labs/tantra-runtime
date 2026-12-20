@@ -142,6 +142,15 @@ fn wire_schemas_are_registered() {
         "UniverseSummaryDto",
         "UniverseDetailResponse",
         "UniverseMemberDto",
+        "ScreenerQuery",
+        "ScreenerResponse",
+        "ScreenerResultRow",
+        "BacktestMetrics",
+        "BacktestEquityPoint",
+        "PortfolioRebalanceRequest",
+        "PortfolioRebalanceResponse",
+        "RebalanceLegDto",
+        "RebalanceTargetDto",
     ] {
         assert!(
             doc.components.schemas.contains_key(name),
@@ -199,4 +208,22 @@ fn every_schema_ref_resolves() {
         .expect("components.schemas");
     let missing: Vec<&String> = refs.iter().filter(|r| !schemas.contains_key(*r)).collect();
     assert!(missing.is_empty(), "dangling $ref targets: {missing:?}");
+}
+
+/// Paging and fee/equity-curve fields are visible in the component schemas.
+#[test]
+fn screener_backtest_and_rebalance_schemas_expose_their_fields() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    let props = |name: &str| schemas[name]["properties"].clone();
+    assert!(props("ScreenerResponse").get("next_cursor").is_some());
+    assert!(props("ScreenerQuery").get("limit").is_some());
+    assert!(props("ScreenerQuery").get("cursor").is_some());
+    assert!(props("BacktestMetrics").get("total_fees").is_some());
+    assert!(props("BacktestMetrics").get("equity_curve").is_some());
+    assert!(props("PortfolioRebalanceResponse").is_object());
+    let summary = doc["paths"]["/portfolios/{id}/rebalance"]["post"]["summary"]
+        .as_str()
+        .unwrap();
+    assert!(summary.contains("Read-only dry-run"), "{summary}");
 }
