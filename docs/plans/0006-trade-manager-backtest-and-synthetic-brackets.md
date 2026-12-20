@@ -10,13 +10,13 @@ Roadmap: [root plan 0008](../../../docs/plans/0008-trade-signal-generator.md).
 
 ## 1. Context & Gaps Covered
 
-- `crates/tantra-runtime-backtest/src/engine.rs` (L615–811):
+- `crates/tantra-runtime-engine/src/backtest/engine.rs` (L615–811):
   - `StopLoss`/`StopLimit` trigger on current price / bar open with gap-through and conservative stop-first ordering, but **no intrabar high/low evaluation, trailing, targets/partials, or brackets**.
   - Line 647 computes sizing `equity` from `Money::inr(self.account.cash.amount)` — ignoring open mark-to-market positions (breaks multi-position swing books like `qullamaggie`) and hardcoding `INR`.
   - Lines 633–666 blindly overwrite `order.quantity` when `self.position_sizer` is set, which would corrupt `TradePlanner`-sized entries and `PartialExit` quantities.
   - Line 865–871 maps only Indian `Exchange` variants for tax calculation (needs multi-market support before US `qullamaggie` runs).
-- `crates/tantra-runtime-strategy/src/intent.rs`: doc says trailing unsupported, yet `tests/golden.rs` references `trailing_stop_amount_sell` (stale).
-- `crates/tantra-runtime-actors/src/sizing.rs`: `PositionSizingActor`, `SimplePositionSizer`.
+- `crates/tantra-runtime-engine/src/strategy/intent.rs`: doc says trailing unsupported, yet `tests/golden.rs` references `trailing_stop_amount_sell` (stale).
+- `crates/tantra-runtime-engine/src/actors/sizing.rs`: `PositionSizingActor`, `SimplePositionSizer`.
 - Upstream: [`tantra-core` plan 0005](../../../tantra-core/docs/plans/README.md#implemented-plans), [`tantra-market` plan 0002](../../../tantra-market/docs/plans/0002-chart-pattern-analyzer.md), [`tantra-risk` gap 0005](../../../tantra-risk/docs/gaps/0005-stop-protection-risk-validation.md), [`tantra-exec` gap 0003](../../../tantra-exec/docs/gaps/0003-bracket-order-slt-sl-execution.md), [`tantra-ledger` gap 0012](../../../tantra-ledger/docs/gaps/0012-bracket-order-oms-lifecycle.md). Sibling: plan [0007](0007-group-screener-alerts.md).
 
 ## 2. Component Specifications & Phases

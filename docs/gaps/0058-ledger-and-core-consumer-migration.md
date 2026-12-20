@@ -8,7 +8,7 @@
 
 - (a) `oms_restore.rs` builds entries with `OrderEntry::restore(OrderEntryParts { .. })`; an inconsistent row is a `CorruptOrder` error.
 - (b) `ExecutionActor` matches `FillOutcome::LateFill` explicitly (persisted, reported as `FillLate`).
-- (c) `tantra-runtime-backtest/src/engine.rs` and `tantra-runtime-actors/src/portfolio.rs` build `Transaction::try_new` (the actors one posts the principal holdings/cash legs only; fee legs are future ledger-integration work, not a migration item).
+- (c) `crates/tantra-runtime-engine/src/backtest/engine.rs` and `crates/tantra-runtime-engine/src/actors/portfolio.rs` build `Transaction::try_new` (the actors one posts the principal holdings/cash legs only; fee legs are future ledger-integration work, not a migration item).
 - (e) `RuntimeNseCalendar` removed; `NseTradingCalendar` implements both `tantra_core::TradingCalendar` (using `sessions_for_date`) and `tantra_market_compute::MarketCalendar`, wired directly in `experimental_analysis.rs` and `strategy_loop.rs`.
 
 ## What's stubbed or hardcoded
