@@ -20,6 +20,9 @@ use uuid::Uuid;
 use tantra_runtime_persistence::Database;
 
 /// Execute a query body against whichever backend pool the [`Database`] wraps.
+///
+/// Duplicate of the `pub(crate)` `with_executor!` in `tantra-runtime-persistence` (`src/lib.rs`): that macro is
+/// crate-private by design and exporting it would widen persistence's public surface.
 macro_rules! with_executor {
     ($db:expr, |$ex:ident| $body:expr) => {
         match $db {

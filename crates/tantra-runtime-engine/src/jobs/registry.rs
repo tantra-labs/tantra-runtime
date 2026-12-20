@@ -348,7 +348,7 @@ pub enum RegistryError {
 /// Asynchronous persistence port for job specifications, single-runner lease
 /// claims, fencing tokens, budget usage, and human approvals (runtime gap 0032).
 ///
-/// Multi-process deployments use `SqlxJobRegistry` (`tantra-runtime-persistence`)
+/// Multi-process deployments use `SqlxJobRegistry` (`tantra_runtime_engine::jobs::sqlx_registry`)
 /// backed by atomic SQL `UPDATE ... RETURNING` claims; single-process/dev
 /// callers may wrap [`FileJobRegistry`] in [`AsyncFileJobRegistry`], which
 /// offloads all filesystem I/O onto Tokio's blocking pool.
