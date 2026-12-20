@@ -1235,6 +1235,113 @@
       "patch": null,
       "delete": null
     },
+    "/futures/buildup-cycle": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "Continuous futures 4-phase buildup, basis/carry and the LB-SB cycle regime",
+        "operationId": "getFuturesBuildupCycle",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "sessions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Derivatives lab projection inside the v2 envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_FuturesBuildupCycleResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/FuturesBuildupCycleResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1619,6 +1726,113 @@
       "patch": null,
       "delete": null
     },
+    "/options/oi-timeseries": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "Intraday PE-CE OI, PCR, ATM straddle decay and Smart OI zones (expired-expiry replay)",
+        "operationId": "getOptionsOiTimeseries",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "expiry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Derivatives lab projection inside the v2 envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_OptionsOiTimeseriesResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/OptionsOiTimeseriesResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/orders": {
       "get": {
         "tags": [
@@ -1740,6 +1954,59 @@
         ],
         "x-tantra-max-body-bytes": 262144
       },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/orders/events": {
+      "get": {
+        "tags": [
+          "trading"
+        ],
+        "summary": "Caller-scoped order row changes after a cursor (live gateway drain)",
+        "operationId": "getOrderEvents",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Order events page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "trade"
+            ]
+          }
+        ]
+      },
+      "post": null,
       "put": null,
       "patch": null,
       "delete": null
@@ -2358,6 +2625,60 @@
         ],
         "summary": "POST /portfolios/{id}/impact",
         "operationId": "postPortfoliosByIdImpact",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/portfolios/{id}/rebalance": {
+      "get": null,
+      "post": {
+        "tags": [
+          "portfolios"
+        ],
+        "summary": "POST /portfolios/{id}/rebalance",
+        "operationId": "postPortfoliosByIdRebalance",
         "parameters": [
           {
             "name": "id",
@@ -6679,6 +7000,47 @@
           }
         ]
       },
+      "BuildupPhaseDto": {
+        "title": "BuildupPhaseDto",
+        "description": "Four-quadrant buildup phase of one session.",
+        "oneOf": [
+          {
+            "description": "Price up, OI up.",
+            "type": "string",
+            "enum": [
+              "long_buildup"
+            ]
+          },
+          {
+            "description": "Price down, OI up.",
+            "type": "string",
+            "enum": [
+              "short_buildup"
+            ]
+          },
+          {
+            "description": "Price up, OI down.",
+            "type": "string",
+            "enum": [
+              "short_covering"
+            ]
+          },
+          {
+            "description": "Price down, OI down.",
+            "type": "string",
+            "enum": [
+              "long_unwinding"
+            ]
+          },
+          {
+            "description": "No price or OI change.",
+            "type": "string",
+            "enum": [
+              "neutral"
+            ]
+          }
+        ]
+      },
       "CatalogInstrumentEntry": {
         "description": "Single instrument entry returned in the `Experimental-Analysis` catalog.",
         "type": "object",
@@ -7238,6 +7600,26 @@
             "type": "string"
           }
         }
+      },
+      "DerivativesSource": {
+        "title": "DerivativesSource",
+        "description": "Where the points were read from.",
+        "oneOf": [
+          {
+            "description": "Durable lakehouse (`derivatives/intraday_chain` or legacy hive layout).",
+            "type": "string",
+            "enum": [
+              "lakehouse"
+            ]
+          },
+          {
+            "description": "Bounded in-process ring buffer fed by the live quote store.",
+            "type": "string",
+            "enum": [
+              "live_buffer"
+            ]
+          }
+        ]
       },
       "ErrorCode": {
         "title": "ErrorCode",
@@ -9691,6 +10073,230 @@
           }
         }
       },
+      "FuturesBuildupCycleResponse": {
+        "title": "FuturesBuildupCycleResponse",
+        "description": "Response of `GET /api/v2/futures/buildup-cycle`.",
+        "type": "object",
+        "required": [
+          "cycle",
+          "sessions",
+          "underlying"
+        ],
+        "properties": {
+          "cycle": {
+            "description": "Cycle summary over `sessions`.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/FuturesCycleDto"
+              }
+            ]
+          },
+          "latest_annualized_carry_pct": {
+            "description": "Latest-session annualized carry (%), `null` when no sessions exist.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "latest_basis_pct": {
+            "description": "Latest-session basis (%), `null` when no sessions exist.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sessions": {
+            "description": "Chronological sessions with their phase.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/FuturesSessionDto"
+            }
+          },
+          "underlying": {
+            "description": "F&O underlying root.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FuturesCycleDto": {
+        "title": "FuturesCycleDto",
+        "description": "Window summary of the 4-phase cycle scan.",
+        "type": "object",
+        "required": [
+          "avg_basis_pct",
+          "avg_carry_pct",
+          "lb_days",
+          "lu_days",
+          "net_oi_chg_pct",
+          "regime",
+          "sb_days",
+          "sc_days",
+          "sessions_evaluated"
+        ],
+        "properties": {
+          "avg_basis_pct": {
+            "description": "Mean basis (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "avg_carry_pct": {
+            "description": "Mean annualized carry (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "lb_days": {
+            "description": "Long-buildup session count.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "lu_days": {
+            "description": "Long-unwinding session count.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "net_oi_chg_pct": {
+            "description": "OI change first-to-last session (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "regime": {
+            "description": "Classified regime.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/FuturesCycleRegimeDto"
+              }
+            ]
+          },
+          "sb_days": {
+            "description": "Short-buildup session count.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "sc_days": {
+            "description": "Short-covering session count.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "sessions_evaluated": {
+            "description": "Sessions scanned.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "FuturesCycleRegimeDto": {
+        "title": "FuturesCycleRegimeDto",
+        "description": "Multi-session cycle regime.",
+        "oneOf": [
+          {
+            "description": "`|LB - SB| <= 5`: range-bound premium-selling regime.",
+            "type": "string",
+            "enum": [
+              "range_bound_option_sell"
+            ]
+          },
+          {
+            "description": "Sustained bullish accumulation.",
+            "type": "string",
+            "enum": [
+              "sustained_accumulation"
+            ]
+          },
+          {
+            "description": "Sustained bearish distribution.",
+            "type": "string",
+            "enum": [
+              "sustained_distribution"
+            ]
+          }
+        ]
+      },
+      "FuturesSessionDto": {
+        "title": "FuturesSessionDto",
+        "description": "One continuous near-month futures session.",
+        "type": "object",
+        "required": [
+          "annualized_carry_pct",
+          "basis_pct",
+          "chg_in_oi",
+          "fut_close",
+          "near_expiry",
+          "oi_chg_pct",
+          "oi_contracts",
+          "phase",
+          "price_chg_pct",
+          "spot_close",
+          "trade_date"
+        ],
+        "properties": {
+          "annualized_carry_pct": {
+            "description": "Annualized carry (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "basis_pct": {
+            "description": "Futures-vs-spot basis (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "chg_in_oi": {
+            "description": "Session OI change (contracts).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "fut_close": {
+            "description": "Futures close.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "near_expiry": {
+            "description": "Near-month expiry (`YYYY-MM-DD`).",
+            "type": "string"
+          },
+          "oi_chg_pct": {
+            "description": "Session OI change (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "oi_contracts": {
+            "description": "Open interest (contracts).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "phase": {
+            "description": "Four-quadrant phase classified from the price and OI changes.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/BuildupPhaseDto"
+              }
+            ]
+          },
+          "price_chg_pct": {
+            "description": "Session price change (%).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "spot_close": {
+            "description": "Underlying spot close.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "trade_date": {
+            "description": "Trading date (`YYYY-MM-DD`).",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "GapAnalysis": {
         "description": "Tab 4: Overnight gap distribution, fill probability & continuation expectancy.",
         "type": "object",
@@ -12016,6 +12622,162 @@
             ]
           }
         }
+      },
+      "OptionsOiPointDto": {
+        "title": "OptionsOiPointDto",
+        "description": "One minute-level point of the OI / PCR / straddle trajectory.",
+        "type": "object",
+        "required": [
+          "as_of",
+          "ce_oi",
+          "pcr",
+          "pe_ce_oi_diff",
+          "pe_oi"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "RFC 3339 UTC snapshot timestamp.",
+            "type": "string"
+          },
+          "atm_strike": {
+            "description": "ATM strike (closest to spot, else the central strike).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "ce_iv": {
+            "description": "ATM call implied volatility.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "ce_ltp": {
+            "description": "ATM call last-traded price.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "ce_oi": {
+            "description": "Total call open interest.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pcr": {
+            "description": "Put-call ratio (`0` when `ce_oi == 0`).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pe_ce_oi_diff": {
+            "description": "`pe_oi - ce_oi`.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pe_iv": {
+            "description": "ATM put implied volatility.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pe_ltp": {
+            "description": "ATM put last-traded price.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pe_oi": {
+            "description": "Total put open interest.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "spot": {
+            "description": "Underlying spot at the snapshot, when recorded.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "straddle_premium": {
+            "description": "ATM straddle premium; `null` unless both legs carry an `ltp`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptionsOiTimeseriesResponse": {
+        "title": "OptionsOiTimeseriesResponse",
+        "description": "Response of `GET /api/v2/options/oi-timeseries`.",
+        "type": "object",
+        "required": [
+          "available_expiries",
+          "expiry",
+          "points",
+          "source",
+          "truncated",
+          "underlying"
+        ],
+        "properties": {
+          "available_expiries": {
+            "description": "Every expiry the readers can replay (includes expired ones), ascending.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expiry": {
+            "description": "Expiry the series belongs to (`YYYY-MM-DD`).",
+            "type": "string"
+          },
+          "points": {
+            "description": "Chronological points (most recent `limit` when truncated).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/OptionsOiPointDto"
+            }
+          },
+          "smart_oi": {
+            "description": "Smart OI clusters for the latest snapshot; `null` when no spot is recorded.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SmartOiDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "description": "Origin of the points.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DerivativesSource"
+              }
+            ]
+          },
+          "truncated": {
+            "description": "True when older points were dropped to honour `limit`.",
+            "type": "boolean"
+          },
+          "underlying": {
+            "description": "F&O underlying root.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "OrbBacktestResult": {
         "description": "Tab 10: Complete 15m Opening Range Breakout + Flip simulation result.",
@@ -15545,6 +16307,178 @@
             ]
           }
         }
+      },
+      "SmartOiBreakoutDto": {
+        "title": "SmartOiBreakoutDto",
+        "description": "An unwind breakout/breakdown signal off a [`SmartOiZoneDto`].",
+        "type": "object",
+        "required": [
+          "direction",
+          "trigger_strike",
+          "unwind_fraction",
+          "zone"
+        ],
+        "properties": {
+          "direction": {
+            "description": "`bullish_unwind` (call unwind) or `bearish_unwind` (put unwind).",
+            "type": "string"
+          },
+          "trigger_strike": {
+            "description": "Strike boundary being breached.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "unwind_fraction": {
+            "description": "Fraction of cluster OI unwinding.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "zone": {
+            "description": "The associated zone.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SmartOiZoneDto"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SmartOiDto": {
+        "title": "SmartOiDto",
+        "description": "Smart OI clustering of the latest snapshot in the window.",
+        "type": "object",
+        "required": [
+          "as_of",
+          "breakouts",
+          "resistance_zones",
+          "spot",
+          "support_zones"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "RFC 3339 timestamp of the snapshot the zones were computed from.",
+            "type": "string"
+          },
+          "breakouts": {
+            "description": "Unwind breakouts.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SmartOiBreakoutDto"
+            }
+          },
+          "resistance_zones": {
+            "description": "Resistance zones, strongest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SmartOiZoneDto"
+            }
+          },
+          "spot": {
+            "description": "Spot used to split support/resistance.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "strongest_resistance": {
+            "description": "Centre strike of the strongest resistance cluster.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "strongest_support": {
+            "description": "Centre strike of the strongest support cluster.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "support_zones": {
+            "description": "Support zones, strongest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SmartOiZoneDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SmartOiSideDto": {
+        "title": "SmartOiSideDto",
+        "description": "Side of a Smart OI zone.",
+        "oneOf": [
+          {
+            "description": "Call-writer wall at or above spot.",
+            "type": "string",
+            "enum": [
+              "resistance"
+            ]
+          },
+          {
+            "description": "Put-writer wall at or below spot.",
+            "type": "string",
+            "enum": [
+              "support"
+            ]
+          }
+        ]
+      },
+      "SmartOiZoneDto": {
+        "title": "SmartOiZoneDto",
+        "description": "A 3-strike institutional OI cluster.",
+        "type": "object",
+        "required": [
+          "anchor_strike",
+          "cluster_oi",
+          "dominance_ratio",
+          "high_strike",
+          "low_strike",
+          "net_oi_change",
+          "side"
+        ],
+        "properties": {
+          "anchor_strike": {
+            "description": "Peak-OI strike inside the cluster.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "cluster_oi": {
+            "description": "Sum of dominant-leg OI across the cluster.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "dominance_ratio": {
+            "description": "Share of total same-side chain OI in `[0, 1]`.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "high_strike": {
+            "description": "Highest strike of the cluster.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "low_strike": {
+            "description": "Lowest strike of the cluster.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "net_oi_change": {
+            "description": "Net session OI change across the cluster.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "side": {
+            "description": "Resistance (`CE`) or support (`PE`).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SmartOiSideDto"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "Source": {
         "title": "Source",

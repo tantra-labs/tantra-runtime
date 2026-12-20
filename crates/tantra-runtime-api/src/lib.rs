@@ -18,11 +18,13 @@ pub mod cache;
 pub mod capabilities;
 #[cfg(feature = "client")]
 pub mod client;
+pub mod derivatives_lab;
 pub mod experimental_analysis;
 pub mod ingest;
 pub mod market;
 pub mod options_chain;
 pub mod profile;
+pub mod rebalance;
 pub mod requests;
 pub mod responses;
 pub mod run_id;

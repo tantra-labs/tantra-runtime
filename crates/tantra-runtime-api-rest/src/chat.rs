@@ -685,6 +685,7 @@ async fn handle_chat_socket(
                     debug!("chat session event stream closed");
                     break;
                 };
+                publish_tool_progress(&state, &caller_id, handle.session_id(), &event);
                 match serde_json::to_string(&event) {
                     Ok(json) => {
                         if sender.send(Message::Text(json)).await.is_err() {
@@ -699,6 +700,37 @@ async fn handle_chat_socket(
 
     // Dropping the guard releases the binding (also when this future is cancelled).
     drop(bound);
+}
+
+/// Forwards a chat tool's `ToolProgress` to the caller's `/api/v2/stream` `research` channel
+/// (gap 0047 option b). Runtime-only: external MCP clients have no progress producer yet.
+fn publish_tool_progress(
+    state: &AppState,
+    caller_id: &str,
+    session: Option<SessionId>,
+    event: &SessionEvent,
+) {
+    let SessionEvent::ToolProgress {
+        call_id,
+        message,
+        fraction,
+        ..
+    } = event
+    else {
+        return;
+    };
+    let Some(session) = session else { return };
+    // No subscribers is fine.
+    let _ = state
+        .research_progress
+        .send(crate::dossiers::ResearchStepProgress {
+            owner: caller_id.to_owned(),
+            session_id: session.to_string(),
+            step: call_id.to_string(),
+            status: crate::dossiers::ResearchStepStatus::Running,
+            message: message.clone(),
+            fraction: *fraction,
+        });
 }
 
 /// Streams an explicit, honest capability notice to the client as a short assistant-style

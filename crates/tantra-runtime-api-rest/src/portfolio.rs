@@ -29,6 +29,10 @@ use tantra_ledger::allocation::concentration::{
     self as conc, BookValuation, ConcentrationSnapshot, InstrumentClassification, ProposedTrade,
 };
 use tantra_risk::{ConcentrationInput, ProposedExposure, evaluate_concentration};
+use tantra_runtime_api::rebalance::{
+    MAX_REBALANCE_UNIVERSE, PortfolioRebalanceRequest, PortfolioRebalanceResponse, RebalanceLegDto,
+    RebalanceTargetDto,
+};
 use tantra_runtime_api::{
     ErrorCode, ErrorDetail, ExcludedInstrumentDto, GateInstrumentWeightDto, GateReportDto,
     GateSectorWeightDto, ImpactTradeDto, InstrumentWeightDto, PortfolioAccountsResponse,
@@ -849,4 +853,202 @@ pub(crate) async fn post_portfolio_impact(
         unclassified_instruments: unclassified,
         cash_clamped: held.cash < Decimal::ZERO,
     })
+}
+
+/// `POST /portfolios/{id}/rebalance` (gap 0056 item 4): a dry-run equal-weight whole-share
+/// rebalance of the stored portfolio over `universe` (default: its long holdings), priced at live
+/// marks and computed by `tantra-ledger`. Nothing is traded or stored; a name without a live mark
+/// is refused, never priced at a guess.
+pub(crate) async fn post_portfolio_rebalance(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<PortfolioRebalanceRequest>,
+) -> Response {
+    use tantra_core::Quantity;
+    use tantra_ledger::allocation::{
+        RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
+    };
+
+    if body.universe.len() > MAX_REBALANCE_UNIVERSE {
+        return unprocessable(
+            format!("universe must hold at most {MAX_REBALANCE_UNIVERSE} instruments"),
+            json!({"reason": "universe_too_large"}),
+        );
+    }
+    if body.lots < Decimal::ZERO || body.lots > Decimal::from(1_000_000u32) {
+        return unprocessable(
+            "lots must be within 0..=1000000".to_owned(),
+            json!({"reason": "invalid_lots"}),
+        );
+    }
+    let doc = match stored_document_for(&state, &caller.0, &id).await {
+        Ok(d) => d,
+        Err(response) => return response,
+    };
+    let mut wanted: BTreeSet<InstrumentId> = body.universe.iter().cloned().collect();
+    wanted.extend(
+        doc.accounts
+            .iter()
+            .flat_map(|a| a.positions.iter().map(|h| h.position.instrument.clone())),
+    );
+    let marks = marks_of_ids(&state, wanted.into_iter().collect()).await;
+    let summary = value_document(&doc, &marks);
+    // Whole-share long quantities across the base-currency accounts; any short refuses.
+    let mut held_long: BTreeMap<InstrumentId, Decimal> = BTreeMap::new();
+    let mut shorts: BTreeSet<InstrumentId> = BTreeSet::new();
+    for account in doc
+        .accounts
+        .iter()
+        .filter(|a| a.currency == doc.base_currency)
+    {
+        for held in &account.positions {
+            let p = &held.position;
+            if p.quantity.value().is_zero() {
+                continue;
+            }
+            match p.side {
+                tantra_core::PositionSide::Long => {
+                    *held_long.entry(p.instrument.clone()).or_default() += p.quantity.value();
+                }
+                tantra_core::PositionSide::Short => {
+                    shorts.insert(p.instrument.clone());
+                }
+            }
+        }
+    }
+    if !shorts.is_empty() {
+        return unprocessable(
+            "rebalancing a portfolio with short positions is unsupported".to_owned(),
+            json!({"reason": "short_rebalance_unsupported", "instruments": shorts}),
+        );
+    }
+    let universe: BTreeSet<InstrumentId> = if body.universe.is_empty() {
+        held_long.keys().cloned().collect()
+    } else {
+        body.universe.iter().cloned().collect()
+    };
+    if universe.is_empty() {
+        return unprocessable(
+            "the universe is empty and the portfolio holds nothing".to_owned(),
+            json!({"reason": "empty_universe"}),
+        );
+    }
+    let outside: Vec<&InstrumentId> = held_long
+        .keys()
+        .filter(|k| !universe.contains(*k))
+        .collect();
+    if !outside.is_empty() {
+        return unprocessable(
+            "held instruments must be part of the universe".to_owned(),
+            json!({"reason": "held_outside_universe", "instruments": outside}),
+        );
+    }
+    let mut prices: BTreeMap<InstrumentId, Price> = BTreeMap::new();
+    let mut unmarked = BTreeSet::new();
+    for instrument in &universe {
+        match marks.get(instrument).and_then(|m| Price::try_new(*m).ok()) {
+            Some(p) if p.value() > Decimal::ZERO => {
+                prices.insert(instrument.clone(), p);
+            }
+            _ => {
+                unmarked.insert(instrument.clone());
+            }
+        }
+    }
+    if !unmarked.is_empty() {
+        return unprocessable(
+            "every universe instrument needs a live mark".to_owned(),
+            json!({"reason": "no_mark", "instruments": unmarked}),
+        );
+    }
+    let mut held_qty: BTreeMap<InstrumentId, Quantity> = BTreeMap::new();
+    for (instrument, qty) in &held_long {
+        match Quantity::try_new(*qty) {
+            Ok(q) => {
+                held_qty.insert(instrument.clone(), q);
+            }
+            Err(_) => {
+                return unprocessable(
+                    "invalid held quantity".to_owned(),
+                    json!({"reason": "invalid_quantity", "instrument": instrument}),
+                );
+            }
+        }
+    }
+    let currency = doc.base_currency;
+    let cash = Money::new(summary.cash, currency);
+    let mut ignored: Vec<InstrumentId> = Vec::new();
+    if body.ignore_unaffordable {
+        match prune_unaffordable_first_tranche(&prices, cash, body.lots) {
+            Ok((_, dropped)) => {
+                // A held name cannot be dropped: it is priced and rebalanced like the rest.
+                for instrument in dropped {
+                    if !held_qty.contains_key(&instrument) {
+                        prices.remove(&instrument);
+                        ignored.push(instrument);
+                    }
+                }
+            }
+            Err(err) => return rebalance_failure(&err),
+        }
+        if prices.is_empty() {
+            return unprocessable(
+                "every universe instrument is unaffordable".to_owned(),
+                json!({"reason": "all_unaffordable"}),
+            );
+        }
+    }
+    let fee_port = crate::quant_adapters::india_fee_schedule();
+    let config = RebalanceConfig {
+        sweep_residual: body.sweep_residual,
+        basket_size: None,
+    };
+    let plan = match rebalance_equal_weight_lot_pool(
+        &prices,
+        &held_qty,
+        cash,
+        body.lots,
+        fee_port.as_ref(),
+        &config,
+    ) {
+        Ok(p) => p,
+        Err(err) => return rebalance_failure(&err),
+    };
+    let leg = |(instrument, qty): (&InstrumentId, &Quantity)| {
+        prices.get(instrument).map(|p| RebalanceLegDto {
+            instrument: instrument.clone(),
+            quantity: qty.value(),
+            price: p.value(),
+        })
+    };
+    success(PortfolioRebalanceResponse {
+        revision: doc.revision,
+        currency,
+        dry_run: true,
+        sip_budget: plan.sip_budget.amount(),
+        total_equity_before_trades: plan.total_equity_before_trades.amount(),
+        per_stock_target: plan.per_stock_target.amount(),
+        sells: plan.sells.iter().filter_map(leg).collect(),
+        buys: plan.buys.iter().filter_map(leg).collect(),
+        target_quantities: plan
+            .target_quantities
+            .iter()
+            .map(|(instrument, qty)| RebalanceTargetDto {
+                instrument: instrument.clone(),
+                quantity: qty.value(),
+            })
+            .collect(),
+        fees: plan.fees.amount(),
+        cash_after: plan.cash_after.amount(),
+        ignored_unaffordable: ignored,
+        unaffordable: plan.unaffordable,
+    })
+}
+
+fn rebalance_failure(err: &AllocationError) -> Response {
+    unprocessable(
+        format!("rebalance refused: {err}"),
+        json!({"reason": "rebalance_invalid"}),
+    )
 }

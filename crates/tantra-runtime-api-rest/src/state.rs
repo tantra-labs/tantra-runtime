@@ -16,7 +16,8 @@ use tantra_core::Currency;
 use tantra_core::rust_decimal::Decimal;
 use tantra_ledger::performance::store::JournalStore;
 use tantra_market_store::{
-    BlockDealsProjectionReader, ClassificationsProjectionReader, IndexMembershipProjectionReader,
+    BlockDealsProjectionReader, ClassificationsProjectionReader, FuturesContinuousOiReader,
+    IndexMembershipProjectionReader, IntradayChainTimeseriesReader, LakehouseDerivativesReader,
     ManifestCommit, ManifestResolver, OpenInterestStore, ParquetOpenInterestStore,
 };
 use tantra_risk::{GlobalState, RiskEngine, RiskStrictness, SharedRiskEngine};
@@ -162,6 +163,9 @@ pub struct AppState {
     pub dossiers: Option<Arc<dyn tantra_runtime_persistence::ResearchDossierRepository>>,
     /// Bounded fan-out of stored dossiers to `/api/v2/stream`; slow sockets see `lagged`.
     pub dossier_events: tokio::sync::broadcast::Sender<crate::dossiers::DossierEvent>,
+    /// Bounded fan-out of per-step research progress to `/api/v2/stream` (gap 0047); owner-scoped
+    /// at delivery, never persisted.
+    pub research_progress: tokio::sync::broadcast::Sender<crate::dossiers::ResearchStepProgress>,
     /// Reader over the `tantra-data` block/bulk-deal projections (`{root}/catalog/block_deals`)
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
@@ -175,6 +179,11 @@ pub struct AppState {
     /// Optional open-interest snapshot store (`ParquetOpenInterestStore` or
     /// `InMemoryOpenInterestStore`) for option-chain and OI buildup reads.
     oi_store: Option<Arc<dyn OpenInterestStore>>,
+    /// Durable intraday option-chain reader behind `GET /options/oi-timeseries` (gap 0046);
+    /// the live quote store's ring buffer is the fallback.
+    intraday_chain: Option<Arc<dyn IntradayChainTimeseriesReader>>,
+    /// Continuous near-month futures OI reader behind `GET /futures/buildup-cycle` (gap 0046).
+    futures_oi: Option<Arc<dyn FuturesContinuousOiReader>>,
     /// NDJSON file `PUT /trading-state` appends one record per change to; `None` until
     /// configured ([`AppState::with_operator_journal`]). The state is never restored from it.
     pub operator_journal: Option<PathBuf>,
@@ -293,10 +302,16 @@ impl AppState {
                 crate::dossiers::DOSSIER_EVENT_CAPACITY,
             )
             .0,
+            research_progress: tokio::sync::broadcast::channel(
+                crate::dossiers::RESEARCH_PROGRESS_CAPACITY,
+            )
+            .0,
             block_deals: None,
             classifications: Arc::default(),
             universes: Arc::default(),
             oi_store: None,
+            intraday_chain: None,
+            futures_oi: None,
             operator_journal: None,
             account_currency: Currency::Inr,
             // `tantra_runtime_api::TradingState` has no `Default` (ADR 0018 enumerates three
@@ -357,6 +372,57 @@ impl AppState {
     pub fn with_oi_store(mut self, store: Arc<dyn OpenInterestStore>) -> Self {
         self.oi_store = Some(store);
         self
+    }
+
+    /// Attaches the lakehouse-backed derivatives readers (`derivatives/intraday_chain`,
+    /// `derivatives/futures_continuous_oi`, plus the legacy hive layouts) rooted at `root`.
+    pub fn with_derivatives_lakehouse(mut self, root: &Path) -> Self {
+        self.attach_derivatives_lakehouse(root);
+        self
+    }
+
+    fn attach_derivatives_lakehouse(&mut self, root: &Path) {
+        let reader = Arc::new(LakehouseDerivativesReader::new(root));
+        self.intraday_chain = Some(reader.clone());
+        self.futures_oi = Some(reader);
+    }
+
+    /// Overrides the durable intraday option-chain reader.
+    pub fn with_intraday_chain_reader(
+        mut self,
+        reader: Arc<dyn IntradayChainTimeseriesReader>,
+    ) -> Self {
+        self.intraday_chain = Some(reader);
+        self
+    }
+
+    /// Overrides the continuous futures OI reader.
+    pub fn with_futures_oi_reader(mut self, reader: Arc<dyn FuturesContinuousOiReader>) -> Self {
+        self.futures_oi = Some(reader);
+        self
+    }
+
+    /// Intraday chain readers in priority order: durable first, live ring buffer second.
+    pub fn intraday_chain_readers(
+        &self,
+    ) -> Vec<(
+        tantra_runtime_api::derivatives_lab::DerivativesSource,
+        Arc<dyn IntradayChainTimeseriesReader>,
+    )> {
+        use tantra_runtime_api::derivatives_lab::DerivativesSource;
+        let mut out: Vec<(DerivativesSource, Arc<dyn IntradayChainTimeseriesReader>)> = Vec::new();
+        if let Some(r) = &self.intraday_chain {
+            out.push((DerivativesSource::Lakehouse, Arc::clone(r)));
+        }
+        if let Some(live) = &self.live {
+            out.push((DerivativesSource::LiveBuffer, live.clone()));
+        }
+        out
+    }
+
+    /// The continuous futures OI reader, when configured.
+    pub fn futures_oi_reader(&self) -> Option<&Arc<dyn FuturesContinuousOiReader>> {
+        self.futures_oi.as_ref()
     }
 
     /// Configured open-interest snapshot store, when available.
@@ -709,7 +775,11 @@ impl AppState {
 
     /// Configures a Lakehouse / catalog root directory for projection readers and calendars.
     pub fn with_lakehouse_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.lakehouse_root = Some(root.into());
+        let root: PathBuf = root.into();
+        if self.intraday_chain.is_none() && self.futures_oi.is_none() {
+            self.attach_derivatives_lakehouse(&root);
+        }
+        self.lakehouse_root = Some(root);
         self
     }
 
@@ -770,6 +840,7 @@ impl AppState {
         let mut state = Self::new(listing.clone(), Arc::new(bars), live.clone(), listing);
         state.live = Some(live);
         state.lakehouse_root = Some(root.to_path_buf());
+        state.attach_derivatives_lakehouse(root);
         if let Ok(oi) = ParquetOpenInterestStore::open(root) {
             state.oi_store = Some(Arc::new(oi));
         }
@@ -792,6 +863,7 @@ impl AppState {
         let mut state = Self::new(listing.clone(), Arc::new(bars), live.clone(), listing);
         state.live = Some(live);
         state.lakehouse_root = Some(root.to_path_buf());
+        state.attach_derivatives_lakehouse(root);
         state.data_commit = commit;
         if let Ok(oi) = ParquetOpenInterestStore::open(root) {
             state.oi_store = Some(Arc::new(oi));

@@ -8,7 +8,8 @@
 //! client backpressures into the bounded broadcast receivers, which report `lagged`.
 //!
 //! Channels: `quotes`, `depth`, `orders`, `fills`, `portfolio`, and `research` (caller-scoped
-//! stored-dossier events; ids filter by use case, e.g. `capital_deployment`).
+//! stored-dossier events, ids filter by use case, e.g. `capital_deployment`; plus owner-scoped
+//! `research_step_progress` frames from chat tool progress, ids filter by session id).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -32,7 +33,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::auth::{AuthEnforced, TokenInfo};
 use crate::caller::Caller;
-use crate::dossiers::DossierEvent;
+use crate::dossiers::{DossierEvent, RESEARCH_PROGRESS_VERSION, ResearchStepProgress};
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{AppState, RouteScope};
 
@@ -172,6 +173,7 @@ struct Conn {
     market_rx: Option<Receiver<Tick>>,
     market_warned: bool,
     dossier_rx: Option<Receiver<DossierEvent>>,
+    progress_rx: Option<Receiver<ResearchStepProgress>>,
 }
 
 async fn send(sender: &mut Sink, frame: Value) -> bool {
@@ -196,6 +198,15 @@ async fn recv_dossier(rx: &mut Option<Receiver<DossierEvent>>) -> Result<Dossier
     }
 }
 
+async fn recv_progress(
+    rx: &mut Option<Receiver<ResearchStepProgress>>,
+) -> Result<ResearchStepProgress, RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn run(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -206,6 +217,7 @@ async fn run(
     let (mut sender, mut receiver) = socket.split();
     let mut exec_rx = account.exec.subscribe_events();
     let dossier_rx = state.dossier_events.subscribe();
+    let progress_rx = state.research_progress.subscribe();
     let mut conn = Conn {
         state,
         can_trade,
@@ -214,6 +226,7 @@ async fn run(
         market_rx: None,
         market_warned: false,
         dossier_rx: Some(dossier_rx),
+        progress_rx: Some(progress_rx),
     };
 
     loop {
@@ -257,6 +270,22 @@ async fn run(
                     }
                     Err(RecvError::Closed) => {
                         conn.dossier_rx = None;
+                        false
+                    }
+                };
+                if stop {
+                    break;
+                }
+            }
+
+            progress = recv_progress(&mut conn.progress_rx) => {
+                let stop = match progress {
+                    Ok(ev) => conn.forward_progress(&mut sender, &ev).await,
+                    Err(RecvError::Lagged(n)) => {
+                        conn.lagged(&mut sender, &[Channel::Research], n).await
+                    }
+                    Err(RecvError::Closed) => {
+                        conn.progress_rx = None;
                         false
                     }
                 };
@@ -530,6 +559,23 @@ impl Conn {
         data["event"] = json!("research_dossier_updated");
         let symbols =
             [tantra_runtime_persistence::dossiers::use_case_str(ev.meta.use_case).to_owned()];
+        self.emit(sender, Channel::Research, &symbols, data).await
+    }
+
+    async fn forward_progress(&self, sender: &mut Sink, ev: &ResearchStepProgress) -> bool {
+        if ev.owner != self.owner {
+            return false;
+        }
+        let data = json!({
+            "event": "research_step_progress",
+            "version": RESEARCH_PROGRESS_VERSION,
+            "session_id": ev.session_id,
+            "step": ev.step,
+            "status": ev.status.as_str(),
+            "message": ev.message,
+            "fraction": ev.fraction.map(|f| f.to_string()),
+        });
+        let symbols = [ev.session_id.clone()];
         self.emit(sender, Channel::Research, &symbols, data).await
     }
 

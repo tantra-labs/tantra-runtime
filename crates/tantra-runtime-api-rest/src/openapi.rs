@@ -1342,6 +1342,23 @@ impl OpenApiDocument {
             },
         );
         paths.insert(
+            "/orders/events".to_string(),
+            PathItem {
+                get: Some(operation(
+                    "trading",
+                    "Caller-scoped order row changes after a cursor (live gateway drain)",
+                    "getOrderEvents",
+                    vec![query_param("after"), query_param("limit")],
+                    None,
+                    "Order events page",
+                )),
+                post: None,
+                put: None,
+                patch: None,
+                delete: None,
+            },
+        );
+        paths.insert(
             "/positions/close".to_string(),
             PathItem {
                 get: None,
@@ -2146,6 +2163,7 @@ impl OpenApiDocument {
         base.add_study_hand_ops();
         base.add_v2_chat_thread_paths();
         base.add_v2_options_chain_paths();
+        base.add_v2_derivatives_lab_paths();
         base.add_v2_universes_paths();
         (base.paths, base.components.schemas)
     }
@@ -2563,6 +2581,122 @@ impl OpenApiDocument {
                 patch: None,
                 delete: None,
             },
+        );
+    }
+
+    /// Registers the v2-only `/options/oi-timeseries` and `/futures/buildup-cycle` routes
+    /// (`gap 0046`).
+    fn add_v2_derivatives_lab_paths(&mut self) {
+        use tantra_runtime_api::derivatives_lab::{
+            BuildupPhaseDto, DerivativesSource, FuturesBuildupCycleResponse, FuturesCycleDto,
+            FuturesCycleRegimeDto, FuturesSessionDto, OptionsOiPointDto,
+            OptionsOiTimeseriesResponse, SmartOiBreakoutDto, SmartOiDto, SmartOiSideDto,
+            SmartOiZoneDto,
+        };
+        let bearer = || {
+            vec![SecurityRequirement {
+                scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
+            }]
+        };
+        let json_content = |schema: Schema| {
+            BTreeMap::from([("application/json".to_string(), MediaType { schema })])
+        };
+        let responses = |description: &str, schema: Schema| {
+            BTreeMap::from([(
+                "200".to_string(),
+                Response {
+                    description: description.to_string(),
+                    content: json_content(schema),
+                },
+            )])
+        };
+        let oi_schema = register_schema::<ResponseEnvelope<OptionsOiTimeseriesResponse>>(
+            &mut self.components.schemas,
+        );
+        let fut_schema = register_schema::<ResponseEnvelope<FuturesBuildupCycleResponse>>(
+            &mut self.components.schemas,
+        );
+        for (name, schema) in [
+            (
+                "OptionsOiTimeseriesResponse",
+                schema_of::<OptionsOiTimeseriesResponse>(),
+            ),
+            ("OptionsOiPointDto", schema_of::<OptionsOiPointDto>()),
+            ("SmartOiDto", schema_of::<SmartOiDto>()),
+            ("SmartOiZoneDto", schema_of::<SmartOiZoneDto>()),
+            ("SmartOiBreakoutDto", schema_of::<SmartOiBreakoutDto>()),
+            ("SmartOiSideDto", schema_of::<SmartOiSideDto>()),
+            ("DerivativesSource", schema_of::<DerivativesSource>()),
+            (
+                "FuturesBuildupCycleResponse",
+                schema_of::<FuturesBuildupCycleResponse>(),
+            ),
+            ("FuturesSessionDto", schema_of::<FuturesSessionDto>()),
+            ("FuturesCycleDto", schema_of::<FuturesCycleDto>()),
+            ("BuildupPhaseDto", schema_of::<BuildupPhaseDto>()),
+            (
+                "FuturesCycleRegimeDto",
+                schema_of::<FuturesCycleRegimeDto>(),
+            ),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+        let get =
+            |summary: &str, operation_id: &str, parameters: Vec<Parameter>, schema: Schema| {
+                PathItem {
+                    get: Some(Operation {
+                        tags: vec!["market".to_string()],
+                        summary: summary.to_string(),
+                        operation_id: operation_id.to_string(),
+                        parameters,
+                        request_body: None,
+                        responses: responses(
+                            "Derivatives lab projection inside the v2 envelope",
+                            schema,
+                        ),
+                        max_body_bytes: None,
+                        deprecated: false,
+                        security: bearer(),
+                    }),
+                    post: None,
+                    put: None,
+                    patch: None,
+                    delete: None,
+                }
+            };
+        let symbol = || Parameter {
+            name: "symbol".to_string(),
+            r#in: "query".to_string(),
+            required: true,
+            schema: schema_for!(String).schema.into(),
+        };
+        self.paths.insert(
+            "/options/oi-timeseries".to_string(),
+            get(
+                "Intraday PE-CE OI, PCR, ATM straddle decay and Smart OI zones (expired-expiry replay)",
+                "getOptionsOiTimeseries",
+                vec![
+                    symbol(),
+                    query_param("expiry"),
+                    query_param("as_of"),
+                    query_param("limit"),
+                ],
+                oi_schema,
+            ),
+        );
+        self.paths.insert(
+            "/futures/buildup-cycle".to_string(),
+            get(
+                "Continuous futures 4-phase buildup, basis/carry and the LB-SB cycle regime",
+                "getFuturesBuildupCycle",
+                vec![
+                    symbol(),
+                    query_param("from"),
+                    query_param("to"),
+                    query_param("sessions"),
+                ],
+                fut_schema,
+            ),
         );
     }
 

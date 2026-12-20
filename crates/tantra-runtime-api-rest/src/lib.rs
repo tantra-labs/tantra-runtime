@@ -48,6 +48,7 @@ pub mod chat_strategy_store;
 pub mod chat_tax;
 pub mod chat_threads;
 pub mod chat_trade;
+mod derivatives_lab;
 mod dispatch;
 pub mod dossier_sink;
 mod dossier_store;

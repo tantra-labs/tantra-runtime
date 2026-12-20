@@ -391,6 +391,85 @@ pub struct OrderLedger {
     /// The full error envelope of every risk refusal recorded as a `Rejected` row, by order id,
     /// so a repeat of the id answers with the same 422 (context included).
     refusals: Arc<Mutex<BTreeMap<String, ErrorDetail>>>,
+    /// Bounded, monotonically numbered log of every row change, drained by a gateway through
+    /// [`OrderLedger::events_after`] (gap 0055).
+    events: Arc<Mutex<OrderEventLog>>,
+}
+
+/// Most row-change events a ledger retains; older ones are dropped and a drain that needed
+/// them is told so (`dropped`), so the client resyncs from `GET /orders`.
+pub const ORDER_EVENT_CAPACITY: usize = 4096;
+
+/// One row change: the order as it stands after the change, numbered by `seq`.
+#[derive(Debug, Clone, Serialize)]
+pub struct OrderEvent {
+    /// Strictly increasing event number, starting at 1.
+    pub seq: u64,
+    /// The row after the change.
+    pub order: Order,
+}
+
+/// A page of [`OrderEvent`]s drained after a cursor.
+#[derive(Debug, Clone, Serialize)]
+pub struct OrderEventsPage {
+    /// Events with `seq > after`, oldest first.
+    pub events: Vec<OrderEvent>,
+    /// The cursor to pass as `after` next time (the last returned `seq`, else `after`).
+    pub next_after: u64,
+    /// True when events newer than `after` were evicted: resync open orders from `GET /orders`.
+    pub dropped: bool,
+}
+
+#[derive(Debug, Default)]
+struct OrderEventLog {
+    last_seq: u64,
+    buf: std::collections::VecDeque<OrderEvent>,
+}
+
+impl OrderEventLog {
+    fn push(&mut self, order: Order) {
+        self.last_seq += 1;
+        if self.buf.len() >= ORDER_EVENT_CAPACITY {
+            self.buf.pop_front();
+        }
+        self.buf.push_back(OrderEvent {
+            seq: self.last_seq,
+            order,
+        });
+    }
+}
+
+impl OrderLedger {
+    fn log_event(&self, order: &Order) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(order.clone());
+    }
+
+    /// Row-change events with `seq > after`, at most `limit`, oldest first. A cursor older than
+    /// the retained window reports `dropped`.
+    pub fn events_after(&self, after: u64, limit: usize) -> OrderEventsPage {
+        let log = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let oldest = log.buf.front().map(|e| e.seq);
+        let dropped = match oldest {
+            Some(oldest) => after.saturating_add(1) < oldest,
+            None => after < log.last_seq,
+        };
+        let events: Vec<OrderEvent> = log
+            .buf
+            .iter()
+            .filter(|e| e.seq > after)
+            .take(limit)
+            .cloned()
+            .collect();
+        let next_after = events.last().map_or(after, |e| e.seq);
+        OrderEventsPage {
+            events,
+            next_after,
+            dropped,
+        }
+    }
 }
 
 impl OrderLedger {
@@ -411,6 +490,7 @@ impl OrderLedger {
             return true;
         }
         *row = row.clone().with_status(status);
+        self.log_event(row);
         true
     }
 
@@ -463,6 +543,7 @@ impl OrderLedger {
             next = next.without_reject_reason();
         }
         *row = next;
+        self.log_event(row);
         true
     }
 
@@ -485,6 +566,7 @@ impl OrderLedger {
             OrderStatus::Rejected
         };
         *row = row.clone().with_status(status).with_reject_reason(reason);
+        self.log_event(row);
         true
     }
 
@@ -496,6 +578,7 @@ impl OrderLedger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(order.order_id());
+        self.log_event(&order);
         guard.insert(order.order_id().to_owned(), order);
     }
 
@@ -516,6 +599,7 @@ impl OrderLedger {
         }
         let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
         refusals.insert(id.clone(), detail);
+        self.log_event(&row);
         guard.insert(id, row);
     }
 
@@ -597,6 +681,7 @@ impl OrderLedger {
             OrderStatus::Submitted | OrderStatus::Accepted | OrderStatus::PartiallyFilled
         ) {
             *row = row.clone().with_status(OrderStatus::Cancelled);
+            self.log_event(row);
             Some(true)
         } else {
             Some(false)
@@ -1317,6 +1402,39 @@ pub(crate) async fn get_orders(
         symbol_ok && exchange_ok
     });
     success(OrdersListResponse { orders })
+}
+
+/// Largest page of `GET /orders/events`.
+const MAX_ORDER_EVENTS_PAGE: usize = 500;
+
+/// `GET /orders/events` query.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OrderEventsQuery {
+    /// Cursor: return events with `seq` greater than this (default 0).
+    after: Option<u64>,
+    /// Page size (default and cap 500).
+    limit: Option<usize>,
+}
+
+/// `GET /orders/events?after=<seq>`: the caller's own order row changes (submitted, partial and
+/// final fills, cancels, rejects) after a cursor, for a live gateway's `drain_events`
+/// (gap 0055). Caller-scoped through the paper account; `dropped: true` means the bounded log
+/// evicted events the cursor needed, so resync from `GET /orders`.
+pub(crate) async fn get_order_events(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    ApiQuery(query): ApiQuery<OrderEventsQuery>,
+) -> Response {
+    let account = match state.paper_accounts.for_caller(&caller.0) {
+        Ok(acct) => acct,
+        Err(detail) => return crate::market::error(detail),
+    };
+    let limit = query
+        .limit
+        .unwrap_or(MAX_ORDER_EVENTS_PAGE)
+        .clamp(1, MAX_ORDER_EVENTS_PAGE);
+    success(account.orders.events_after(query.after.unwrap_or(0), limit))
 }
 
 /// `DELETE /orders/{id}` is never risk-checked and is allowed in every state, including halted:

@@ -43,6 +43,53 @@ pub struct DossierEvent {
 /// Capacity of the dossier event broadcast; slow sockets see `lagged`.
 pub const DOSSIER_EVENT_CAPACITY: usize = 256;
 
+/// Capacity of the research-progress broadcast; slow sockets see `lagged`.
+pub const RESEARCH_PROGRESS_CAPACITY: usize = 256;
+
+/// Wire version of the `research_step_progress` frame (gap 0047).
+pub const RESEARCH_PROGRESS_VERSION: u32 = 1;
+
+/// Lifecycle of one research step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResearchStepStatus {
+    /// The step is executing (carries the latest `fraction`).
+    Running,
+    /// The step finished.
+    Completed,
+    /// The step failed.
+    Failed,
+}
+
+impl ResearchStepStatus {
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One stage of a research turn, published on `AppState::research_progress` and delivered to the
+/// owner's `/api/v2/stream` `research` subscribers (gap 0047). Progress is advisory UI state:
+/// it carries no evidence and is never stored.
+#[derive(Clone, Debug)]
+pub struct ResearchStepProgress {
+    /// The caller whose session produced the step; only that caller's sockets see the event.
+    pub owner: String,
+    /// The chat/MCP session the step belongs to.
+    pub session_id: String,
+    /// Step identifier (the tool call id for chat-forwarded progress).
+    pub step: String,
+    /// Step lifecycle.
+    pub status: ResearchStepStatus,
+    /// Human-readable progress message.
+    pub message: String,
+    /// Completion fraction in `[0, 1]` when known.
+    pub fraction: Option<tantra_core::rust_decimal::Decimal>,
+}
+
 const DEFAULT_LIST_LIMIT: usize = 50;
 /// Most backtest run ids and data ref ids one receipt may cite (each), bounding verification work.
 pub const MAX_RECEIPT_EVIDENCE_IDS: usize = 64;

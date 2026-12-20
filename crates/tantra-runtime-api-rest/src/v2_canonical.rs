@@ -5,7 +5,9 @@ use axum::Router;
 use std::sync::Arc;
 
 use crate::route_table::{RouteEntry, RouteTable};
-use crate::{AppState, RouteScope, market, options_chain, orders, screener, universes};
+use crate::{
+    AppState, RouteScope, derivatives_lab, market, options_chain, orders, screener, universes,
+};
 
 pub(crate) fn v2_only_routes() -> Router<Arc<AppState>> {
     v2_only_table().finish().0
@@ -21,6 +23,7 @@ fn v2_only_table() -> RouteTable {
     const TRADE: RouteScope = RouteScope::Required("trade");
     const ADMIN: RouteScope = RouteScope::Required("admin");
     RouteTable::new()
+        .get("/orders/events", orders::get_order_events, TRADE)
         .get("/orders/:id", orders::get_order_by_id, TRADE)
         .post("/orders/:id/cancel", orders::delete_order, TRADE)
         .get("/approvals", orders::get_approval_queue, ADMIN)
@@ -39,6 +42,21 @@ fn v2_only_table() -> RouteTable {
         .get("/calendar", market::get_market_calendar, READ)
         .get("/block-deals", market::get_block_deals, READ)
         .get("/options/chain", options_chain::get_options_chain, READ)
+        .post(
+            "/portfolios/:id/rebalance",
+            crate::portfolio::post_portfolio_rebalance,
+            READ,
+        )
+        .get(
+            "/options/oi-timeseries",
+            derivatives_lab::get_options_oi_timeseries,
+            READ,
+        )
+        .get(
+            "/futures/buildup-cycle",
+            derivatives_lab::get_futures_buildup_cycle,
+            READ,
+        )
         .get("/universes", universes::get_universes, READ)
         .get("/universes/:id", universes::get_universe_by_id, READ)
 }

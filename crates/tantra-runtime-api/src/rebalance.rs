@@ -1,0 +1,84 @@
+//! Wire DTOs for `POST /api/v2/portfolios/{id}/rebalance` (gap 0056 item 4): a dry-run
+//! equal-weight whole-share rebalance preview computed by `tantra-ledger`
+//! (`rebalance_equal_weight_lot_pool`). Exact `Decimal` strings throughout; nothing is traded.
+
+use rust_decimal::Decimal;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tantra_core::{Currency, InstrumentId};
+
+/// Most instruments one rebalance may span.
+pub const MAX_REBALANCE_UNIVERSE: usize = 100;
+
+fn default_true() -> bool {
+    true
+}
+
+/// `POST /portfolios/{id}/rebalance` request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioRebalanceRequest {
+    /// Target universe (1 to 100). Empty: the instruments currently held long.
+    #[serde(default)]
+    pub universe: Vec<InstrumentId>,
+    /// Fresh SIP tranches injected before rebalancing: `lots * sum(prices)` (default 0).
+    #[serde(default)]
+    pub lots: Decimal,
+    /// Spend residual cash on one-share buys of the most underweight names (default true).
+    #[serde(default = "default_true")]
+    pub sweep_residual: bool,
+    /// Drop universe names that one equal-weight target cannot afford one share of, unless held.
+    #[serde(default)]
+    pub ignore_unaffordable: bool,
+}
+
+/// One whole-share trade of the plan, priced at the live mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RebalanceLegDto {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Whole shares.
+    pub quantity: Decimal,
+    /// The live mark the plan used.
+    pub price: Decimal,
+}
+
+/// Post-trade quantity of one instrument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RebalanceTargetDto {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Whole shares held after the plan.
+    pub quantity: Decimal,
+}
+
+/// Dry-run rebalance preview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PortfolioRebalanceResponse {
+    /// The stored document revision the plan ran over.
+    pub revision: u64,
+    /// Currency of every amount.
+    pub currency: Currency,
+    /// Always true: the preview trades nothing.
+    pub dry_run: bool,
+    /// Fresh budget injected: `lots * sum(prices)`.
+    pub sip_budget: Decimal,
+    /// Cash + budget + market value before any trade.
+    pub total_equity_before_trades: Decimal,
+    /// Equal-weight target value per instrument.
+    pub per_stock_target: Decimal,
+    /// Whole-share sells (executed first).
+    pub sells: Vec<RebalanceLegDto>,
+    /// Whole-share buys.
+    pub buys: Vec<RebalanceLegDto>,
+    /// Post-trade quantity per instrument.
+    pub target_quantities: Vec<RebalanceTargetDto>,
+    /// Estimated fees across all trades.
+    pub fees: Decimal,
+    /// Cash left after all trades.
+    pub cash_after: Decimal,
+    /// Universe names pruned by `ignore_unaffordable`.
+    pub ignored_unaffordable: Vec<InstrumentId>,
+    /// Instruments that end with zero shares.
+    pub unaffordable: Vec<InstrumentId>,
+}

@@ -10,7 +10,7 @@ use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_research::{DossierId, UseCaseKind, VerificationStatus};
 use tantra_runtime_api::ResearchDossierMetaDto;
 use tantra_runtime_api_rest::DEFAULT_USER_ID;
-use tantra_runtime_api_rest::dossiers::DossierEvent;
+use tantra_runtime_api_rest::dossiers::{DossierEvent, ResearchStepProgress, ResearchStepStatus};
 use tantra_runtime_api_rest::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
@@ -407,5 +407,41 @@ async fn research_channel_filters_by_use_case() {
     let frames = drain_until(&mut ws, is_research_event).await;
     let ev = find(&frames, is_research_event);
     assert_eq!(ev["data"]["dossier_id"], wanted_id, "{frames:#?}");
+    server.shutdown().await;
+}
+
+fn progress(owner: &str, step: &str) -> ResearchStepProgress {
+    ResearchStepProgress {
+        owner: owner.into(),
+        session_id: "sess-1".into(),
+        step: step.into(),
+        status: ResearchStepStatus::Running,
+        message: "fitting model".into(),
+        fraction: Some(tantra_core::rust_decimal::Decimal::new(5, 1)),
+    }
+}
+
+fn is_progress_event(v: &Value) -> bool {
+    is_research_event(v) && v["data"]["event"] == "research_step_progress"
+}
+
+#[tokio::test]
+async fn research_progress_is_owner_scoped_and_versioned() {
+    let st = state();
+    let tx = st.research_progress.clone();
+    let server = Server::with_state(st).await;
+    let (mut ws, _) = server.connect("/api/v2/stream", None).await.unwrap();
+    send_json(&mut ws, &json!({"op": "subscribe", "channel": "research"})).await;
+    drain_until(&mut ws, |v| v["type"] == "ack").await;
+
+    tx.send(progress("bob", "leaked")).unwrap();
+    tx.send(progress(DEFAULT_USER_ID, "mine")).unwrap();
+    let frames = drain_until(&mut ws, is_progress_event).await;
+    let ev = find(&frames, is_progress_event);
+    assert_eq!(ev["data"]["step"], "mine", "{frames:#?}");
+    assert_eq!(ev["data"]["version"], 1);
+    assert_eq!(ev["data"]["status"], "running");
+    assert_eq!(ev["data"]["fraction"], "0.5");
+    assert_eq!(ev["data"]["session_id"], "sess-1");
     server.shutdown().await;
 }
