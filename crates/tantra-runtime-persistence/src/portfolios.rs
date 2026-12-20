@@ -804,6 +804,15 @@ impl PortfolioRepository for SqlxPortfolioStore {
             }
             check_counts(&document)?;
             if !exists {
+                // READ COMMITTED lets two concurrent creators both pass the COUNT below, so
+                // serialize creators per caller with a transaction-scoped advisory lock
+                // (gap 0043 item 3). SQLite serializes writers already.
+                if matches!(&self.db, Database::Postgres(_)) {
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                        .bind(format!("portfolios:{user_id}"))
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let (count,): (i64,) =
                     sqlx::query_as("SELECT COUNT(*) FROM portfolios WHERE caller_id = $1")
                         .bind(user_id)

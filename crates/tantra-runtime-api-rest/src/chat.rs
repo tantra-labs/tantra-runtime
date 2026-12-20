@@ -447,6 +447,28 @@ pub fn chat_scope_name(caller_id: &str, workspace: Option<&str>) -> String {
     }
 }
 
+/// Refuses a caller id or workspace containing `/`: [`chat_scope_name`] joins them with `/`, so
+/// either would let one caller's scope name alias another's (gap 0043 item 9).
+#[doc(hidden)]
+pub fn chat_scope_error(caller_id: &str, workspace: Option<&str>) -> Option<ErrorDetail> {
+    let bad = |what: &str, reason: &str| {
+        Some(
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("{what} must not contain '/'"),
+            )
+            .with_context(serde_json::json!({"reason": reason})),
+        )
+    };
+    if workspace.is_some_and(|w| w.contains('/')) {
+        return bad("workspace", "invalid_workspace");
+    }
+    if caller_id.contains('/') {
+        return bad("caller id", "invalid_caller");
+    }
+    None
+}
+
 /// Upgrades an HTTP connection to a WebSocket bound to one chat-agent session, scoped to the
 /// requested `(caller_id, workspace)` and optional `thread_id`.
 pub async fn chat_ws_handler(
@@ -457,14 +479,8 @@ pub async fn chat_ws_handler(
 ) -> Response {
     // A '/' in the workspace would make `chat_scope_name` ambiguous (the default user's
     // workspace `alice/x` equals caller `alice`'s workspace `x`), so it is refused.
-    if query.workspace.as_deref().is_some_and(|w| w.contains('/')) {
-        return crate::market::error(
-            ErrorDetail::new(
-                ErrorCode::ValidationInvalidRequest,
-                "workspace must not contain '/'",
-            )
-            .with_context(serde_json::json!({"reason": "invalid_workspace"})),
-        );
+    if let Some(detail) = chat_scope_error(&caller_id, query.workspace.as_deref()) {
+        return crate::market::error(detail);
     }
     let scope_name = chat_scope_name(&caller_id, query.workspace.as_deref());
     let thread_id = query
@@ -547,7 +563,7 @@ async fn handle_chat_socket(
     let bound = match handle.session_id() {
         Some(id) => {
             if chat.tools.session_callers.register(id, &caller_id).await {
-                Some(id)
+                Some(chat.tools.session_callers.guard(id))
             } else if chat
                 .tools
                 .session_callers
@@ -681,9 +697,8 @@ async fn handle_chat_socket(
         }
     }
 
-    if let Some(id) = bound {
-        chat.tools.session_callers.unregister(id).await;
-    }
+    // Dropping the guard releases the binding (also when this future is cancelled).
+    drop(bound);
 }
 
 /// Streams an explicit, honest capability notice to the client as a short assistant-style
@@ -807,14 +822,8 @@ pub async fn acp_ws_handler(
     Query(query): Query<AcpQuery>,
 ) -> Response {
     // Same ambiguity guard as `chat_ws_handler`: `chat_scope_name` joins with '/'.
-    if query.workspace.as_deref().is_some_and(|w| w.contains('/')) {
-        return crate::market::error(
-            ErrorDetail::new(
-                ErrorCode::ValidationInvalidRequest,
-                "workspace must not contain '/'",
-            )
-            .with_context(serde_json::json!({"reason": "invalid_workspace"})),
-        );
+    if let Some(detail) = chat_scope_error(&caller.0, query.workspace.as_deref()) {
+        return crate::market::error(detail);
     }
     let Some(chat) = state.chat.clone() else {
         return crate::market::error(

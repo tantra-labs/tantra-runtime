@@ -61,6 +61,95 @@ impl FilePortfolioStore {
     }
 }
 
+/// Outcome of [`FilePortfolioStore::import_into`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortfolioImportReport {
+    /// Portfolios written to the target.
+    pub imported: usize,
+    /// Portfolios the target already held (left untouched, so the import is idempotent).
+    pub skipped_existing: usize,
+    /// Files that could not be imported, as `(file name, reason)`.
+    pub failed: Vec<(String, String)>,
+}
+
+impl FilePortfolioStore {
+    /// Copies every portfolio file of this store into `target` (gap 0043 item 2), for a
+    /// deployment switching from the file backend to `TANTRA_DATABASE_URL`.
+    ///
+    /// A portfolio the target already holds (revision above 0) is skipped, never overwritten,
+    /// so the import can run on every boot. Imported documents take revision 1 in the target.
+    /// Unparseable files, invalid ids and per-user cap breaches are reported in `failed` and do
+    /// not abort the rest; the source files are left in place. A missing directory imports
+    /// nothing.
+    pub async fn import_into(
+        &self,
+        target: &dyn PortfolioRepository,
+        at: DateTime<Utc>,
+    ) -> Result<PortfolioImportReport> {
+        let dir = self.dir.clone();
+        let files = tokio::task::spawn_blocking(move || list_portfolio_files(&dir))
+            .await
+            .map_err(join_failure)??;
+        let mut report = PortfolioImportReport::default();
+        for (name, user, portfolio) in files {
+            let document = match self.get(&user, &portfolio).await {
+                Ok(document) => document,
+                Err(e) => {
+                    report.failed.push((name, e.to_string()));
+                    continue;
+                }
+            };
+            match target.get(&user, &portfolio).await {
+                Ok(existing) if existing.revision > 0 => {
+                    report.skipped_existing += 1;
+                    continue;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    report.failed.push((name, e.to_string()));
+                    continue;
+                }
+            }
+            match target.put(&user, &portfolio, 0, document, at).await {
+                Ok(_) => report.imported += 1,
+                Err(e) => report.failed.push((name, e.to_string())),
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// `(file name, user id, portfolio id)` of every well-formed portfolio file in `dir`, sorted.
+/// User and portfolio ids cannot contain `.`, so `<user>.json` is the default portfolio and
+/// `<user>.<portfolio>.json` a named one.
+fn list_portfolio_files(dir: &Path) -> Result<Vec<(String, String, String)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let (user, portfolio) = match stem.split_once('.') {
+            None => (stem, DEFAULT_PORTFOLIO_ID),
+            Some((user, portfolio)) => (user, portfolio),
+        };
+        if is_valid_user_id(user)
+            && is_valid_portfolio_id(portfolio)
+            && (portfolio != DEFAULT_PORTFOLIO_ID || !stem.contains('.'))
+        {
+            out.push((name.to_owned(), user.to_owned(), portfolio.to_owned()));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 fn join_failure(e: tokio::task::JoinError) -> PortfolioError {
     PortfolioError::Io(std::io::Error::other(format!("portfolio task failed: {e}")))
 }

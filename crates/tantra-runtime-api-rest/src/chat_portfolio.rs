@@ -77,6 +77,16 @@ impl SessionCallers {
         }
     }
 
+    /// A guard that releases one reference to `session` when dropped, so a cancelled future
+    /// cannot leak a registry slot (gap 0043 item 8). The caller must have registered `session`
+    /// first; the guard owns that one reference.
+    pub fn guard(self: &Arc<Self>, session: SessionId) -> SessionBinding {
+        SessionBinding {
+            callers: Arc::clone(self),
+            session,
+        }
+    }
+
     /// The caller bound to `session`, if any.
     pub async fn caller_of(&self, session: SessionId) -> Option<String> {
         self.inner
@@ -84,6 +94,23 @@ impl SessionCallers {
             .await
             .get(&session)
             .map(|(caller, _)| caller.clone())
+    }
+}
+
+/// Owns one reference of a [`SessionCallers`] binding and releases it on drop.
+pub struct SessionBinding {
+    callers: Arc<SessionCallers>,
+    session: SessionId,
+}
+
+impl Drop for SessionBinding {
+    fn drop(&mut self) {
+        let callers = Arc::clone(&self.callers);
+        let session = self.session;
+        // `unregister` is async; without a runtime (shutdown) the process is ending anyway.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { callers.unregister(session).await });
+        }
     }
 }
 

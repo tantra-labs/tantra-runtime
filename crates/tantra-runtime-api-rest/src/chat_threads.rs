@@ -325,6 +325,9 @@ pub async fn post_thread(
     State(state): State<Arc<AppState>>,
     ApiJson(body): ApiJson<CreateChatThreadRequest>,
 ) -> Response {
+    if let Some(detail) = crate::chat::chat_scope_error(&caller_id, body.workspace.as_deref()) {
+        return crate::market::error(detail);
+    }
     let scope = chat_scope_name(&caller_id, body.workspace.as_deref());
     let id = SessionId::new();
     let title = body

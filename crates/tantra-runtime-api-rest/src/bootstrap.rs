@@ -668,6 +668,16 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
             // Per-caller portfolios move to normalized SQL tables when a database is configured
             // (docs/gaps/0040 item 2); otherwise the file store from `with_portfolios_dir` stays.
             let risk_snapshots = tantra_runtime_persistence::RiskSnapshotStore::new(&db);
+            // One-way, idempotent import of existing file-backed portfolios (gap 0043 item 2);
+            // existing SQL rows win and the files stay in place.
+            let sql_portfolios = tantra_runtime_persistence::SqlxPortfolioStore::new(&db);
+            let imported = crate::FilePortfolioStore::new(&config.runs.portfolios_dir)
+                .import_into(&sql_portfolios, chrono::Utc::now())
+                .await
+                .context("importing file portfolios into the database")?;
+            if imported != crate::PortfolioImportReport::default() {
+                tracing::info!(?imported, "file portfolios imported into the database");
+            }
             state = state
                 .with_portfolio_repository(Arc::new(
                     tantra_runtime_persistence::SqlxPortfolioStore::new(&db),

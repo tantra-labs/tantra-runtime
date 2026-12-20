@@ -120,9 +120,9 @@ pub use bootstrap::{
 pub use catalog::{CATALOG_DIR, CatalogBars, CatalogLoadError, load_catalog, load_lakehouse_v3};
 pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
-    chat_scope_name, chat_ws_handler,
+    chat_scope_error, chat_scope_name, chat_ws_handler,
 };
-pub use chat_portfolio::{CallerPortfolioReader, SessionCallers};
+pub use chat_portfolio::{CallerPortfolioReader, SessionBinding, SessionCallers};
 pub use chat_threads::{
     ChatThreadDetailDto, ChatThreadDto, ChatThreadMessageDto, ChatThreadsListDto,
     CreateChatThreadRequest, DeleteChatThreadResponse, PatchChatThreadRequest,
@@ -139,7 +139,7 @@ pub use portfolio_risk_series::{
     MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,
     sample_covariance,
 };
-pub use portfolio_store::FilePortfolioStore;
+pub use portfolio_store::{FilePortfolioStore, PortfolioImportReport};
 pub use portfolio_valuation::value_document;
 pub use profile_store::{DEFAULT_USER_ID, Module, Profile, ProfileError, ProfileStore, Source};
 pub use registry::StrategyRegistry;
