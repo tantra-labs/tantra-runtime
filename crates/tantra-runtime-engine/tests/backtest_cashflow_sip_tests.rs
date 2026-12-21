@@ -155,12 +155,12 @@ fn flat_price_sip_credits_every_book() {
     let deposits: Vec<_> = r
         .ledger_transactions
         .iter()
-        .filter(|t| t.id.starts_with("deposit-"))
+        .filter(|t| t.id().starts_with("deposit-"))
         .collect();
     assert_eq!(deposits.len(), 3);
     for tx in deposits {
-        let d: Decimal = tx.debits.values().copied().sum();
-        let c: Decimal = tx.credits.values().copied().sum();
+        let d: Decimal = tx.debits().values().copied().sum();
+        let c: Decimal = tx.credits().values().copied().sum();
         assert_eq!(d, c);
         assert_eq!(d, Decimal::from(10_000));
     }

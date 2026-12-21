@@ -133,10 +133,10 @@ pub async fn restore_oms(
             restored.seeds.push(KnownOrderSeed {
                 account: row.client_id.clone(),
                 broker_order_id,
-                client_order_id: entry.client_order_id,
-                status: entry.state,
-                filled: entry.filled_quantity,
-                average_price: entry.avg_fill_price,
+                client_order_id: entry.client_order_id(),
+                status: entry.state(),
+                filled: entry.filled_quantity(),
+                average_price: entry.avg_fill_price(),
             });
         }
         restored.oms.register_order(entry)?;

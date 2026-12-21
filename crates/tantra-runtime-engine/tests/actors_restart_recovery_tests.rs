@@ -161,7 +161,7 @@ async fn restart_replays_are_deduped_and_cancel_reaches_owner() {
         .await
         .unwrap();
     wait_for(&exec_tx, cid, |e| {
-        e.filled_quantity == Quantity::from_u64(40)
+        e.filled_quantity() == Quantity::from_u64(40)
     })
     .await;
 
@@ -221,11 +221,11 @@ async fn restart_replays_are_deduped_and_cancel_reaches_owner() {
         .await
         .unwrap();
 
-    let entry = wait_for(&exec_tx, cid, |e| e.state == OrderStatus::Cancelled).await;
-    assert_eq!(entry.filled_quantity, Quantity::from_u64(60));
-    let ids: Vec<&str> = entry.exec_ids.iter().map(String::as_str).collect();
+    let entry = wait_for(&exec_tx, cid, |e| e.state() == OrderStatus::Cancelled).await;
+    assert_eq!(entry.filled_quantity(), Quantity::from_u64(60));
+    let ids: Vec<&str> = entry.exec_ids().iter().map(String::as_str).collect();
     assert_eq!(ids, vec!["B1:40", "B1:60"]);
-    assert_eq!(entry.avg_fill_price, Some(price("2852")));
+    assert_eq!(entry.avg_fill_price(), Some(price("2852")));
 
     let orders = OrderStore::new(&db);
     let row = orders
@@ -377,7 +377,7 @@ async fn fill_with_mismatched_client_id_is_unattributed() {
         .await
         .unwrap();
     let entry = rx.await.unwrap().expect("owner order");
-    assert_eq!(entry.filled_quantity, Quantity::ZERO);
+    assert_eq!(entry.filled_quantity(), Quantity::ZERO);
     exec_tx.send(ExecutionMsg::Shutdown).await.unwrap();
     actor_task.await.unwrap();
 }

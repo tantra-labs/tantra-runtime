@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
-use tantra_ledger::journal::{Transaction, post_transaction};
+use tantra_ledger::journal::Transaction;
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
     PositionSide as PortfolioPositionSide, TaxSummary,
@@ -292,7 +292,8 @@ impl PortfolioActor {
         }
     }
 
-    /// Record fill in double-entry ledger.
+    /// Validate the fill's principal journal entry. The entry is not retained:
+    /// this actor owns no `DoubleEntryLedger` to post it to.
     fn record_fill_ledger(
         &mut self,
         fill: &FillReport,
@@ -309,18 +310,15 @@ impl PortfolioActor {
             OrderSide::Buy => (holdings, cash),
             OrderSide::Sell => (cash, holdings),
         };
-        let tx = Transaction::try_new(
+        Transaction::try_new(
             fill.fill_id.clone(),
             fill.timestamp,
             BTreeMap::from([(debit, notional)]),
             BTreeMap::from([(credit, notional)]),
             format!("Fill {:?} {} {}", fill.side, fill.quantity, fill.instrument),
         )
-        .map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
-
-        post_transaction(&tx).map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
-
-        Ok(())
+        .map(|_| ())
+        .map_err(|e| PortfolioError::LedgerError(e.to_string()))
     }
 
     /// Get current portfolio snapshot.

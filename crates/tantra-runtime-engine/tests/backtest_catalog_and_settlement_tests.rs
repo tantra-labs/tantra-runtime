@@ -24,7 +24,7 @@ use tantra_core::{
     Bar, BarReader, BarRequest, DepthLevel, Exchange, InstrumentId, OrderSide, Price, Quantity,
     Tick, Timeframe,
 };
-use tantra_ledger::journal::{ProductType, post_transaction};
+use tantra_ledger::journal::{DoubleEntryLedger, ProductType};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_engine::backtest::sim::{
     l2_book::OrderBook,
@@ -330,9 +330,10 @@ fn test_iccl_t1_demat_settlement_margin_holdbacks_and_double_entry_ledger() {
 
     assert_eq!(result.total_trades, 2);
     assert_eq!(result.ledger_transactions.len(), 2);
+    let mut ledger = DoubleEntryLedger::new();
     for tx in &result.ledger_transactions {
         assert!(
-            post_transaction(tx).is_ok(),
+            ledger.post(tx.clone()).is_ok(),
             "every fill must post a balanced double-entry transaction"
         );
     }

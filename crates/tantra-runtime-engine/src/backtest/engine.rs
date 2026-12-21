@@ -9,7 +9,7 @@
 //!
 //! # Research-live parity cost & settlement (Phase 4.2: ledger canonicalization)
 //! Statutory fee computation (`tantra_ledger::journal::TaxCalculator`),
-//! double-entry journal posting (`tantra_ledger::journal::{Transaction, post_transaction}`),
+//! double-entry journal posting (`tantra_ledger::journal::Transaction::try_new`),
 //! position/PnL tracking (`tantra_ledger::portfolio::{AccountState}` with `apply_position_fill`),
 //! and ICCL T+1 Demat settlement timing & margin holdbacks
 //! (`tantra_ledger::portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
@@ -41,9 +41,7 @@ use tantra_core::{
     FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, PortError, Price,
     Quantity, Tick, TradingCalendar,
 };
-use tantra_ledger::journal::{
-    ProductType, TaxBreakdown, TaxCalculator, Transaction, post_transaction,
-};
+use tantra_ledger::journal::{ProductType, TaxBreakdown, TaxCalculator, Transaction};
 
 use crate::strategy::{LedgerContext, Strategy, StrategyContext, StrategyRunner};
 use tantra_ledger::portfolio::{
@@ -573,8 +571,7 @@ impl<S: Strategy> BacktestEngine<S> {
             debits,
             credits,
             format!("SIP contribution #{}", event.installment),
-        ) && post_transaction(&tx).is_ok()
-        {
+        ) {
             self.ledger_transactions.push(tx);
         }
     }
@@ -1478,8 +1475,7 @@ impl<S: Strategy> BacktestEngine<S> {
             debits,
             credits,
             format!("Backtest {:?} fill {}", side, fill_id),
-        ) && post_transaction(&tx).is_ok()
-        {
+        ) {
             self.ledger_transactions.push(tx);
         }
     }

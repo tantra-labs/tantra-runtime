@@ -121,7 +121,7 @@ async fn oms_state(tx: &mpsc::Sender<ExecutionMsg>, n: u128) -> Option<OrderStat
     })
     .await
     .unwrap();
-    rx.await.unwrap().map(|e| e.state)
+    rx.await.unwrap().map(|e| e.state())
 }
 
 #[tokio::test]

@@ -95,14 +95,14 @@ async fn partially_filled_order_is_restored_with_exec_ids() {
     let mut restored = restore_oms(&db, ts(10_000), 16).await.expect("restore");
     let cid = ClientOrderId::from_uuid(Uuid::from_u128(1));
     let entry = restored.oms.entry(&cid).expect("restored entry");
-    assert_eq!(entry.state, OrderStatus::PartiallyFilled);
-    assert_eq!(entry.filled_quantity, Quantity::from_u64(40));
-    assert_eq!(entry.target_quantity, Quantity::from_u64(100));
+    assert_eq!(entry.state(), OrderStatus::PartiallyFilled);
+    assert_eq!(entry.filled_quantity(), Quantity::from_u64(40));
+    assert_eq!(entry.target_quantity(), Quantity::from_u64(100));
     assert_eq!(
-        entry.avg_fill_price,
+        entry.avg_fill_price(),
         Some(Price::try_new(dec!(2850)).unwrap())
     );
-    assert!(entry.exec_ids.contains("B1:40"));
+    assert!(entry.exec_ids().contains("B1:40"));
 
     // The broker replays the same fill after the restart: a no-op.
     let outcome = restored
@@ -215,8 +215,8 @@ async fn fees_are_restored_from_the_breakdown_and_unparsed_rows_counted() {
         .oms
         .entry(&ClientOrderId::from_uuid(Uuid::from_u128(1)))
         .expect("entry");
-    assert_eq!(entry.total_fees, Money::inr(dec!(25.35)));
-    assert_eq!(entry.total_commission, Money::inr(dec!(20)));
-    assert_eq!(entry.exec_ids.len(), 2);
+    assert_eq!(entry.total_fees(), Money::inr(dec!(25.35)));
+    assert_eq!(entry.total_commission(), Money::inr(dec!(20)));
+    assert_eq!(entry.exec_ids().len(), 2);
     assert_eq!(restored.fills_without_fee_breakdown, 1);
 }
