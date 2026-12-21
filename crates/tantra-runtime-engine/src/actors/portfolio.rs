@@ -11,7 +11,7 @@
 //! outcome. The journal rollover then archives the live journal and marks the covered
 //! events archived in one transaction (runtime gap 0036).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
     PositionSide as PortfolioPositionSide, TaxSummary,
 };
+use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
     ArchiveKind, DayEndArchiveStore, PortfolioEventError, PortfolioEventKind, PortfolioEventRow,
     PortfolioEventStore, SqliteAuditLedger,
@@ -30,6 +31,7 @@ use tantra_runtime_persistence::{
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
+use crate::actors::loss_reporter::LossReporter;
 use crate::actors::messages::{
     ActorStatus, PortfolioError, PortfolioMsg, PortfolioSettleResult, PortfolioSnapshot,
     PortfolioUpdate,
@@ -44,6 +46,9 @@ pub const DEFAULT_JOURNAL_CAPACITY: usize = 100_000;
 /// Events read per page while rebuilding from the log.
 const REPLAY_PAGE: u32 = 1000;
 
+/// Pause before a failed rebuild is tried again while no message arrives.
+const REBUILD_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn new_journal(capacity: usize) -> DoubleEntryLedger {
     DoubleEntryLedger::with_max_transactions(capacity)
 }
@@ -57,6 +62,13 @@ type HistoryEntry = (
     Price,
     chrono::NaiveDate,
 );
+
+/// What a replayed fill contributes to today's losses.
+struct Replayed {
+    algo: String,
+    at: DateTime<Utc>,
+    realized: Money,
+}
 
 /// Everything checked about a fill before any state changes.
 struct FillPlan {
@@ -310,8 +322,10 @@ impl Book {
         self.journal.transactions().len() >= self.journal_capacity
     }
 
-    /// Apply one logged event during replay.
-    fn apply_event(&mut self, row: &PortfolioEventRow) -> Result<(), PortfolioError> {
+    /// Apply one logged event during replay. A fill returns its algo, time and realized
+    /// result so the caller can rebuild today's losses.
+    fn apply_event(&mut self, row: &PortfolioEventRow) -> Result<Option<Replayed>, PortfolioError> {
+        let mut replayed = None;
         match row.kind {
             PortfolioEventKind::Fill => {
                 let fill: FillReport = serde_json::from_str(&row.payload_json)
@@ -319,8 +333,14 @@ impl Book {
                 let plan = self
                     .plan_fill(&fill, true)
                     .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
-                self.commit_fill(&fill, plan, row.archived)
+                let update = self
+                    .commit_fill(&fill, plan, row.archived)
                     .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
+                replayed = Some(Replayed {
+                    algo: fill.algo_id.as_str().to_string(),
+                    at: fill.timestamp,
+                    realized: update.realized_pnl,
+                });
             }
             PortfolioEventKind::CorporateActions => {
                 let actions: Vec<CorporateAction> = serde_json::from_str(&row.payload_json)
@@ -328,7 +348,7 @@ impl Book {
                 self.corporate_actions = actions;
             }
         }
-        Ok(())
+        Ok(replayed)
     }
 
     /// Build the balanced double-entry transaction for a fill, and the fee it books.
@@ -538,6 +558,8 @@ pub struct PortfolioActor {
     archive: Option<(DayEndArchiveStore, String)>,
     /// Durable event log (store, scope); every change is appended before it is applied.
     events: Option<(PortfolioEventStore, String)>,
+    /// Reports realized results to the risk gate (reporter, account name).
+    loss_reporter: Option<(LossReporter, String)>,
     /// Id of the last log event reflected in `book`.
     last_event_id: i64,
     /// The in-memory book may differ from the log; rebuild before the next change.
@@ -561,6 +583,7 @@ impl PortfolioActor {
             ),
             archive: None,
             events: None,
+            loss_reporter: None,
             last_event_id: 0,
             stale: false,
             audit_ledger: None,
@@ -609,6 +632,25 @@ impl PortfolioActor {
         self
     }
 
+    /// Report every committed fill's realized result to the risk gate through `reporter`
+    /// under the account name `account`, and rebuild today's losses after each rebuild
+    /// from the event log. Without it nothing is reported.
+    pub fn with_loss_reporter(
+        mut self,
+        reporter: LossReporter,
+        account: impl Into<String>,
+    ) -> Self {
+        self.loss_reporter = Some((reporter, account.into()));
+        self
+    }
+
+    /// Report a committed fill's result, when a reporter is attached.
+    fn report_fill(&self, fill: &FillReport, update: &PortfolioUpdate) {
+        if let Some((reporter, account)) = self.loss_reporter.as_ref() {
+            reporter.record_fill(account, fill.algo_id.as_str(), update.realized_pnl);
+        }
+    }
+
     /// The journal of the current period.
     pub fn journal(&self) -> &DoubleEntryLedger {
         &self.book.journal
@@ -636,7 +678,7 @@ impl PortfolioActor {
         }
         self.status = ActorStatus::Running;
 
-        while let Some(msg) = self.rx.recv().await {
+        while let Some(msg) = self.next_message().await {
             match msg {
                 PortfolioMsg::ProcessFill { fill, reply_to } => {
                     let result = self.handle_fill(&fill).await;
@@ -687,6 +729,20 @@ impl PortfolioActor {
         self.status
     }
 
+    /// The next message. After an uncertain write the state is rebuilt first, without waiting
+    /// for a message: the log may hold a loss the risk gate has not seen, and an idle account
+    /// would leave it unseen. A failed rebuild is retried until it succeeds.
+    async fn next_message(&mut self) -> Option<PortfolioMsg> {
+        while self.events.is_some() && self.stale {
+            let Err(e) = self.rebuild().await else { break };
+            error!(error = %e, "portfolio rebuild after an uncertain write failed; retrying");
+            if let Ok(msg) = tokio::time::timeout(REBUILD_RETRY, self.rx.recv()).await {
+                return msg;
+            }
+        }
+        self.rx.recv().await
+    }
+
     /// One fill from the actor loop: capacity-triggered rollover, then the logged fill.
     async fn handle_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
         if self.events.is_some() && self.stale {
@@ -704,22 +760,32 @@ impl PortfolioActor {
     /// replayed. Any failure names the event and leaves the current state untouched.
     pub async fn rebuild(&mut self) -> Result<usize, PortfolioError> {
         let scratch = self.book.fresh();
-        let (book, last_id, count) = self.replay_into(scratch).await?;
+        let today = self.loss_reporter.as_ref().map(|(r, _)| r.today());
+        let (book, last_id, count, losses) = self.replay_into(scratch, today).await?;
         self.book = book;
         self.last_event_id = last_id;
         self.stale = false;
+        if let Some((reporter, account)) = self.loss_reporter.as_ref() {
+            reporter.rebuilt(account, losses);
+        }
         Ok(count)
     }
 
-    /// Replay the whole log into `book`; returns the book, the last event id and the count.
+    /// Replay the whole log into `book`; returns the book, the last event id, the count and
+    /// (when `today` is given) the losses per algo of fills dated `today` or later.
     /// The replayed journal itself is unbounded; `journal_capacity` applies to new fills.
-    async fn replay_into(&self, mut book: Book) -> Result<(Book, i64, usize), PortfolioError> {
+    async fn replay_into(
+        &self,
+        mut book: Book,
+        today: Option<NaiveDate>,
+    ) -> Result<(Book, i64, usize, BTreeMap<String, Decimal>), PortfolioError> {
         let Some((store, scope)) = self.events.as_ref() else {
             return Err(PortfolioError::EventLog("no event log attached".into()));
         };
         book.journal = new_journal(usize::MAX);
         let mut after = 0i64;
         let mut count = 0usize;
+        let mut losses: BTreeMap<String, Decimal> = BTreeMap::new();
         loop {
             let rows = store
                 .page(scope, after, REPLAY_PAGE)
@@ -729,12 +795,22 @@ impl PortfolioActor {
                 break;
             }
             for row in &rows {
-                book.apply_event(row)?;
+                let replayed = book.apply_event(row)?;
+                if let (Some(day), Some(r)) = (today, replayed) {
+                    let amount = r.realized.amount();
+                    if amount < Decimal::ZERO
+                        && r.realized.currency() == tantra_core::Currency::Inr
+                        && RiskEngine::trading_day(r.at) >= day
+                    {
+                        let held = losses.entry(r.algo).or_default();
+                        *held = held.saturating_add(-amount);
+                    }
+                }
                 after = row.id;
                 count += 1;
             }
         }
-        Ok((book, after, count))
+        Ok((book, after, count, losses))
     }
 
     /// Process a fill without an event log (see [`Self::process_fill_logged`]).
@@ -748,7 +824,9 @@ impl PortfolioActor {
             ));
         }
         let plan = self.book.plan_fill(fill, false)?;
-        self.book.commit_fill(fill, plan, false)
+        let update = self.book.commit_fill(fill, plan, false)?;
+        self.report_fill(fill, &update);
+        Ok(update)
     }
 
     /// Process a fill, appending it to the event log first when one is attached.
@@ -758,7 +836,9 @@ impl PortfolioActor {
     ) -> Result<PortfolioUpdate, PortfolioError> {
         if self.events.is_none() {
             let plan = self.book.plan_fill(fill, false)?;
-            return self.book.commit_fill(fill, plan, false);
+            let update = self.book.commit_fill(fill, plan, false)?;
+            self.report_fill(fill, &update);
+            return Ok(update);
         }
         if self.stale {
             self.rebuild().await?;
@@ -777,6 +857,7 @@ impl PortfolioActor {
             Ok(id) => match self.book.commit_fill(fill, plan, false) {
                 Ok(update) => {
                     self.last_event_id = id;
+                    self.report_fill(fill, &update);
                     Ok(update)
                 }
                 Err(e) => {
@@ -917,7 +998,7 @@ impl PortfolioActor {
     ) -> Result<TaxSummary, PortfolioError> {
         if self.events.is_some() && (self.stale || self.book.evicted_fills > 0) {
             let scratch = self.book.fresh_with_history(usize::MAX);
-            let (book, _, _) = self.replay_into(scratch).await?;
+            let (book, _, _, _) = self.replay_into(scratch, None).await?;
             return book.tax_summary(period_start, period_end);
         }
         self.book.tax_summary(period_start, period_end)

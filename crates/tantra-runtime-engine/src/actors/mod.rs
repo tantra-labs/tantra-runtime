@@ -19,6 +19,7 @@ pub mod day_end;
 pub mod execution;
 mod halt;
 pub mod live;
+pub mod loss_reporter;
 pub mod market_data;
 pub mod messages;
 pub mod metrics;
@@ -42,6 +43,7 @@ pub use live::{
     LiveAccount, LiveExecution, LiveExecutionConfig, LiveShutdownError, LiveStartError, Metering,
     StreamFactory,
 };
+pub use loss_reporter::LossReporter;
 pub use market_data::{BackpressurePolicy, MarketDataActor, SharedSubscriptions};
 pub use messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PortfolioMsg, PositionSizingMsg, RiskMsg, StrategyMsg,

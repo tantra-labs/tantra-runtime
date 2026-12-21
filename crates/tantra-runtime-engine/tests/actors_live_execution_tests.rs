@@ -860,3 +860,75 @@ async fn hanging_stream_factory_fails_the_start() {
         "{started:?}"
     );
 }
+
+fn fill_at_price(
+    n: u128,
+    fill_id: &str,
+    broker_id: &str,
+    side: OrderSide,
+    qty: u64,
+    px: &str,
+    account: &str,
+) -> BrokerExecutionEvent {
+    BrokerExecutionEvent::Fill(FillReport::new(
+        fill_id,
+        broker_id,
+        Uuid::from_u128(n),
+        instr(),
+        side,
+        Price::from_rupees(px).unwrap(),
+        Quantity::from_u64(qty),
+        "ALGO-1",
+        Utc::now(),
+        account,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_round_trip_reaches_the_gate_and_survives_a_restart() {
+    let r = Two::new().await;
+    let live = r.start().await;
+    submit(&live, 1, A, 20).await.expect("order accepted");
+    r.ha.send(fill_at_price(
+        1,
+        "A-1:10",
+        "A-1",
+        OrderSide::Buy,
+        10,
+        "100.00",
+        A,
+    ))
+    .await;
+    r.ha.send(fill_at_price(
+        1,
+        "A-1:20",
+        "A-1",
+        OrderSide::Sell,
+        10,
+        "90.00",
+        A,
+    ))
+    .await;
+    eventually("the loss reaches the gate", || async {
+        r.risk.read(|e| e.daily_loss) == Decimal::from(100)
+    })
+    .await;
+    assert_eq!(
+        r.risk.read(|e| e.daily_loss_by_algo.get("ALGO-1").copied()),
+        Some(Decimal::from(100))
+    );
+    stop(live).await;
+
+    // A restart with a fresh gate on the same database finds the loss again.
+    let fresh = new_risk();
+    r.ba.set_filled("A-1", 20);
+    let live = start(&r.db, r.accounts(), &fresh)
+        .await
+        .expect("live execution restarts");
+    assert_eq!(fresh.read(|e| e.daily_loss), Decimal::from(100));
+    assert_eq!(
+        fresh.read(|e| e.daily_loss_by_algo.get("ALGO-1").copied()),
+        Some(Decimal::from(100))
+    );
+    stop(live).await;
+}

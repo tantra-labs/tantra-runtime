@@ -40,6 +40,7 @@ use crate::actors::account_router::{AccountRouter, LiveClock, RoutedAccount};
 use crate::actors::broker_events::{BoxedStream, pump_events, seed_stream};
 use crate::actors::day_end::DayEndRolloverJob;
 use crate::actors::halt::halt_until_operator;
+use crate::actors::loss_reporter::LossReporter;
 use crate::actors::messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PortfolioError, PortfolioMsg, RiskMsg,
 };
@@ -523,6 +524,7 @@ struct KeeperCtx {
     policy: SupervisionPolicy,
     risk: SharedRiskEngine,
     clock: LiveClock,
+    losses: LossReporter,
     root: CancellationToken,
     stop: CancellationToken,
 }
@@ -534,7 +536,8 @@ async fn keeper_task(ctx: KeeperCtx, mailbox: Mailbox<PortfolioMsg>, first: Port
         let actor = match first.take() {
             Some(a) => a,
             None => PortfolioActor::new(ctx.opening_cash, mailbox.attach())
-                .with_event_log(PortfolioEventStore::new(&ctx.db), ctx.account.clone()),
+                .with_event_log(PortfolioEventStore::new(&ctx.db), ctx.account.clone())
+                .with_loss_reporter(ctx.losses.clone(), ctx.account.clone()),
         };
         let mut guard = AbortGuard(tokio::spawn(actor.run()));
         let outcome = tokio::select! {
@@ -998,12 +1001,14 @@ impl LiveExecution {
             })?;
 
         // 5. Portfolio actors: rebuild, then keep them alive.
+        let losses = LossReporter::new(risk.clone(), Arc::clone(&clock));
         let mut portfolio_senders = BTreeMap::new();
         for (name, _, cash) in &plans {
             let mailbox = Mailbox::<PortfolioMsg>::new(channel_capacity);
             let rx = mailbox.attach();
             let mut actor = PortfolioActor::new(*cash, rx)
-                .with_event_log(PortfolioEventStore::new(&db), name.clone());
+                .with_event_log(PortfolioEventStore::new(&db), name.clone())
+                .with_loss_reporter(losses.clone(), name.clone());
             actor
                 .rebuild()
                 .await
@@ -1019,6 +1024,7 @@ impl LiveExecution {
                 policy: policy.clone(),
                 risk: risk.clone(),
                 clock: Arc::clone(&clock),
+                losses: losses.clone(),
                 root: tasks.root.clone(),
                 stop: tasks.keeper_stop.clone(),
             };
