@@ -26,12 +26,10 @@
   - `PortfolioActor` books every holding as Delivery. Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them. The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
   - An opening fill at price zero (free allotment) has no legs to post and is refused; it needs a corporate-action path.
   - The Postgres side of migrations 017 and 019 (`DayEndArchiveStore`, `SqlxTradeJournalStore`) has not been run against a real server.
-- (f) `market_feed::wire::Bar` (legacy f64 type from `tantra-market-store`) in runtime-api-rest `screener.rs`, engine `runtime/catalog.rs`, `bar_pump.rs`, `market.rs`, `state.rs` and `tests/chat_projection_tests.rs`.
 
 ## How to close it
 
 2. (d) Close the remainder items above, each with its provider.
-3. (f) Move to `tantra_core::Bar` (core 0009 remaining #2). Related runtime 0024 covers only `bar_pump` f64.
 
 ## Verify
 
