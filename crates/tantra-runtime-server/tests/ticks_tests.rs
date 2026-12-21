@@ -138,7 +138,7 @@ fn load_summarises_parquet_file_and_honours_exchange_qualifier() {
     let summary = load_parquet_bars_summary(file.to_str().unwrap(), "TCS", None).unwrap();
     assert_eq!(summary.qualified_instrument, "NSE:TCS");
     assert_eq!(summary.bar_count, 2);
-    assert_eq!(summary.first.unwrap().1, 11.0);
+    assert_eq!(summary.first.unwrap().1.value(), Decimal::from(11));
 
     let bse = load_parquet_bars_summary(file.to_str().unwrap(), "TCS", Some("bse")).unwrap();
     assert_eq!(bse.qualified_instrument, "BSE:TCS");

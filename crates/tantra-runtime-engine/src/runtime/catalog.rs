@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use crate::backtest::catalog::{CatalogError, CatalogLoader};
 use crate::runtime::market_feed::ports::{BarReader, BarRequest, PortError, PortResult};
-use crate::runtime::market_feed::wire::Bar;
 use crate::runtime::market_feed::wire::UnixNanos;
 use crate::runtime::market_feed::{
     ColumnarSlice, ColumnarSliceBuilder, Dataset, DatasetBuildError, DatasetReader,
@@ -23,6 +22,7 @@ use crate::runtime::market_feed::{
 };
 use async_trait::async_trait;
 use rust_decimal::prelude::ToPrimitive;
+use tantra_core::Bar;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_market_store::{ManifestCommit, ManifestError};
 use tantra_runtime_api::parse_timeframe;

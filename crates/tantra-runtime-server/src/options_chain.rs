@@ -27,9 +27,11 @@ use tantra_runtime_api::options_chain::{
 use crate::AppState;
 use crate::experimental_analysis::read_live_spot;
 use crate::market::{ApiQuery, instrument_not_found, port_failure, success, unprocessable};
+use tantra_core::Bar;
+use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_runtime_engine::runtime::market_feed::ports::{BarRequest, TradeReader as _};
 use tantra_runtime_engine::runtime::market_feed::wire::{
-    Bar, BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
+    BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
 
 const DEFAULT_HALF_STRIKE_STEPS: i32 = 14;
@@ -151,7 +153,7 @@ fn estimate_realized_vol_pct(bars: &[Bar]) -> (Decimal, AtmIvSource, Option<Deci
     }
     let closes: Vec<f64> = bars
         .iter()
-        .map(Bar::close)
+        .filter_map(|b| b.close.value().to_f64())
         .filter(|c| c.is_finite() && *c > 0.0)
         .collect();
     if closes.len() < 3 {
@@ -537,7 +539,7 @@ pub(crate) async fn get_options_chain(
     if spot_price.is_none()
         && let Some(last_bar) = bars.last()
     {
-        let c = to_dec(last_bar.close()).round_dp(2);
+        let c = last_bar.close.value().round_dp(2);
         if c > Decimal::ZERO {
             spot_price = Some(c);
             spot_source = SpotSource::LastBarClose;
@@ -577,7 +579,7 @@ pub(crate) async fn get_options_chain(
         }
     }
     if prev_close.is_none() && bars.len() >= 2 {
-        let p = to_dec(bars[bars.len() - 2].close()).round_dp(2);
+        let p = bars[bars.len() - 2].close.value().round_dp(2);
         if p > Decimal::ZERO {
             prev_close = Some(p);
         }

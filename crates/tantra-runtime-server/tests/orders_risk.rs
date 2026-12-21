@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind, OrderSide, TimeInForce};
 use tantra_runtime_api::TradingState;
 use tantra_runtime_server::market_feed::wire::{
-    Bar, BarAggregation, BarSpecification, BarType, Instrument, PriceType, QuoteTick, UnixNanos,
+    BarAggregation, BarSpecification, Instrument, PriceType, QuoteTick, UnixNanos,
 };
 use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
 use tantra_runtime_server::orders::{Order, OrderStatus, OrderType};
@@ -636,13 +636,8 @@ mod collar {
         if let Some(bps) = bps {
             st = st.with_risk_limits(limits(bps));
         }
-        let t = UnixNanos::from_u64(2);
-        let bt = BarType::new(
-            instrument_id(),
-            BarSpecification::new(1, BarAggregation::Minute, PriceType::Last),
-        );
         let live = st.live_quotes().expect("live store").clone();
-        live.put_bar(&Bar::new(bt, 100.0, 100.0, 100.0, 100.0, 10.0, t, t));
+        live.put_bar(&bar(2, 100.0));
         let t3 = UnixNanos::from_u64(3);
         live.put_quote(QuoteTick::new(instrument_id(), bid, ask, 0.0, 0.0, t3, t3));
         st

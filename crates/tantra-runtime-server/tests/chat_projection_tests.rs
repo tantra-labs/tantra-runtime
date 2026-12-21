@@ -76,7 +76,7 @@ impl BarReader for FakeFeed {
     async fn read_bars(
         &self,
         _request: &BarRequest,
-    ) -> Result<Vec<tantra_runtime_server::market_feed::wire::Bar>, FeedPortError> {
+    ) -> Result<Vec<tantra_core::Bar>, FeedPortError> {
         Ok(Vec::new())
     }
 }

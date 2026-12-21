@@ -293,12 +293,12 @@ impl MarketReader for FeedMarketReader {
             .into_iter()
             .take(effective_limit)
             .map(|b| MarketBar {
-                timestamp: b.ts_event().to_datetime(),
-                open: Price::try_new(to_decimal(b.open())).unwrap_or(Price::ZERO),
-                high: Price::try_new(to_decimal(b.high())).unwrap_or(Price::ZERO),
-                low: Price::try_new(to_decimal(b.low())).unwrap_or(Price::ZERO),
-                close: Price::try_new(to_decimal(b.close())).unwrap_or(Price::ZERO),
-                volume: Quantity::try_new(to_decimal(b.volume())).unwrap_or(Quantity::ZERO),
+                timestamp: b.timestamp,
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                close: b.close,
+                volume: b.volume,
             })
             .collect();
 
@@ -317,24 +317,11 @@ impl MarketReader for FeedMarketReader {
         let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
         let request =
             BarRequest::new(instrument.clone(), spec, None, None).map_err(feed_port_error)?;
-        let wire_bars = self
+        let core_bars: Vec<Bar> = self
             .bars
             .read_bars(&request)
             .await
             .map_err(feed_port_error)?;
-        let core_bars: Vec<Bar> = wire_bars
-            .iter()
-            .map(|b| Bar {
-                instrument: instrument.clone(),
-                open: Price::try_new(to_decimal(b.open())).unwrap_or(Price::ZERO),
-                high: Price::try_new(to_decimal(b.high())).unwrap_or(Price::ZERO),
-                low: Price::try_new(to_decimal(b.low())).unwrap_or(Price::ZERO),
-                close: Price::try_new(to_decimal(b.close())).unwrap_or(Price::ZERO),
-                volume: Quantity::try_new(to_decimal(b.volume())).unwrap_or(Quantity::ZERO),
-                timestamp: b.ts_event().to_datetime(),
-                interval: tantra_core::Timeframe::D1,
-            })
-            .collect();
 
         let mut values = HashMap::new();
         for name in names {
@@ -819,13 +806,10 @@ impl MarketReader for FeedMarketReader {
             .read_bars(&request)
             .await
             .map_err(feed_port_error)?;
-        let first_close = bars.first().map(|b| to_decimal(b.close())).ok_or_else(|| {
+        let first_close = bars.first().map(|b| b.close.value()).ok_or_else(|| {
             PortError::unavailable("not enough bar observations in the window; see tantra-runtime/docs/gaps/0007 item 13")
         })?;
-        let last_close = bars
-            .last()
-            .map(|b| to_decimal(b.close()))
-            .unwrap_or(first_close);
+        let last_close = bars.last().map(|b| b.close.value()).unwrap_or(first_close);
         let price_change_pct = if first_close.is_zero() {
             None
         } else {
@@ -1119,8 +1103,7 @@ impl SnapshotSource for FeedSnapshotSource {
                 let request = BarRequest::new(instrument.clone(), spec, None, None)
                     .map_err(feed_port_error)?;
                 let wire_bars = bars.read_bars(&request).await.map_err(feed_port_error)?;
-                let closes: Vec<Decimal> =
-                    wire_bars.iter().map(|b| to_decimal(b.close())).collect();
+                let closes: Vec<Decimal> = wire_bars.iter().map(|b| b.close.value()).collect();
                 classify_regime(&closes)
             }
             _ => None,

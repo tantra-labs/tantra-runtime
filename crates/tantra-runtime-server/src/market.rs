@@ -124,34 +124,6 @@ async fn with_session_summary(
     api
 }
 
-/// Converts a `tantra-feed` bar (`f64`-valued, dual `UnixNanos` timestamps) to the canonical
-/// `tantra_core::Bar` that `BarsResponse` serializes directly (ADR: the REST bars contract
-/// reuses the domain `Bar`, not a separate wire copy), at the JSON-response boundary.
-fn to_core_bar(
-    bar: tantra_runtime_engine::runtime::market_feed::wire::Bar,
-    interval: tantra_core::Timeframe,
-) -> tantra_core::Bar {
-    tantra_core::Bar {
-        instrument: bar.bar_type().instrument_id().clone(),
-        open: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.open()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        high: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.high()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        low: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.low()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        close: tantra_core::Price::try_new(
-            Decimal::from_f64_retain(bar.close()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Price::ZERO),
-        volume: tantra_core::Quantity::try_new(
-            Decimal::from_f64_retain(bar.volume()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Quantity::ZERO),
-        timestamp: bar.ts_event().to_datetime(),
-        interval,
-    }
-}
-
 /// Query-string extractor whose rejections are the standard error envelope
 /// (`validation_invalid_request`, status 422) rather than axum's plain text.
 #[derive(Debug)]
@@ -356,19 +328,19 @@ pub(crate) async fn get_bars(
         Ok(request) => request,
         Err(error) => return port_failure(error),
     };
-    let Some(interval) = tantra_runtime_engine::runtime::market_feed::core_interval(
+    if tantra_runtime_engine::runtime::market_feed::core_interval(
         tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec),
-    ) else {
+    )
+    .is_none()
+    {
         return unprocessable(ErrorDetail::new(
             ErrorCode::ValidationInvalidRequest,
             "bar timeframe has no core timeframe equivalent",
         ));
-    };
+    }
     match state.bars.read_bars(&request).await {
         Ok(bars) => match check_row_cap(bars.len(), MAX_BAR_ROWS) {
-            Ok(()) => success(BarsResponse {
-                bars: bars.into_iter().map(|b| to_core_bar(b, interval)).collect(),
-            }),
+            Ok(()) => success(BarsResponse { bars }),
             Err(detail) => unprocessable(detail),
         },
         Err(error) => port_failure(error),

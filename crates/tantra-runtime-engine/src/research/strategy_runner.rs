@@ -311,31 +311,17 @@ impl RuntimeStrategyRunner {
         let ist_offset = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
         let mut dedup: BTreeMap<NaiveDate, StudyBar> = BTreeMap::new();
         for bar in raw_bars {
-            let d = bar
-                .ts_event()
-                .to_datetime()
-                .with_timezone(&ist_offset)
-                .date_naive();
+            let d = bar.timestamp.with_timezone(&ist_offset).date_naive();
             dedup.insert(
                 d,
                 StudyBar {
                     date: d,
                     minute_of_day: None,
-                    open: Decimal::from_f64_retain(bar.open())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    high: Decimal::from_f64_retain(bar.high())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    low: Decimal::from_f64_retain(bar.low())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    close: Decimal::from_f64_retain(bar.close())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    volume: Decimal::from_f64_retain(bar.volume())
-                        .unwrap_or_default()
-                        .round_dp(2),
+                    open: bar.open.value(),
+                    high: bar.high.value(),
+                    low: bar.low.value(),
+                    close: bar.close.value(),
+                    volume: bar.volume.value(),
                     dividend: Decimal::ZERO,
                     split_factor: Decimal::ZERO,
                 },

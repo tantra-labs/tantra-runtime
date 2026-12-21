@@ -947,9 +947,8 @@ impl Default for AppState {
 ///
 /// The run workers are plain threads (see `service.rs`), so there is no tokio runtime to
 /// borrow; `futures::executor::block_on` drives the in-memory `DatasetReader` read to
-/// completion on the calling thread. The feed's `f64`-valued bars are converted to the
-/// canonical `Decimal`-valued [`tantra_core::Bar`] at this boundary, exactly as
-/// `market.rs`'s `GET /bars/{id}` does.
+/// completion on the calling thread. The reader already returns canonical
+/// [`tantra_core::Bar`]s, so they are handed on unchanged.
 struct SyncBarReader {
     inner: Arc<dyn tantra_runtime_engine::runtime::market_feed::ports::BarReader>,
 }
@@ -968,10 +967,7 @@ impl tantra_core::BarReader for SyncBarReader {
         .map_err(feed_port_error)?;
         let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))
             .map_err(feed_port_error)?;
-        Ok(bars
-            .into_iter()
-            .map(|b| feed_bar_to_core(b, req.timeframe))
-            .collect())
+        Ok(bars)
     }
 }
 
@@ -1028,33 +1024,6 @@ fn to_feed_spec(
         aggregation,
         PriceType::Last,
     )
-}
-
-/// Converts a feed bar (`f64`-valued, dual `UnixNanos` timestamps) to the canonical
-/// `Decimal`-valued [`tantra_core::Bar`], at the sync-port boundary.
-fn feed_bar_to_core(
-    bar: tantra_runtime_engine::runtime::market_feed::wire::Bar,
-    interval: tantra_core::Timeframe,
-) -> tantra_core::Bar {
-    tantra_core::Bar {
-        instrument: bar.bar_type().instrument_id().clone(),
-        open: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.open()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        high: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.high()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        low: tantra_core::Price::try_new(Decimal::from_f64_retain(bar.low()).unwrap_or_default())
-            .unwrap_or(tantra_core::Price::ZERO),
-        close: tantra_core::Price::try_new(
-            Decimal::from_f64_retain(bar.close()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Price::ZERO),
-        volume: tantra_core::Quantity::try_new(
-            Decimal::from_f64_retain(bar.volume()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Quantity::ZERO),
-        timestamp: bar.ts_event().to_datetime(),
-        interval,
-    }
 }
 
 /// Converts a feed quote tick to the canonical [`tantra_core::Tick::Quote`].

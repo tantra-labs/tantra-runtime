@@ -186,11 +186,7 @@ pub(crate) async fn load_daily_study_bars(
     let ist_offset = FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
     let mut dedup_bars: BTreeMap<NaiveDate, OhlcvBar> = BTreeMap::new();
     for bar in raw_bars {
-        let d = bar
-            .ts_event()
-            .to_datetime()
-            .with_timezone(&ist_offset)
-            .date_naive();
+        let d = bar.timestamp.with_timezone(&ist_offset).date_naive();
         if d < start_date || d > end_date {
             continue;
         }
@@ -198,21 +194,11 @@ pub(crate) async fn load_daily_study_bars(
             d,
             OhlcvBar {
                 date: d,
-                open: Decimal::from_f64_retain(bar.open())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                high: Decimal::from_f64_retain(bar.high())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                low: Decimal::from_f64_retain(bar.low())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                close: Decimal::from_f64_retain(bar.close())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                volume: Decimal::from_f64_retain(bar.volume())
-                    .unwrap_or_default()
-                    .round_dp(2),
+                open: bar.open.value(),
+                high: bar.high.value(),
+                low: bar.low.value(),
+                close: bar.close.value(),
+                volume: bar.volume.value(),
                 dividend: dividends.get(&d).copied().unwrap_or(Decimal::ZERO),
                 split_factor: splits.get(&d).copied().unwrap_or(Decimal::ZERO),
             },
@@ -271,7 +257,7 @@ pub(crate) async fn load_intraday_study_bars(
     let ist_offset = FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
     let mut dedup: BTreeMap<(NaiveDate, u16), IntradayBar> = BTreeMap::new();
     for bar in raw_bars {
-        let dt_ist = bar.ts_event().to_datetime().with_timezone(&ist_offset);
+        let dt_ist = bar.timestamp.with_timezone(&ist_offset);
         let d = dt_ist.date_naive();
         if d < start_date || d > end_date {
             continue;
@@ -282,21 +268,11 @@ pub(crate) async fn load_intraday_study_bars(
             IntradayBar {
                 date: d,
                 minute_of_day,
-                open: Decimal::from_f64_retain(bar.open())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                high: Decimal::from_f64_retain(bar.high())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                low: Decimal::from_f64_retain(bar.low())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                close: Decimal::from_f64_retain(bar.close())
-                    .unwrap_or_default()
-                    .round_dp(4),
-                volume: Decimal::from_f64_retain(bar.volume())
-                    .unwrap_or_default()
-                    .round_dp(2),
+                open: bar.open.value(),
+                high: bar.high.value(),
+                low: bar.low.value(),
+                close: bar.close.value(),
+                volume: bar.volume.value(),
             },
         );
     }
@@ -2926,11 +2902,7 @@ impl StudyReader for FeedStudyReader {
         let ist_offset = FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
         let mut dedup_bars: BTreeMap<NaiveDate, OhlcvBar> = BTreeMap::new();
         for bar in raw_bars {
-            let d = bar
-                .ts_event()
-                .to_datetime()
-                .with_timezone(&ist_offset)
-                .date_naive();
+            let d = bar.timestamp.with_timezone(&ist_offset).date_naive();
             if d < start || d > end {
                 continue;
             }
@@ -2938,21 +2910,11 @@ impl StudyReader for FeedStudyReader {
                 d,
                 OhlcvBar {
                     date: d,
-                    open: Decimal::from_f64_retain(bar.open())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    high: Decimal::from_f64_retain(bar.high())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    low: Decimal::from_f64_retain(bar.low())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    close: Decimal::from_f64_retain(bar.close())
-                        .unwrap_or_default()
-                        .round_dp(4),
-                    volume: Decimal::from_f64_retain(bar.volume())
-                        .unwrap_or_default()
-                        .round_dp(2),
+                    open: bar.open.value(),
+                    high: bar.high.value(),
+                    low: bar.low.value(),
+                    close: bar.close.value(),
+                    volume: bar.volume.value(),
                     dividend: Decimal::ZERO,
                     split_factor: Decimal::ZERO,
                 },

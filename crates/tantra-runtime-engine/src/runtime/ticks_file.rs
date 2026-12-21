@@ -19,10 +19,11 @@ use crate::runtime::market_feed::{
     InMemoryTickReader, ParquetBarSource, ParquetTickStore, TICK_DIR, write_tick_file,
 };
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use tantra_agent_analytics::RoundTrip;
-use tantra_core::{Exchange, FillReport, InstrumentId};
+use tantra_core::{Exchange, FillReport, InstrumentId, Price};
 use tantra_market_compute::finance::india::exchange::resolve_instrument;
 
 /// The only NDJSON ticks format version supported by this build (ADR 0030).
@@ -191,10 +192,10 @@ pub struct ParquetBarsSummary {
     pub qualified_instrument: String,
     /// Number of bars loaded.
     pub bar_count: usize,
-    /// First bar `(ts_event, close)` when non-empty.
-    pub first: Option<(UnixNanos, f64)>,
-    /// Last bar `(ts_event, close)` when non-empty.
-    pub last: Option<(UnixNanos, f64)>,
+    /// First bar `(timestamp, close)` when non-empty.
+    pub first: Option<(DateTime<Utc>, Price)>,
+    /// Last bar `(timestamp, close)` when non-empty.
+    pub last: Option<(DateTime<Utc>, Price)>,
 }
 
 /// Resolves `symbol` / `exchange`, verifies `.parquet` extension, and loads a summary of bars.
@@ -214,8 +215,8 @@ pub fn load_parquet_bars_summary(
         bail!("unsupported source extension: {source} (expected .parquet)");
     };
 
-    let first = bars.first().map(|b| (b.ts_event(), b.close()));
-    let last = bars.last().map(|b| (b.ts_event(), b.close()));
+    let first = bars.first().map(|b| (b.timestamp, b.close));
+    let last = bars.last().map(|b| (b.timestamp, b.close));
     Ok(ParquetBarsSummary {
         qualified_instrument,
         bar_count: bars.len(),

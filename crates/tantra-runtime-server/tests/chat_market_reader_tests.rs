@@ -23,8 +23,7 @@ use tantra_runtime_server::market_feed::ports::{
     BarReader, BarRequest, DepthSnapshot, InstrumentMaster, PortError as FeedPortError, QuoteReader,
 };
 use tantra_runtime_server::market_feed::wire::{
-    AggressorSide, Bar, BarAggregation, BarSpecification, BarType, Instrument, PriceType,
-    QuoteTick, TradeId, TradeTick, UnixNanos,
+    AggressorSide, Instrument, QuoteTick, TradeId, TradeTick, UnixNanos,
 };
 use tempfile::tempdir;
 
@@ -42,7 +41,7 @@ fn reliance() -> InstrumentId {
 struct FakeFeed {
     instruments: Vec<Instrument>,
     quote: Option<QuoteTick>,
-    bars: Vec<Bar>,
+    bars: Vec<tantra_core::Bar>,
 }
 
 #[async_trait::async_trait]
@@ -104,7 +103,10 @@ impl QuoteReader for FakeFeed {
 
 #[async_trait::async_trait]
 impl BarReader for FakeFeed {
-    async fn read_bars(&self, _request: &BarRequest) -> Result<Vec<Bar>, FeedPortError> {
+    async fn read_bars(
+        &self,
+        _request: &BarRequest,
+    ) -> Result<Vec<tantra_core::Bar>, FeedPortError> {
         Ok(self.bars.clone())
     }
 }
@@ -119,47 +121,46 @@ fn reader_over(feed: FakeFeed, risk_engine: RiskEngine) -> FeedMarketReader {
     )
 }
 
-fn daily_bar(hour: u32, close: f64, volume: f64) -> Bar {
-    let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
-    let bar_type = BarType::new(reliance(), spec);
-    Bar::new(
-        bar_type,
-        close,
-        close,
-        close,
-        close,
-        volume,
-        ts(hour),
-        ts(hour),
+fn core_bar(
+    at: chrono::DateTime<Utc>,
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: f64,
+) -> tantra_core::Bar {
+    let px = |v: f64| Price::try_new(Decimal::from_f64_retain(v).unwrap()).unwrap();
+    tantra_core::Bar::try_new(
+        reliance(),
+        tantra_core::Timeframe::D1,
+        px(open),
+        px(high),
+        px(low),
+        px(close),
+        Quantity::try_new(Decimal::from_f64_retain(volume).unwrap()).unwrap(),
+        at,
     )
+    .unwrap()
+}
+
+fn daily_bar(hour: u32, close: f64, volume: f64) -> tantra_core::Bar {
+    core_bar(ts(hour).to_datetime(), close, close, close, close, volume)
 }
 
 /// `n` synthetic daily bars on consecutive days starting 2026-01-01 with strictly rising
 /// closes (`close = start_close + i`, `high = close + 1`, `low = close - 1`), so a 20-SMA
 /// trend over them classifies `trending_bull`.
-fn rising_bars(n: usize, start_close: f64) -> Vec<Bar> {
-    let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
+fn rising_bars(n: usize, start_close: f64) -> Vec<tantra_core::Bar> {
     let first = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
     (0..n)
         .map(|i| {
-            let ts = UnixNanos::from_datetime(
-                Utc.from_utc_datetime(
-                    &(first + chrono::Days::new(i as u64))
-                        .and_hms_opt(10, 0, 0)
-                        .unwrap(),
-                ),
+            let at = Utc.from_utc_datetime(
+                &(first + chrono::Days::new(i as u64))
+                    .and_hms_opt(10, 0, 0)
+                    .unwrap(),
             );
             let close = start_close + i as f64;
-            Bar::new(
-                BarType::new(reliance(), spec),
-                close,
-                close + 1.0,
-                close - 1.0,
-                close,
-                1_000.0,
-                ts,
-                ts,
-            )
+            core_bar(at, close, close + 1.0, close - 1.0, close, 1_000.0)
         })
         .collect()
 }
@@ -346,20 +347,9 @@ async fn oi_buildup_reads_real_store_and_bars() {
 
     // Daily bars on the same dates with rising closes (fixed-2026-01-05 `ts(hour)`
     // timestamps would fall outside [today-5, today], so build today-based ones).
-    let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
     let bar_at = |date: chrono::NaiveDate, close: f64| {
-        let ts =
-            UnixNanos::from_datetime(Utc.from_utc_datetime(&date.and_hms_opt(10, 0, 0).unwrap()));
-        Bar::new(
-            BarType::new(reliance(), spec),
-            close,
-            close,
-            close,
-            close,
-            1_000.0,
-            ts,
-            ts,
-        )
+        let at = Utc.from_utc_datetime(&date.and_hms_opt(10, 0, 0).unwrap());
+        core_bar(at, close, close, close, close, 1_000.0)
     };
     let bars = vec![
         bar_at(day2, 100.0),

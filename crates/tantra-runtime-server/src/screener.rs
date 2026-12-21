@@ -7,8 +7,6 @@
 use std::sync::Arc;
 
 use axum::{extract::State, response::Response};
-use tantra_core::rust_decimal::Decimal;
-use tantra_core::{Bar, Price, Quantity};
 use tantra_runtime_api::wire::{BarAggregation, BarSpecification, PriceType};
 use tantra_runtime_api::{ScreenerQuery, ScreenerResponse, ScreenerResultRow, check_scan_budget};
 use tantra_runtime_engine::runtime::market_feed::ports::BarRequest;
@@ -63,26 +61,6 @@ fn to_feed_spec(
     )
 }
 
-/// Converts an `f64`-valued feed bar (as read off the Parquet catalog) to the exact
-/// `Decimal`-valued [`Bar`] the pure screener evaluator (`tantra_runtime_api::screener`) is written
-/// against.
-fn to_core_bar(
-    bar: &tantra_runtime_engine::runtime::market_feed::wire::Bar,
-    interval: tantra_core::Timeframe,
-) -> Bar {
-    let to_decimal = |v: f64| Decimal::try_from(v).unwrap_or_default();
-    Bar {
-        instrument: bar.bar_type().instrument_id().clone(),
-        open: Price::try_new(to_decimal(bar.open())).unwrap_or(Price::ZERO),
-        high: Price::try_new(to_decimal(bar.high())).unwrap_or(Price::ZERO),
-        low: Price::try_new(to_decimal(bar.low())).unwrap_or(Price::ZERO),
-        close: Price::try_new(to_decimal(bar.close())).unwrap_or(Price::ZERO),
-        volume: Quantity::try_new(to_decimal(bar.volume())).unwrap_or(Quantity::ZERO),
-        timestamp: bar.ts_event().to_datetime(),
-        interval,
-    }
-}
-
 /// `GET /screener/scans`: the universe instruments passing the filter, in instrument-id order.
 ///
 /// An unknown instrument is a 404 and a metric a bar dataset cannot compute is a 422
@@ -98,14 +76,14 @@ pub(crate) async fn get_screener_scan(
         Ok(resolved) => resolved,
         Err(detail) => return unprocessable(detail),
     };
-    let Some(interval) =
-        tantra_runtime_engine::runtime::market_feed::core_interval(to_feed_spec(resolved.spec))
-    else {
+    if tantra_runtime_engine::runtime::market_feed::core_interval(to_feed_spec(resolved.spec))
+        .is_none()
+    {
         return unprocessable(tantra_runtime_api::ErrorDetail::new(
             tantra_runtime_api::ErrorCode::ValidationInvalidRequest,
             "screener timeframe has no core timeframe equivalent",
         ));
-    };
+    }
     let mut rows: Vec<ScreenerResultRow> = Vec::new();
     let mut bars_read = 0usize;
     let mut next_cursor: Option<String> = None;
@@ -141,8 +119,7 @@ pub(crate) async fn get_screener_scan(
         if let Err(detail) = check_scan_budget(bars_read) {
             return unprocessable(detail);
         }
-        let core_bars: Vec<Bar> = bars.iter().map(|b| to_core_bar(b, interval)).collect();
-        match resolved.evaluate(id, &core_bars) {
+        match resolved.evaluate(id, &bars) {
             Ok(Some(row)) => {
                 if rows.len() == resolved.limit {
                     // One match past the page proves there is a next page.
