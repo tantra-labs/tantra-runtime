@@ -8,14 +8,17 @@ use tantra_core::{
     Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderStatus, OrderType, Price,
     Quantity, TimeInForce,
 };
-use tantra_runtime_persistence::{Database, FillStore, OrderStore, migrate};
+use tantra_runtime_persistence::{
+    Database, FillStore, FillStoreError, OrderStore, PortfolioEventKind, PortfolioEventStore,
+    migrate,
+};
 
 async fn setup() -> Database {
     let db = Database::connect("sqlite::memory:")
         .await
         .expect("connect sqlite::memory:");
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=15).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=18).collect::<Vec<i64>>());
     db
 }
 
@@ -206,8 +209,11 @@ async fn fills_for_order_returns_inserted_fills_in_order() {
     assert_eq!(persisted[1].trade_id, "T-11");
     assert_eq!(persisted[0].id, f1.id);
     assert_eq!(persisted[1].id, f2.id);
+    // `fill_report` stamps every fill with ts(1002); insert time is separate.
     assert_eq!(persisted[0].executed_at, ts(1002));
-    assert_eq!(persisted[1].executed_at, ts(1003));
+    assert_eq!(persisted[1].executed_at, ts(1002));
+    assert_eq!(persisted[0].created_at, ts(1002));
+    assert_eq!(persisted[1].created_at, ts(1003));
 
     // Lookups by trade id.
     assert!(fills.get_by_trade_id("T-10").await.unwrap().is_some());
@@ -320,4 +326,187 @@ async fn fill_before_ack_promotes_pending_new_to_filled() {
             .await
             .is_err()
     );
+}
+
+fn fill_at(
+    fill_id: &str,
+    client_order_id: uuid::Uuid,
+    qty: u64,
+    price: &str,
+    secs: i64,
+    side: OrderSide,
+) -> FillReport {
+    let mut f = fill_report(fill_id, client_order_id, qty, price, "algo-x");
+    f.timestamp = ts(secs);
+    f.side = side;
+    f
+}
+
+#[tokio::test]
+async fn executed_at_is_the_fill_timestamp_not_the_insert_time() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+    let req = sample_request("algo-ts");
+    orders.upsert(&req, ts(1000)).await.unwrap();
+    let f = fill_at(
+        "T-TS",
+        req.client_order_id.as_uuid(),
+        10,
+        "100",
+        5000,
+        OrderSide::Buy,
+    );
+    let stored = fills.insert(&f, "{}", ts(9000)).await.unwrap();
+    assert_eq!(stored.executed_at, ts(5000));
+    assert_eq!(stored.created_at, ts(9000));
+}
+
+#[tokio::test]
+async fn trade_id_owned_by_another_order_is_a_conflict_and_changes_nothing() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+    let a = sample_request("algo-a");
+    let b = sample_request("algo-b");
+    orders.upsert(&a, ts(1000)).await.unwrap();
+    orders.upsert(&b, ts(1000)).await.unwrap();
+    fills
+        .insert(
+            &fill_at(
+                "T-DUP",
+                a.client_order_id.as_uuid(),
+                10,
+                "100",
+                2000,
+                OrderSide::Buy,
+            ),
+            "{}",
+            ts(2001),
+        )
+        .await
+        .unwrap();
+    let before_a = orders
+        .get_by_client_order_id(&a.client_order_id.to_string())
+        .await
+        .unwrap();
+    let before_b = orders
+        .get_by_client_order_id(&b.client_order_id.to_string())
+        .await
+        .unwrap();
+
+    let err = fills
+        .insert(
+            &fill_at(
+                "T-DUP",
+                b.client_order_id.as_uuid(),
+                100,
+                "100",
+                2002,
+                OrderSide::Buy,
+            ),
+            "{}",
+            ts(2003),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, FillStoreError::TradeIdConflict { ref trade_id, .. } if trade_id == "T-DUP")
+    );
+
+    assert_eq!(
+        orders
+            .get_by_client_order_id(&a.client_order_id.to_string())
+            .await
+            .unwrap(),
+        before_a
+    );
+    assert_eq!(
+        orders
+            .get_by_client_order_id(&b.client_order_id.to_string())
+            .await
+            .unwrap(),
+        before_b
+    );
+    // Same order replay stays idempotent.
+    fills
+        .insert(
+            &fill_at(
+                "T-DUP",
+                a.client_order_id.as_uuid(),
+                10,
+                "100",
+                2000,
+                OrderSide::Buy,
+            ),
+            "{}",
+            ts(2004),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn missing_from_portfolio_log_filters_orders_and_honours_cursor() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+    let events = PortfolioEventStore::new(&db);
+    let mine = sample_request("algo-m");
+    let theirs = sample_request("algo-t").with_client_id("someone-else");
+    orders.upsert(&mine, ts(1000)).await.unwrap();
+    orders.upsert(&theirs, ts(1000)).await.unwrap();
+    let m = mine.client_order_id.as_uuid();
+    let t = theirs.client_order_id.as_uuid();
+
+    let f1 = fill_at("M-1", m, 10, "100.5", 2001, OrderSide::Buy);
+    let f2 = fill_at("M-2", m, 20, "101.25", 2002, OrderSide::Sell);
+    let f3 = fill_at("T-1", t, 5, "50", 2003, OrderSide::Buy);
+    let f4 = fill_at("M-3", m, 30, "102", 2004, OrderSide::Buy);
+    let mut ids = Vec::new();
+    for f in [&f1, &f2, &f3, &f4] {
+        ids.push(fills.insert(f, "{}", ts(3000)).await.unwrap().id);
+    }
+
+    let all = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", 0, 10)
+        .await
+        .unwrap();
+    let got: Vec<&str> = all.iter().map(|(_, f)| f.fill_id.as_str()).collect();
+    assert_eq!(got, ["M-1", "M-2", "M-3"]);
+    assert_eq!(all[0].0, ids[0]);
+    let first = &all[0].1;
+    assert_eq!(first.price.value(), dec!(100.5));
+    assert_eq!(first.quantity.value(), dec!(10));
+    assert_eq!(first.side, OrderSide::Buy);
+    assert_eq!(first.timestamp, ts(2001));
+    assert_eq!(first.client_order_id.as_uuid(), m);
+    assert_eq!(all[1].1.side, OrderSide::Sell);
+    assert_eq!(all[1].1.price.value(), dec!(101.25));
+
+    // Cursor and limit.
+    let after = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", ids[0], 1)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].1.fill_id, "M-2");
+
+    // A logged fill is skipped, for that scope only.
+    let key = format!("{m}:M-2");
+    events
+        .append("scope", PortfolioEventKind::Fill, Some(&key), &f2)
+        .await
+        .unwrap();
+    let rest = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", 0, 10)
+        .await
+        .unwrap();
+    let got: Vec<&str> = rest.iter().map(|(_, f)| f.fill_id.as_str()).collect();
+    assert_eq!(got, ["M-1", "M-3"]);
+    let other = fills
+        .missing_from_portfolio_log("client-retail-01", "other", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(other.len(), 3);
 }

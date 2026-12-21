@@ -220,3 +220,26 @@ async fn fees_are_restored_from_the_breakdown_and_unparsed_rows_counted() {
     assert_eq!(entry.exec_ids().len(), 2);
     assert_eq!(restored.fills_without_fee_breakdown, 1);
 }
+
+#[tokio::test]
+async fn pending_new_orders_without_broker_id_are_listed_as_unacknowledged() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    // Dispatched, outcome never learned: pending_new, no broker id.
+    orders
+        .upsert(&request(10, 5), ts(1_000))
+        .await
+        .expect("upsert");
+    // Acknowledged: has a broker id and is not unacknowledged.
+    place(&db, 11, 5, "ACKED", &[], 0).await;
+
+    let restored = restore_oms(&db, ts(0), 16).await.expect("restore");
+    assert_eq!(
+        restored.unacknowledged,
+        vec![(
+            ClientOrderId::from_uuid(Uuid::from_u128(10)),
+            ACCOUNT.to_string()
+        )]
+    );
+    assert_eq!(restored.seeds.len(), 1);
+}

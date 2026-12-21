@@ -93,6 +93,9 @@ pub struct RestoredOms {
     pub oms: OrderStateMachine,
     /// One seed per restored order that has a broker order id, in row order.
     pub seeds: Vec<KnownOrderSeed>,
+    /// Orders still `pending_new` with no broker order id, with their account
+    /// (`client_id`): the broker may or may not have accepted them.
+    pub unacknowledged: Vec<(ClientOrderId, String)>,
     /// Restored fills whose `fee_breakdown_json` did not parse as a
     /// [`FeeBreakdown`]; their fees are missing from `total_fees` /
     /// `total_commission`. Dedupe and quantities are unaffected.
@@ -124,6 +127,7 @@ pub async fn restore_oms(
     let mut restored = RestoredOms {
         oms: OrderStateMachine::new(),
         seeds: Vec::new(),
+        unacknowledged: Vec::new(),
         fills_without_fee_breakdown: 0,
     };
     for row in rows {
@@ -138,6 +142,10 @@ pub async fn restore_oms(
                 filled: entry.filled_quantity(),
                 average_price: entry.avg_fill_price(),
             });
+        } else if entry.state() == OrderStatus::PendingNew {
+            restored
+                .unacknowledged
+                .push((entry.client_order_id(), row.client_id.clone()));
         }
         restored.oms.register_order(entry)?;
     }

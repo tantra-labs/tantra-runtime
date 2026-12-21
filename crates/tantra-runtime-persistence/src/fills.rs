@@ -7,7 +7,8 @@ use crate::{Database, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::Row;
-use tantra_core::{FillReport, OrderSide};
+use std::str::FromStr;
+use tantra_core::{Exchange, FeeBreakdown, FillReport, InstrumentId, OrderSide, Price, Quantity};
 use thiserror::Error;
 
 /// Fill store errors.
@@ -19,6 +20,24 @@ pub enum FillStoreError {
     /// No fill matched the lookup key.
     #[error("fill not found: {0}")]
     NotFound(String),
+    /// The trade id is already stored against a different order.
+    #[error("trade id {trade_id} already belongs to order {existing_order}, not {incoming_order}")]
+    TradeIdConflict {
+        /// The conflicting trade id.
+        trade_id: String,
+        /// Client order id the stored fill belongs to.
+        existing_order: String,
+        /// Client order id of the rejected fill.
+        incoming_order: String,
+    },
+    /// A stored fill has a column that does not parse.
+    #[error("fill {trade_id}: unreadable `{field}` column")]
+    Corrupt {
+        /// Trade id of the unreadable fill.
+        trade_id: String,
+        /// The offending column.
+        field: &'static str,
+    },
 }
 
 /// Canonical SELECT projecting DECIMAL columns as TEXT (identical decoding
@@ -149,8 +168,9 @@ impl FillStore {
         fee_breakdown_json: &str,
         ts: DateTime<Utc>,
     ) -> Result<PersistedFill, FillStoreError> {
+        let incoming = fill.client_order_id.to_string();
         if let Some(existing) = self.get_by_trade_id(&fill.fill_id).await? {
-            return Ok(existing);
+            return same_order(existing, &fill.fill_id, &incoming);
         }
         let by_trade_id = format!("{SELECT_FILLS} WHERE trade_id = $1");
         with_executor!(&self.db, |ex| {
@@ -163,7 +183,7 @@ impl FillStore {
             if let Some(row) = existing {
                 let persisted = PersistedFill::from_row(&row)?;
                 tx.commit().await?;
-                return Ok(persisted);
+                return same_order(persisted, &fill.fill_id, &incoming);
             }
             sqlx::query(
                 "INSERT INTO fills (
@@ -183,10 +203,18 @@ impl FillStore {
             .bind(fee_breakdown_json)
             .bind(fill.algo_id.as_str())
             .bind(fill.client_id_str())
-            .bind(ts)
+            .bind(fill.timestamp)
             .bind(ts)
             .execute(&mut *tx)
             .await?;
+
+            // A racer may have stored this trade id for another order: leave
+            // every order untouched in that case (the transaction rolls back).
+            let row = sqlx::query(&by_trade_id)
+                .bind(&fill.fill_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let persisted = same_order(PersistedFill::from_row(&row)?, &fill.fill_id, &incoming)?;
 
             // Recompute the owning order's aggregates exactly in Decimal.
             let cid = fill.client_order_id.to_string();
@@ -245,14 +273,47 @@ impl FillStore {
                 .await?;
             }
 
-            let row = sqlx::query(&format!("{SELECT_FILLS} WHERE trade_id = $1"))
-                .bind(&fill.fill_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            let persisted = PersistedFill::from_row(&row)?;
             tx.commit().await?;
             Ok(persisted)
         })
+    }
+
+    /// Fills of `account`'s orders that its portfolio event log lacks, oldest first.
+    pub async fn missing_from_portfolio_log(
+        &self,
+        account: &str,
+        scope: &str,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, FillReport)>, FillStoreError> {
+        const MISSING_SQL: &str = "SELECT f.id AS id, f.trade_id AS trade_id, f.client_order_id AS client_order_id, \
+             f.broker_order_id AS broker_order_id, f.instrument AS instrument, f.side AS side, \
+             CAST(f.quantity AS TEXT) AS quantity, CAST(f.price AS TEXT) AS price, \
+             f.fee_breakdown_json AS fee_breakdown_json, f.algo_id AS algo_id, \
+             f.client_id AS client_id, f.executed_at AS executed_at, f.created_at AS created_at \
+             FROM fills f JOIN orders o ON o.client_order_id = f.client_order_id \
+             WHERE o.client_id = $1 AND f.id > $2 AND NOT EXISTS (\
+               SELECT 1 FROM portfolio_events e \
+               WHERE e.scope = $3 AND e.event_key = f.client_order_id || ':' || f.trade_id) \
+             ORDER BY f.id ASC LIMIT $4";
+        let rows = with_executor!(&self.db, |ex| {
+            sqlx::query(MISSING_SQL)
+                .bind(account)
+                .bind(after_id)
+                .bind(scope)
+                .bind(i64::from(limit))
+                .fetch_all(ex)
+                .await?
+                .iter()
+                .map(PersistedFill::from_row)
+                .collect::<Result<Vec<_>, sqlx::Error>>()
+        })?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.id;
+                to_fill_report(row, account).map(|r| (id, r))
+            })
+            .collect()
     }
 
     /// Look up a fill by its unique trade ID.
@@ -271,4 +332,70 @@ impl FillStore {
         })?;
         Ok(row)
     }
+}
+
+/// Return `existing` only when it belongs to the incoming order.
+fn same_order(
+    existing: PersistedFill,
+    trade_id: &str,
+    incoming: &str,
+) -> Result<PersistedFill, FillStoreError> {
+    if existing.client_order_id == incoming {
+        Ok(existing)
+    } else {
+        Err(FillStoreError::TradeIdConflict {
+            trade_id: trade_id.to_string(),
+            existing_order: existing.client_order_id,
+            incoming_order: incoming.to_string(),
+        })
+    }
+}
+
+/// Rebuild the domain fill from a stored row; any unparseable field is `Corrupt`.
+fn to_fill_report(row: PersistedFill, account: &str) -> Result<FillReport, FillStoreError> {
+    let corrupt = |field| FillStoreError::Corrupt {
+        trade_id: row.trade_id.clone(),
+        field,
+    };
+    let uuid =
+        uuid::Uuid::parse_str(&row.client_order_id).map_err(|_| corrupt("client_order_id"))?;
+    let (exchange, symbol) = row
+        .instrument
+        .split_once(':')
+        .ok_or_else(|| corrupt("instrument"))?;
+    let exchange = Exchange::from_str(exchange).map_err(|_| corrupt("instrument"))?;
+    let instrument = InstrumentId::try_new(exchange, symbol).map_err(|_| corrupt("instrument"))?;
+    let side = parse_side(&row.side).ok_or_else(|| corrupt("side"))?;
+    let quantity = row
+        .quantity
+        .parse::<Decimal>()
+        .ok()
+        .and_then(|d| Quantity::try_new(d).ok())
+        .ok_or_else(|| corrupt("quantity"))?;
+    let price = row
+        .price
+        .parse::<Decimal>()
+        .ok()
+        .and_then(|d| Price::try_new(d).ok())
+        .ok_or_else(|| corrupt("price"))?;
+    let mut report = FillReport::new(
+        row.trade_id.clone(),
+        row.broker_order_id.clone().unwrap_or_default(),
+        uuid,
+        instrument,
+        side,
+        price,
+        quantity,
+        row.algo_id.as_str(),
+        row.executed_at,
+        account,
+    );
+    report.client_id = Some(account.to_string());
+    if let Ok(b) = serde_json::from_str::<FeeBreakdown>(&row.fee_breakdown_json) {
+        if let Ok(total) = b.total() {
+            report.fee = total;
+        }
+        report.fee_breakdown = Some(b);
+    }
+    Ok(report)
 }
