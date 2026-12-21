@@ -16,7 +16,7 @@
 
 ### Next step (this repo), in suggested order
 
-1. **0058** remainder, in this order: persistent performance journal (memory-only today, lost on restart); fee legs in the fill journal where the broker reports a breakdown (never book estimates as fact); (f) legacy f64 `Bar`, starting in `tantra-market-store::wire`. Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
+1. **0058** remainder, in this order: performance journal (`/trade-journal/*` answers 503 in a running server: no code calls `with_journal_store`, and nothing feeds it closed trades; it needs a store, a source of trades and to be switched on); fee legs in the fill journal where the broker reports a breakdown (never book estimates as fact); (f) legacy f64 `Bar`, starting in `tantra-market-store::wire`. Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
 2. **0053** remainder, once the operator has chosen a broker.
 
 ## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29

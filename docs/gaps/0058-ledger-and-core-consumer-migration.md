@@ -20,7 +20,7 @@
 
 - (d) remainder:
   - Demerger: no runtime code adjusts lots, so `adjust_lot_for_demerger_with_policy` has no caller. Needs `tantra-ledger` 0021 / `tantra-core` 0017 and a price source for `CashInLieu`.
-  - Performance journal: `archive_closed_trades_before` / `archive_notes_before` are not called. That store is memory-only and read by the metrics endpoints, so archiving would remove trades from the user's own statistics. Needs a persistent journal store first.
+  - Performance journal: `archive_closed_trades_before` / `archive_notes_before` are not called. That store is memory-only and read by the metrics endpoints, so archiving would remove trades from the user's own statistics. Needs a persistent journal store first. Beyond that, no server enables the journal (`with_journal_store` is called only by tests, so `/trade-journal/*` answers 503) and nothing adds closed trades: `SharedLedger::match_lots` returns the matched lots, but they are not turned into `ClosedTrade`s. `POST /trade-journal/accounts` also refuses a missing `starting_balance`, which its DTO marks optional, and records every balance as INR.
   - `PortfolioActor` journals principal and realized PnL only (no fee legs; fees are not charged to cash either) and books every holding as Delivery.
   - An opening fill at price zero (free allotment) has no legs to post and is refused; it needs a corporate-action path.
   - The Postgres side of migration 017 / `DayEndArchiveStore` has not been run against a real server.
