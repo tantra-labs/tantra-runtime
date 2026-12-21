@@ -12,7 +12,7 @@ Crate doc: *"Research-live parity event-driven backtesting engine"*.
 - Enforce the canonical event chain `MarketEvent → SignalEvent → OrderEvent → FillEvent`
   deterministically (no wall clock; every timestamp comes from the event).
 - Simulate Indian microstructure: statutory taxes/brokerage via
-  `tantra_ledger_journal::TaxCalculator`, double-entry journaling via `post_transaction`,
+  `tantra_ledger_journal::TaxCalculator`, double-entry journaling via `Transaction::try_new`,
   FIFO position/PnL via `tantra_ledger_portfolio::AccountState`, ICCL T+1 Demat settlement &
   margin holdbacks via `ClearingCalendar`/`DematHoldings`/`SettlementEngine`, optional L2 depth
   simulation with latency, slippage, participation caps, adverse fills, and SEBI MIS 15:20
@@ -148,7 +148,7 @@ next trading day → assemble `BacktestResult`.
 - **Statutory taxes**: `TaxCalculator::compute_charges(side, product_type, exchange, price,
   qty, is_first_sell)` — the STT first-sell flag is per scrip per day; `total_fees.add_assign`.
 - **Deterministic fill id**: `"{client_order_id}-{fill_seq}"` (no random v4).
-- **Double-entry ledger**: balanced `Transaction` posted via `post_transaction` — Buy debits
+- **Double-entry ledger**: balanced `Transaction` built via `Transaction::try_new` — Buy debits
   `Assets:Holdings:EquityDelivery` + `Expenses:Brokerage` + `Expenses:Taxes:{STT, StampDuty,
   GST}` + `Expenses:ExchangeFees` (exchange + SEBI + DP), credits `Assets:Cash:BrokerAccount`;
   Sell debits cash + expenses, credits holdings + `Liabilities:MarginPayable` (fees).
@@ -221,7 +221,7 @@ strategy).
 `tantra-core` (types, `BarReader`, `TradingCalendar`, sizing ports), `tantra-risk`
 (`RiskEngine`), `tantra-ledger-portfolio` (`AccountState`, `ClearingCalendar`, `DematHoldings`,
 `SettlementEngine`), `tantra-ledger-journal` (`ProductType`, `TaxBreakdown`, `TaxCalculator`,
-`Transaction`, `post_transaction`), `tantra-runtime-engine` (`strategy`) (`Strategy`, `StrategyRunner`,
+`Transaction`), `tantra-runtime-engine` (`strategy`) (`Strategy`, `StrategyRunner`,
 `LedgerContext`), `arrow`/`parquet` (catalog), `rust_decimal`, `chrono`, `serde`, `uuid`,
 `tracing`, `tokio`. Dev: `tempfile` (synthetic catalogs), `tantra-agent` (deterministic
 LLM-prompt replay test).
