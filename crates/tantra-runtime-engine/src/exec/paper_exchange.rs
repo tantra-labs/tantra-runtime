@@ -785,3 +785,14 @@ pub fn shared_account_id_for(owner: &str) -> AccountId {
         AccountId::from(format!("{REST_ALGO_ID}:{owner}"))
     }
 }
+
+/// The owner whose paper account is `account_id`: the inverse of [`shared_account_id_for`].
+/// `None` for an account that is not a paper account of the order routes.
+pub fn owner_of_shared_account(account_id: &AccountId) -> Option<&str> {
+    let rest = account_id.0.strip_prefix(REST_ALGO_ID)?;
+    if rest.is_empty() {
+        Some(crate::portfolio::profile_store::DEFAULT_USER_ID)
+    } else {
+        rest.strip_prefix(':')
+    }
+}

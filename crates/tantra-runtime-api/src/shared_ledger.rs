@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_core::{
     AccountId, AlgoId, ClientOrderId, FillReport, InstrumentId, Money, OrderSide, PositionSide,
@@ -55,6 +56,53 @@ pub struct ClosedLotEntry {
     pub is_long_term: bool,
     /// Fill timestamp that matched the lot away.
     pub matched_at: DateTime<Utc>,
+    /// Timestamp of the fill that opened the lot.
+    pub opened_at: DateTime<Utc>,
+    /// The matched quantity's share of the opening and the closing fill's fees.
+    pub fees: Money,
+}
+
+/// Receives closed lots as [`SharedLedger::record_fill`] matches them.
+///
+/// Called on the order path, after the ledger's own locks are released but possibly under the
+/// caller's (the paper exchange holds its locks while draining fills), so an implementation must
+/// not block and must not call back into the exchange.
+pub trait ClosedLotSink: Send + Sync {
+    /// `lots` were closed in `account` by one fill, in FIFO order; never empty.
+    fn lots_closed(&self, account: &AccountId, lots: &[ClosedLotEntry]);
+}
+
+/// A quantity and the fee still to be shared out over it.
+#[derive(Debug, Clone, Copy)]
+struct FeePool {
+    quantity: Decimal,
+    fee: Decimal,
+}
+
+impl FeePool {
+    fn new(quantity: Decimal, fee: Decimal) -> Self {
+        Self { quantity, fee }
+    }
+
+    /// Takes the share of `quantity`, rounded to 4 decimals. The part that exhausts the pool
+    /// takes what is left, so the shares add up to the whole fee.
+    fn take(&mut self, quantity: Decimal) -> Decimal {
+        let share = if quantity >= self.quantity {
+            self.fee
+        } else {
+            (self.fee * quantity / self.quantity).round_dp(4)
+        };
+        self.quantity -= quantity;
+        self.fee -= share;
+        share
+    }
+}
+
+/// What a matched lot does not say about the fill that opened it.
+#[derive(Debug, Clone, Copy)]
+struct LotOpening {
+    opened_at: DateTime<Utc>,
+    fees: FeePool,
 }
 
 /// Thread-safe shared handle over the four in-memory ledger repositories plus the
@@ -68,6 +116,9 @@ pub struct SharedLedger {
     orders: Arc<Mutex<InMemoryOrderRepository>>,
     ledger: Arc<Mutex<InMemoryLedgerRepository>>,
     closed_lots: Arc<Mutex<HashMap<AccountId, Vec<ClosedLotEntry>>>>,
+    /// Per open lot, keyed by account and lot id; dropped when the lot is fully closed.
+    openings: Arc<Mutex<HashMap<(AccountId, String), LotOpening>>>,
+    closed_lot_sink: Option<Arc<dyn ClosedLotSink>>,
 }
 
 impl Default for SharedLedger {
@@ -87,7 +138,17 @@ impl SharedLedger {
                 tantra_core::Currency::Inr,
             ))),
             closed_lots: Arc::new(Mutex::new(HashMap::new())),
+            openings: Arc::new(Mutex::new(HashMap::new())),
+            closed_lot_sink: None,
         }
+    }
+
+    /// The same ledger, reporting every closed lot to `sink`. Handles cloned earlier share the
+    /// data but do not report.
+    #[must_use]
+    pub fn with_closed_lot_sink(mut self, sink: Arc<dyn ClosedLotSink>) -> Self {
+        self.closed_lot_sink = Some(sink);
+        self
     }
 
     /// Records (creates or updates) one account, e.g. the default REST account the order flow
@@ -121,6 +182,7 @@ impl SharedLedger {
             .positions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let mut newly_closed = Vec::new();
         match fill.side {
             OrderSide::Buy => {
                 let lot = TaxLot {
@@ -135,29 +197,66 @@ impl SharedLedger {
                     created_at: fill.timestamp,
                 };
                 let _ = positions.save_lot(&account_id, &lot);
+                self.openings
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(
+                        (account_id.clone(), lot.lot_id.to_string()),
+                        LotOpening {
+                            opened_at: fill.timestamp,
+                            fees: FeePool::new(fill.quantity.value(), fill.fee.amount()),
+                        },
+                    );
             }
             OrderSide::Sell => {
                 let matched = positions.match_lots(fill).unwrap_or_default();
-                if !matched.is_empty() {
-                    let mut closed = self
-                        .closed_lots
+                let mut openings = self.openings.lock().unwrap_or_else(PoisonError::into_inner);
+                // Shared over the whole fill: a part that closed no lot keeps its own share.
+                let mut exit_fees = FeePool::new(fill.quantity.value(), fill.fee.amount());
+                for m in matched {
+                    let quantity = m.matched_quantity.value();
+                    let key = (account_id.clone(), m.lot_id.to_string());
+                    let (opened_at, entry_fee) = match openings.get_mut(&key) {
+                        Some(opening) => {
+                            let fee = opening.fees.take(quantity);
+                            let opened_at = opening.opened_at;
+                            if opening.fees.quantity <= Decimal::ZERO {
+                                openings.remove(&key);
+                            }
+                            (opened_at, fee)
+                        }
+                        // A lot saved through `PositionRepository::save_lot` has no opening fill;
+                        // its holding period is all that is known.
+                        None => (
+                            fill.timestamp - chrono::Duration::days(m.holding_period_days),
+                            Decimal::ZERO,
+                        ),
+                    };
+                    newly_closed.push(ClosedLotEntry {
+                        instrument: fill.instrument.clone(),
+                        lot_id: key.1,
+                        matched_quantity: m.matched_quantity,
+                        entry_price: m.entry_price,
+                        exit_price: m.exit_price,
+                        fees: Money::new(
+                            entry_fee + exit_fees.take(quantity),
+                            m.realized_pnl.currency(),
+                        ),
+                        realized_pnl: m.realized_pnl,
+                        holding_period_days: m.holding_period_days,
+                        is_long_term: m.is_long_term,
+                        matched_at: fill.timestamp,
+                        opened_at,
+                    });
+                }
+                drop(openings);
+                if !newly_closed.is_empty() {
+                    self.closed_lots
                         .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    let history = closed.entry(account_id.clone()).or_default();
-                    let ts = fill.timestamp;
-                    for m in matched {
-                        history.push(ClosedLotEntry {
-                            instrument: fill.instrument.clone(),
-                            lot_id: m.lot_id.to_string(),
-                            matched_quantity: m.matched_quantity,
-                            entry_price: m.entry_price,
-                            exit_price: m.exit_price,
-                            realized_pnl: m.realized_pnl,
-                            holding_period_days: m.holding_period_days,
-                            is_long_term: m.is_long_term,
-                            matched_at: ts,
-                        });
-                    }
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .entry(account_id.clone())
+                        .or_default()
+                        .extend(newly_closed.iter().cloned());
                 }
             }
         }
@@ -177,6 +276,12 @@ impl SharedLedger {
                 ..account
             };
             let _ = accounts.save_account(&updated);
+        }
+        drop(accounts);
+        if let Some(sink) = &self.closed_lot_sink
+            && !newly_closed.is_empty()
+        {
+            sink.lots_closed(&account_id, &newly_closed);
         }
     }
 
