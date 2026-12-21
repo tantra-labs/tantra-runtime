@@ -3,7 +3,13 @@
 **Date**: 2026-12-21 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: gaps 0053, 0036, 0029, 2026-12-21
+## Latest Batch: gap 0058 (d) trade journal and fee entries, 2026-12-21
+
+- **Trade journal on** (plan 0016): with `TANTRA_DATABASE_URL` set, `/trade-journal/*` is stored in SQL (migration 019) and filled from closed paper trades by `TradeJournalWriter`; without it the routes still answer 503. Fixed on the way: optional `starting_balance`, balance currency, annotations that no read returned, trade cursor.
+- **Fee entries**: the portfolio journal books each fill's reported fee, never an estimate. Live adapters report zero today.
+- Not run: the Postgres side of migration 019, and the server test binaries `caller_partitioning`, `auth_fail_closed`, `bootstrap`, `live_execution_serve`, `paper_orders_tests`, `route_registry` (6+ min each to build; run one at a time on an idle machine).
+
+## Prior batch: gaps 0053, 0036, 0029, 2026-12-21
 
 - **0036 closed** (`8edbab0`, `8734e7e`): portfolio event log (migration 018), written before each change; state and journal rebuilt from it.
 - **0053 built, no broker connected** (`3ea67c5`, `4ed1588`, `2ed072c`, `35ff2aa`, `ec8341c`, `09e1d67`): `LiveExecution` + `PreparedServer::with_live_execution`, off by default. Remainder in the gap doc: broker/credentials configuration, import of existing holdings, a watched trial.
@@ -16,7 +22,7 @@
 
 ### Next step (this repo), in suggested order
 
-1. **0058** remainder, in this order: performance journal (`/trade-journal/*` answers 503 in a running server: no code calls `with_journal_store`, and nothing feeds it closed trades; it needs a store, a source of trades and to be switched on); fee legs in the fill journal where the broker reports a breakdown (never book estimates as fact); (f) legacy f64 `Bar`, starting in `tantra-market-store::wire`. Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
+1. **0058** (f): legacy f64 `Bar`, starting in `tantra-market-store::wire`. Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
 2. **0053** remainder, once the operator has chosen a broker.
 
 ## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
