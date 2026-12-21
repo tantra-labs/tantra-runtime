@@ -275,6 +275,7 @@ fn restoring(db: &tantra_runtime_persistence::Database) -> (Supervisor, SharedRi
         archive_scope: "acct".into(),
         fill_notifiers: Default::default(),
         clock: Arc::new(Utc::now),
+        starts: Arc::new(tokio::sync::watch::Sender::new(0)),
     });
     let sup = Supervisor::spawn(
         || Some(Idle),

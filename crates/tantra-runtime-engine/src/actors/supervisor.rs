@@ -733,6 +733,10 @@ pub struct ExecutionRestore {
     pub fill_notifiers: HashMap<String, Arc<tokio::sync::Notify>>,
     /// Clock for the restore cutoff.
     pub clock: LiveClock,
+    /// Incremented on every (re)start of the execution actor. Messages the
+    /// previous actor had already taken are lost, so event pumps watch this and
+    /// re-seed their stream.
+    pub starts: Arc<watch::Sender<u64>>,
 }
 
 impl SupervisorConfig {
@@ -982,6 +986,7 @@ impl Supervisor {
                     let Some(r) = restore.clone() else {
                         return Some(tokio::spawn(async move { actor.run().await }));
                     };
+                    r.starts.send_modify(|n| *n += 1);
                     Some(tokio::spawn(async move {
                         let since = (r.clock)() - r.terminal_lookback;
                         let restored = match restore_oms(&r.db, since, r.max_orders).await {

@@ -209,6 +209,13 @@ pub enum ExecutionMsg {
         /// Number of orders still unresolved afterwards.
         reply_to: Option<oneshot::Sender<usize>>,
     },
+    /// Reply once everything queued before this message is applied, after
+    /// retrying unsaved fills. Zero means the database holds every applied
+    /// fill, so a stream may be re-seeded from it.
+    SyncFills {
+        /// Fills still not written to the database.
+        reply_to: oneshot::Sender<usize>,
+    },
     /// Request actor shutdown.
     Shutdown,
 }

@@ -17,6 +17,7 @@ pub mod account_router;
 pub mod broker_events;
 pub mod day_end;
 pub mod execution;
+pub mod live;
 pub mod market_data;
 pub mod messages;
 pub mod metrics;
@@ -36,6 +37,10 @@ pub use broker_events::{
 };
 pub use day_end::{DEFAULT_ORDER_RETENTION, DayEndReport, DayEndRolloverJob, run_day_end};
 pub use execution::ExecutionActor;
+pub use live::{
+    LiveAccount, LiveExecution, LiveExecutionConfig, LiveShutdownError, LiveStartError, Metering,
+    StreamFactory,
+};
 pub use market_data::{BackpressurePolicy, MarketDataActor, SharedSubscriptions};
 pub use messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PortfolioMsg, PositionSizingMsg, RiskMsg, StrategyMsg,

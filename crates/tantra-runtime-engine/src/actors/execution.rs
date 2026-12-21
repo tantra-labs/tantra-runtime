@@ -759,6 +759,7 @@ impl ExecutionActor {
             ExecutionMsg::GetOrder { .. } => "get_order",
             ExecutionMsg::ArchiveTerminalOrders { .. } => "archive_terminal_orders",
             ExecutionMsg::ResolveUnknownOrders { .. } => "resolve_unknown_orders",
+            ExecutionMsg::SyncFills { .. } => "sync_fills",
             ExecutionMsg::Shutdown => "shutdown",
         };
         let proc_span = span_actor_process_message("execution", msg_kind, None);
@@ -1024,6 +1025,11 @@ impl ExecutionActor {
                 if let Some(tx) = reply_to {
                     let _ = tx.send(remaining);
                 }
+            }
+
+            ExecutionMsg::SyncFills { reply_to } => {
+                self.flush_fill_retries().await;
+                let _ = reply_to.send(self.fill_retry.len());
             }
 
             ExecutionMsg::Shutdown => {}
