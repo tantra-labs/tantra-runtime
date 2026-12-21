@@ -172,7 +172,7 @@ async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<Inst
     for id in &ids {
         match state.quotes.read_quote(id, None).await {
             Ok(Some(quote)) => {
-                if let Some(mark) = mark_of(quote.bid_price(), quote.ask_price()) {
+                if let Some(mark) = quote.mark() {
                     marks.insert(id.clone(), mark);
                 }
             }
@@ -181,21 +181,6 @@ async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<Inst
         }
     }
     marks
-}
-
-/// Mid when both sides are finite and positive, else the positive side, else none.
-fn mark_of(bid: f64, ask: f64) -> Option<Decimal> {
-    let usable = |x: f64| x.is_finite() && x > 0.0;
-    // The single f64 -> Decimal boundary conversion (quote feed is f64-valued). Parse the
-    // shortest round-trip decimal text rather than `from_f64_retain`, which keeps the binary
-    // expansion (109.1 -> 109.0999999999999943...) and leaks float noise into market values.
-    let to_dec = |x: f64| x.to_string().parse::<Decimal>().ok();
-    match (usable(bid), usable(ask)) {
-        (true, true) => Some((to_dec(bid)? + to_dec(ask)?) / Decimal::TWO),
-        (true, false) => to_dec(bid),
-        (false, true) => to_dec(ask),
-        (false, false) => None,
-    }
 }
 
 /// Loads and values the caller's portfolio, or a response describing the failure.

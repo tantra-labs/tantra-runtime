@@ -18,6 +18,14 @@ use tantra_runtime_server::{
 };
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 fn id(sym: &str) -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, sym).unwrap()
 }
@@ -150,16 +158,21 @@ fn dec_of(v: &Value) -> Decimal {
     v.as_str().unwrap().parse().unwrap()
 }
 
-fn quote(state: &AppState, sym: &str, bid: f64, ask: f64) {
+fn quote(state: &AppState, sym: &str, bid: Decimal, ask: Decimal) {
     let ts = UnixNanos::from_datetime(chrono::Utc::now());
-    state
-        .live_quotes()
-        .unwrap()
-        .put_quote(QuoteTick::new(id(sym), bid, ask, 1.0, 1.0, ts, ts));
+    state.live_quotes().unwrap().put_quote(QuoteTick::new(
+        id(sym),
+        px(bid),
+        px(ask),
+        qty(dec!(1)),
+        qty(dec!(1)),
+        ts,
+        ts,
+    ));
 }
 
 /// An app over a file store holding portfolio `core`; AAA marks 110, BBB marks 40.
-async fn app_with_core(aaa: (f64, f64)) -> (axum::Router, tempfile::TempDir) {
+async fn app_with_core(aaa: (Decimal, Decimal)) -> (axum::Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     FilePortfolioStore::new(dir.path())
         .put("default", "core", 0, doc(dec!(1000)), chrono::Utc::now())
@@ -167,13 +180,13 @@ async fn app_with_core(aaa: (f64, f64)) -> (axum::Router, tempfile::TempDir) {
         .unwrap();
     let state = AppState::default().with_portfolios_dir(dir.path());
     quote(&state, "AAA", aaa.0, aaa.1);
-    quote(&state, "BBB", 39.0, 41.0);
+    quote(&state, "BBB", dec!(39), dec!(41));
     (api_router_with(state), dir)
 }
 
 #[tokio::test]
 async fn risk_weights_shorts_by_gross_exposure() {
-    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let (app, _dir) = app_with_core((dec!(109), dec!(111))).await;
     let (status, body) = call(&app, "GET", "/api/v2/portfolios/core/risk", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let d = data(&body);
@@ -199,7 +212,7 @@ async fn risk_weights_shorts_by_gross_exposure() {
 
 #[tokio::test]
 async fn impact_reports_delta_and_gate() {
-    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let (app, _dir) = app_with_core((dec!(109), dec!(111))).await;
     let buy = json!({"trades": [{"instrument": id("AAA"), "side": "BUY", "quantity": "5"}]});
     let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(buy)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -225,7 +238,7 @@ async fn impact_reports_delta_and_gate() {
 
 #[tokio::test]
 async fn impact_refusals() {
-    let (app, _dir) = app_with_core((109.0, 111.0)).await;
+    let (app, _dir) = app_with_core((dec!(109), dec!(111))).await;
     let reason = |b: &Value| {
         b.pointer("/error/context/reason")
             .or_else(|| b.pointer("/context/reason"))
@@ -278,7 +291,7 @@ async fn impact_refusals() {
 
 #[tokio::test]
 async fn concentration_report_uses_live_marks() {
-    let hhi_at = |aaa: (f64, f64)| async move {
+    let hhi_at = |aaa: (Decimal, Decimal)| async move {
         let dir = tempfile::tempdir().unwrap();
         FilePortfolioStore::new(dir.path())
             .put("default", "default", 0, doc(dec!(1000)), chrono::Utc::now())
@@ -286,14 +299,14 @@ async fn concentration_report_uses_live_marks() {
             .unwrap();
         let state = AppState::default().with_portfolios_dir(dir.path());
         quote(&state, "AAA", aaa.0, aaa.1);
-        quote(&state, "BBB", 39.0, 41.0);
+        quote(&state, "BBB", dec!(39), dec!(41));
         let app = api_router_with(state);
         let (status, body) = call(&app, "GET", "/api/v2/reports/concentration", None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         dec_of(&data(&body)["hhi"])
     };
-    let at_110 = hhi_at((109.0, 111.0)).await;
-    let at_200 = hhi_at((199.0, 201.0)).await;
+    let at_110 = hhi_at((dec!(109), dec!(111))).await;
+    let at_200 = hhi_at((dec!(199), dec!(201))).await;
     assert!(at_110 > Decimal::ZERO);
     assert_ne!(at_110, at_200);
 }

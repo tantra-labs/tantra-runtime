@@ -357,11 +357,11 @@ async fn build_live_leg(
 
     if let Some(live) = state.live_quotes() {
         if let Ok(Some(trade)) = live.read_trade_snapshot(&contract.instrument).await {
-            let last = to_dec(trade.last.price());
+            let last = trade.last.price().value();
             if last > Decimal::ZERO {
                 observed_trade_ltp = Some(last);
             }
-            let day_vol = to_dec(trade.day_volume);
+            let day_vol = trade.day_volume.value();
             if day_vol > Decimal::ZERO {
                 volume = Some(day_vol.round_dp(0));
             }
@@ -369,7 +369,7 @@ async fn build_live_leg(
         if let Some(ltp_val) = observed_trade_ltp
             && let Ok(Some(prev)) = live.read_fallback(&contract.instrument).await
         {
-            let prev_px = to_dec(prev.bid_price());
+            let prev_px = prev.bid_price().value();
             if prev_px > Decimal::ZERO {
                 ltp_change_pct =
                     Some((((ltp_val - prev_px) / prev_px) * Decimal::from(100)).round_dp(2));
@@ -379,7 +379,7 @@ async fn build_live_leg(
 
     let quote_mid = match (bid, ask) {
         (Some(b), Some(a)) if b > Decimal::ZERO && a > Decimal::ZERO => {
-            Some((b + a) / Decimal::from(2))
+            Some(tantra_market_store::wire::midpoint(b, a))
         }
         (Some(b), _) if b > Decimal::ZERO => Some(b),
         (_, Some(a)) if a > Decimal::ZERO => Some(a),
@@ -570,7 +570,7 @@ pub(crate) async fn get_options_chain(
     if let Some(live) = state.live_quotes() {
         for cand in &bar_candidates {
             if let Ok(Some(fb)) = live.read_fallback(cand).await {
-                let p = to_dec(fb.bid_price()).round_dp(2);
+                let p = fb.bid_price().value().round_dp(2);
                 if p > Decimal::ZERO && p != spot_price {
                     prev_close = Some(p);
                     break;

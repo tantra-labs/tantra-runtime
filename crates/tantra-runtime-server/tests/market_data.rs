@@ -23,6 +23,14 @@ use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetR
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 const MINUTE: u64 = 60_000_000_000;
 /// 2024-01-01T00:00:00Z.
 const T0: u64 = 1_704_067_200_000_000_000;
@@ -514,8 +522,8 @@ async fn a_live_trade_populates_last_price_and_volume_with_the_summary_fields() 
     // `quote` tool also reads).
     live.put_trade(TradeTick::new(
         InstrumentId::try_new(Exchange::from_str("NSE").unwrap(), "TCS").unwrap(),
-        104.5,
-        500.0,
+        px(rust_decimal_macros::dec!(104.5)),
+        qty(rust_decimal_macros::dec!(500)),
         AggressorSide::Buyer,
         TradeId::new("t-1"),
         UnixNanos::from_u64(T0 + 4 * MINUTE),
@@ -523,8 +531,8 @@ async fn a_live_trade_populates_last_price_and_volume_with_the_summary_fields() 
     ));
     live.put_trade(TradeTick::new(
         InstrumentId::try_new(Exchange::from_str("NSE").unwrap(), "TCS").unwrap(),
-        104.75,
-        250.0,
+        px(rust_decimal_macros::dec!(104.75)),
+        qty(rust_decimal_macros::dec!(250)),
         AggressorSide::Seller,
         TradeId::new("t-2"),
         UnixNanos::from_u64(T0 + 4 * MINUTE + 1),

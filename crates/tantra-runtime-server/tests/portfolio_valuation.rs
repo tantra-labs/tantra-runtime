@@ -20,6 +20,14 @@ use tantra_runtime_server::{
 };
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 fn id(sym: &str) -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, sym).unwrap()
 }
@@ -279,10 +287,10 @@ async fn routes_serve_valued_portfolio() {
         id("LONG"),
         // Non-round f64 quotes: the mark must be the exact decimal 110.1, not the binary
         // expansion of 109.1/111.1 (review finding on `Decimal::from_f64_retain`).
-        109.1,
-        111.1,
-        1.0,
-        1.0,
+        px(rust_decimal_macros::dec!(109.1)),
+        px(rust_decimal_macros::dec!(111.1)),
+        qty(rust_decimal_macros::dec!(1)),
+        qty(rust_decimal_macros::dec!(1)),
         ts,
         ts,
     ));
@@ -374,10 +382,10 @@ async fn routes_serve_portfolio_from_sql_repository() {
     let ts = UnixNanos::from_datetime(chrono::Utc::now());
     state.live_quotes().unwrap().put_quote(QuoteTick::new(
         id("LONG"),
-        109.1,
-        111.1,
-        1.0,
-        1.0,
+        px(rust_decimal_macros::dec!(109.1)),
+        px(rust_decimal_macros::dec!(111.1)),
+        qty(rust_decimal_macros::dec!(1)),
+        qty(rust_decimal_macros::dec!(1)),
         ts,
         ts,
     ));

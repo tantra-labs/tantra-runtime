@@ -339,13 +339,7 @@ impl RuntimeStrategyRunner {
 
     async fn read_spot(&self, canonical_id: &InstrumentId) -> Option<Decimal> {
         if let Ok(Some(q)) = self.quotes.read_quote(canonical_id, None).await {
-            let bid = Decimal::from_f64_retain(q.bid_price()).unwrap_or_default();
-            let ask = Decimal::from_f64_retain(q.ask_price()).unwrap_or_default();
-            let mid = if bid > Decimal::ZERO && ask > Decimal::ZERO {
-                (bid + ask) / Decimal::from(2)
-            } else {
-                bid.max(ask)
-            };
+            let mid = q.mark().unwrap_or_default();
             if mid > Decimal::ZERO {
                 return Some(mid.round_dp(2));
             }

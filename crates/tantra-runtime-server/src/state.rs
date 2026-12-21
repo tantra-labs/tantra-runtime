@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tantra_core::Currency;
-use tantra_core::rust_decimal::Decimal;
 use tantra_ledger::performance::store::JournalStore;
 use tantra_market_store::{
     BlockDealsProjectionReader, ClassificationsProjectionReader, FuturesContinuousOiReader,
@@ -994,8 +993,16 @@ impl tantra_core::TickReader for SyncTickReader {
         let trades = futures::executor::block_on(self.inner.read_trades(&feed_req))
             .map_err(feed_port_error)?;
         let mut ticks: Vec<tantra_core::Tick> = Vec::with_capacity(quotes.len() + trades.len());
-        ticks.extend(quotes.into_iter().map(feed_quote_to_core));
-        ticks.extend(trades.into_iter().map(feed_trade_to_core));
+        ticks.extend(
+            quotes
+                .iter()
+                .map(tantra_market_store::canonical::quote_to_canonical),
+        );
+        ticks.extend(
+            trades
+                .iter()
+                .map(tantra_market_store::canonical::trade_to_canonical),
+        );
         ticks.sort_by_key(tantra_core::Tick::receive_ts);
         Ok(ticks)
     }
@@ -1024,54 +1031,6 @@ fn to_feed_spec(
         aggregation,
         PriceType::Last,
     )
-}
-
-/// Converts a feed quote tick to the canonical [`tantra_core::Tick::Quote`].
-fn feed_quote_to_core(
-    quote: tantra_runtime_engine::runtime::market_feed::wire::QuoteTick,
-) -> tantra_core::Tick {
-    tantra_core::Tick::Quote {
-        instrument: quote.instrument_id().clone(),
-        bid: tantra_core::Price::try_new(
-            Decimal::from_f64_retain(quote.bid_price()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Price::ZERO),
-        ask: tantra_core::Price::try_new(
-            Decimal::from_f64_retain(quote.ask_price()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Price::ZERO),
-        bid_qty: tantra_core::Quantity::try_new(
-            Decimal::from_f64_retain(quote.bid_size()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Quantity::ZERO),
-        ask_qty: tantra_core::Quantity::try_new(
-            Decimal::from_f64_retain(quote.ask_size()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Quantity::ZERO),
-        last_price: None,
-        exchange_ts: quote.ts_event().to_datetime(),
-        receive_ts: quote.ts_init().to_datetime(),
-        band: None,
-    }
-}
-
-/// Converts a feed trade tick to the canonical [`tantra_core::Tick::Ltp`].
-fn feed_trade_to_core(
-    trade: tantra_runtime_engine::runtime::market_feed::wire::TradeTick,
-) -> tantra_core::Tick {
-    tantra_core::Tick::Ltp {
-        instrument: trade.instrument_id().clone(),
-        price: tantra_core::Price::try_new(
-            Decimal::from_f64_retain(trade.price()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Price::ZERO),
-        volume: tantra_core::Quantity::try_new(
-            Decimal::from_f64_retain(trade.size()).unwrap_or_default(),
-        )
-        .unwrap_or(tantra_core::Quantity::ZERO),
-        exchange_ts: trade.ts_event().to_datetime(),
-        receive_ts: trade.ts_init().to_datetime(),
-    }
 }
 
 /// Maps the feed's async port error onto the canonical [`tantra_core::PortError`] the sync

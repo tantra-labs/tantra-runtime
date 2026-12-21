@@ -160,7 +160,10 @@ async fn pumped_bar_refreshes_the_quote_the_risk_gate_reads() {
     // `st.quotes` is the port `risk_request` and `reference_price` read.
     let after = st.quotes.read_quote(&iid(), None).await.unwrap().unwrap();
     assert_eq!(after.ts_event(), UnixNanos::from_u64(5_000));
-    assert_eq!(after.bid_price(), 123.5);
+    assert_eq!(
+        after.bid_price(),
+        tantra_core::Price::try_new(dec!(123.5)).unwrap()
+    );
     assert!(st.live_quotes().is_some());
 }
 

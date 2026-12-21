@@ -971,7 +971,7 @@ pub(crate) async fn post_returns(
     if let Some(live) = state.live_quotes()
         && let Ok(Some(snap)) = live.read_trade_snapshot(&canonical_id).await
     {
-        let p = Decimal::from_f64_retain(snap.last.price()).unwrap_or_default();
+        let p = snap.last.price().value();
         if p > Decimal::ZERO {
             live_spot_price = Some(p.round_dp(2));
         }
@@ -979,13 +979,7 @@ pub(crate) async fn post_returns(
     if live_spot_price.is_none()
         && let Ok(Some(q)) = state.quotes.read_quote(&canonical_id, None).await
     {
-        let bid = Decimal::from_f64_retain(q.bid_price()).unwrap_or_default();
-        let ask = Decimal::from_f64_retain(q.ask_price()).unwrap_or_default();
-        let mid = if bid > Decimal::ZERO && ask > Decimal::ZERO {
-            (bid + ask) / Decimal::from(2)
-        } else {
-            bid.max(ask)
-        };
+        let mid = q.mark().unwrap_or_default();
         if mid > Decimal::ZERO {
             live_spot_price = Some(mid.round_dp(2));
         }
@@ -1853,19 +1847,13 @@ pub(crate) async fn read_live_spot(
     if let Some(live) = state.live_quotes()
         && let Ok(Some(snap)) = live.read_trade_snapshot(canonical_id).await
     {
-        let p = Decimal::from_f64_retain(snap.last.price()).unwrap_or_default();
+        let p = snap.last.price().value();
         if p > Decimal::ZERO {
             return Some(p.round_dp(2));
         }
     }
     if let Ok(Some(q)) = state.quotes.read_quote(canonical_id, None).await {
-        let bid = Decimal::from_f64_retain(q.bid_price()).unwrap_or_default();
-        let ask = Decimal::from_f64_retain(q.ask_price()).unwrap_or_default();
-        let mid = if bid > Decimal::ZERO && ask > Decimal::ZERO {
-            (bid + ask) / Decimal::from(2)
-        } else {
-            bid.max(ask)
-        };
+        let mid = q.mark().unwrap_or_default();
         if mid > Decimal::ZERO {
             return Some(mid.round_dp(2));
         }
@@ -2929,13 +2917,7 @@ impl StudyReader for FeedStudyReader {
 
         let live_spot = match self.quotes.read_quote(&canonical_id, None).await {
             Ok(Some(q)) => {
-                let bid = Decimal::from_f64_retain(q.bid_price()).unwrap_or_default();
-                let ask = Decimal::from_f64_retain(q.ask_price()).unwrap_or_default();
-                let mid = if bid > Decimal::ZERO && ask > Decimal::ZERO {
-                    (bid + ask) / Decimal::from(2)
-                } else {
-                    bid.max(ask)
-                };
+                let mid = q.mark().unwrap_or_default();
                 if mid > Decimal::ZERO {
                     Some(mid.round_dp(2))
                 } else {

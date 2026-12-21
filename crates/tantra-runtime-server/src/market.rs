@@ -60,18 +60,18 @@ fn to_api_instrument(
     )
 }
 
-/// Converts a `tantra-feed` quote (`f64`-valued, dual `UnixNanos` timestamps) to the
-/// `tantra_runtime_api::wire::QuoteTick` `GET /quotes` serializes (`Decimal`-valued,
-/// `chrono::DateTime<Utc>`), at the JSON-response boundary.
+/// Converts a `tantra-feed` quote (exact `Price`/`Quantity` values, dual `UnixNanos`
+/// timestamps) to the `tantra_runtime_api::wire::QuoteTick` `GET /quotes` serializes
+/// (`Decimal`-valued, `chrono::DateTime<Utc>`), at the JSON-response boundary.
 fn to_api_quote(
     quote: tantra_runtime_engine::runtime::market_feed::wire::QuoteTick,
 ) -> tantra_runtime_api::wire::QuoteTick {
     tantra_runtime_api::wire::QuoteTick::new(
         quote.instrument_id().clone(),
-        Decimal::from_f64_retain(quote.bid_price()).unwrap_or_default(),
-        Decimal::from_f64_retain(quote.ask_price()).unwrap_or_default(),
-        Decimal::from_f64_retain(quote.bid_size()).unwrap_or_default(),
-        Decimal::from_f64_retain(quote.ask_size()).unwrap_or_default(),
+        quote.bid_price().value(),
+        quote.ask_price().value(),
+        quote.bid_size().value(),
+        quote.ask_size().value(),
         quote.ts_event().to_datetime(),
         quote.ts_init().to_datetime(),
     )
@@ -93,8 +93,8 @@ fn to_api_quote(
 ///   but the feed wire `QuoteTick`/`LiveQuoteStore` do not carry them, so they
 ///   stay `None` rather than being fabricated.
 ///
-/// Every value is converted at the JSON boundary from the store's `f64` fields
-/// to exact `Decimal`s, exactly as [`to_api_quote`] does for the top of book.
+/// Every value is the store's exact `Price`/`Quantity`, passed through unchanged
+/// exactly as [`to_api_quote`] does for the top of book.
 async fn with_session_summary(
     mut api: tantra_runtime_api::wire::QuoteTick,
     live: &tantra_runtime_engine::runtime::market_feed::LiveQuoteStore,
@@ -103,13 +103,8 @@ async fn with_session_summary(
     use tantra_runtime_engine::runtime::market_feed::ports::TradeReader;
     match live.read_trade_snapshot(id).await {
         Ok(Some(snapshot)) => {
-            api.last_price =
-                Price::try_new(Decimal::from_f64_retain(snapshot.last.price()).unwrap_or_default())
-                    .ok();
-            api.volume = Quantity::try_new(
-                Decimal::from_f64_retain(snapshot.day_volume).unwrap_or_default(),
-            )
-            .ok();
+            api.last_price = Some(snapshot.last.price());
+            api.volume = Some(snapshot.day_volume);
         }
         // No live print for this instrument yet: the summary fields stay `None`.
         Ok(None) => {}
@@ -118,8 +113,7 @@ async fn with_session_summary(
         Err(e) => tracing::debug!(instrument = %id, "session summary unavailable: {e}"),
     }
     if let Ok(Some(fallback)) = live.read_fallback(id).await {
-        api.prev_close =
-            Price::try_new(Decimal::from_f64_retain(fallback.bid_price()).unwrap_or_default()).ok();
+        api.prev_close = Some(fallback.bid_price());
     }
     api
 }

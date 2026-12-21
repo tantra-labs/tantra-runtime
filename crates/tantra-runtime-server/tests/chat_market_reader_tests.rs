@@ -27,6 +27,14 @@ use tantra_runtime_server::market_feed::wire::{
 };
 use tempfile::tempdir;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 fn ts(hour: u32) -> UnixNanos {
     UnixNanos::from_datetime(Utc.with_ymd_and_hms(2026, 1, 5, hour, 0, 0).unwrap())
 }
@@ -170,10 +178,10 @@ async fn quote_reports_bid_ask_and_midpoint_last_price() {
     let instrument = reliance();
     let quote = QuoteTick::new(
         instrument.clone(),
-        2_500.0,
-        2_502.0,
-        100.0,
-        150.0,
+        px(rust_decimal_macros::dec!(2500)),
+        px(rust_decimal_macros::dec!(2502)),
+        qty(rust_decimal_macros::dec!(100)),
+        qty(rust_decimal_macros::dec!(150)),
         ts(9),
         ts(9),
     );
@@ -189,6 +197,35 @@ async fn quote_reports_bid_ask_and_midpoint_last_price() {
     assert_eq!(result.bid.unwrap().value(), Decimal::from(2500));
     assert_eq!(result.ask.unwrap().value(), Decimal::from(2502));
     assert_eq!(result.last_price.value(), Decimal::from(2501));
+}
+
+/// A side of zero is "no price": it must not be averaged into a price nobody quoted.
+#[tokio::test]
+async fn a_one_sided_quote_is_priced_from_its_only_side() {
+    for (bid, ask, last) in [
+        (dec!(0), dec!(100), dec!(100)),
+        (dec!(99), dec!(0), dec!(99)),
+        (dec!(0), dec!(0), dec!(0)),
+    ] {
+        let quote = QuoteTick::new(
+            reliance(),
+            px(bid),
+            px(ask),
+            qty(dec!(0)),
+            qty(dec!(0)),
+            ts(9),
+            ts(9),
+        );
+        let reader = reader_over(
+            FakeFeed {
+                quote: Some(quote),
+                ..Default::default()
+            },
+            RiskEngine::default(),
+        );
+        let result = reader.quote(&reliance()).await.unwrap();
+        assert_eq!(result.last_price.value(), last, "bid {bid} ask {ask}");
+    }
 }
 
 #[tokio::test]
@@ -441,10 +478,10 @@ async fn options_chain_serves_catalog_contracts_with_quotes_and_filters() {
     let contract_id = |symbol: &str| InstrumentId::try_new(Exchange::Nfo, symbol).unwrap();
     let quote = QuoteTick::new(
         contract_id("NIFTY26NOV24000CE"),
-        235.0,
-        236.0,
-        100.0,
-        150.0,
+        px(rust_decimal_macros::dec!(235)),
+        px(rust_decimal_macros::dec!(236)),
+        qty(rust_decimal_macros::dec!(100)),
+        qty(rust_decimal_macros::dec!(150)),
         ts(9),
         ts(9),
     );
@@ -626,17 +663,17 @@ async fn quote_prefers_live_trade_print_when_wired() {
     ))));
     store.put_quote(QuoteTick::new(
         instrument.clone(),
-        100.0,
-        101.0,
-        1.0,
-        1.0,
+        px(rust_decimal_macros::dec!(100)),
+        px(rust_decimal_macros::dec!(101)),
+        qty(rust_decimal_macros::dec!(1)),
+        qty(rust_decimal_macros::dec!(1)),
         ts(9),
         ts(9),
     ));
     store.put_trade(TradeTick::new(
         instrument.clone(),
-        100.5,
-        10.0,
+        px(rust_decimal_macros::dec!(100.5)),
+        qty(rust_decimal_macros::dec!(10)),
         AggressorSide::Buyer,
         TradeId::new("t1"),
         ts(9),

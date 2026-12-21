@@ -40,7 +40,7 @@ async fn parses_quotes_and_trades_and_defaults_ts_init() {
     let quotes = reader.read_quotes(&req).await.unwrap();
     let trades = reader.read_trades(&req).await.unwrap();
     assert_eq!(quotes.len(), 1);
-    assert_eq!(quotes[0].bid_price(), 99.9);
+    assert_eq!(quotes[0].bid_price(), Price::try_new(dec!(99.9)).unwrap());
     assert_eq!(quotes[0].ts_init(), UnixNanos::from_u64(200));
     assert_eq!(trades.len(), 1);
     assert_eq!(trades[0].ts_init(), UnixNanos::from_u64(150));

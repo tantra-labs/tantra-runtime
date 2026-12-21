@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::runtime::market_feed::wire::{AggressorSide, QuoteTick, TradeTick, UnixNanos};
+use crate::runtime::market_feed::wire::{AggressorSide, QuoteTick, TradeId, TradeTick, UnixNanos};
 use crate::runtime::market_feed::{
     InMemoryTickReader, ParquetBarSource, ParquetTickStore, TICK_DIR, write_tick_file,
 };
@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use tantra_agent_analytics::RoundTrip;
-use tantra_core::{Exchange, FillReport, InstrumentId, Price};
+use tantra_core::{Exchange, FillReport, InstrumentId, Price, Quantity};
 use tantra_market_compute::finance::india::exchange::resolve_instrument;
 
 /// The only NDJSON ticks format version supported by this build (ADR 0030).
@@ -43,33 +43,32 @@ enum Line {
         exchange: String,
         ts_event: u64,
         ts_init: Option<u64>,
-        bid_price: f64,
-        ask_price: f64,
-        bid_size: f64,
-        ask_size: f64,
+        bid_price: Decimal,
+        ask_price: Decimal,
+        bid_size: Decimal,
+        ask_size: Decimal,
     },
     Trade {
         symbol: String,
         exchange: String,
         ts_event: u64,
         ts_init: Option<u64>,
-        price: f64,
-        size: f64,
+        price: Decimal,
+        size: Decimal,
         aggressor: AggressorSide,
         trade_id: String,
     },
 }
 
-fn instrument(symbol: String, exchange: String) -> Result<serde_json::Value> {
+fn instrument(symbol: String, exchange: String) -> Result<InstrumentId> {
     let exchange: Exchange = exchange
         .parse()
         .map_err(|_| anyhow::anyhow!("unknown exchange {exchange:?}; expected NSE, BSE or MCX"))?;
-    let id = InstrumentId::try_new(exchange, symbol).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(serde_json::to_value(id).expect("an instrument id serializes"))
+    InstrumentId::try_new(exchange, symbol).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-fn nanos(n: u64) -> serde_json::Value {
-    serde_json::to_value(UnixNanos::from_u64(n)).expect("a timestamp serializes")
+fn nanos(n: u64) -> UnixNanos {
+    UnixNanos::from_u64(n)
 }
 
 /// Parses the text of an ADR 0030 NDJSON ticks file into an [`InMemoryTickReader`].
@@ -106,25 +105,24 @@ pub fn parse_ticks_ndjson(text: &str) -> Result<InMemoryTickReader> {
                 bid_size,
                 ask_size,
             } => {
-                // `crate::runtime::market_feed::wire::QuoteTick`'s custom `Deserialize` refuses crossed quotes
-                // (bid > ask), while non-negative finite sizes are enforced here.
-                if !bid_size.is_finite()
-                    || bid_size < 0.0
-                    || !ask_size.is_finite()
-                    || ask_size < 0.0
-                {
-                    bail!("line {n}: invalid quote: sizes must be finite and >= 0");
-                }
-                let tick: QuoteTick = serde_json::from_value(serde_json::json!({
-                    "instrument_id": instrument(symbol, exchange).with_context(|| format!("line {n}"))?,
-                    "bid_price": bid_price,
-                    "ask_price": ask_price,
-                    "bid_size": bid_size,
-                    "ask_size": ask_size,
-                    "ts_event": nanos(ts_event),
-                    "ts_init": nanos(ts_init.unwrap_or(ts_event)),
-                }))
-                .with_context(|| format!("line {n}: invalid quote"))?;
+                let id = instrument(symbol, exchange).with_context(|| format!("line {n}"))?;
+                let price = |d: Decimal| {
+                    Price::try_new(d).map_err(|e| anyhow::anyhow!("line {n}: invalid quote: {e}"))
+                };
+                let size = |d: Decimal| {
+                    Quantity::try_new(d)
+                        .map_err(|e| anyhow::anyhow!("line {n}: invalid quote: {e}"))
+                };
+                let tick = QuoteTick::try_new(
+                    id,
+                    price(bid_price)?,
+                    price(ask_price)?,
+                    size(bid_size)?,
+                    size(ask_size)?,
+                    nanos(ts_event),
+                    nanos(ts_init.unwrap_or(ts_event)),
+                )
+                .map_err(|e| anyhow::anyhow!("line {n}: invalid quote: {e}"))?;
                 quotes.push(tick);
             }
             Line::Trade {
@@ -137,19 +135,20 @@ pub fn parse_ticks_ndjson(text: &str) -> Result<InMemoryTickReader> {
                 aggressor,
                 trade_id,
             } => {
-                if !size.is_finite() || size < 0.0 {
-                    bail!("line {n}: invalid trade: size must be finite and >= 0");
-                }
-                let tick: TradeTick = serde_json::from_value(serde_json::json!({
-                    "instrument_id": instrument(symbol, exchange).with_context(|| format!("line {n}"))?,
-                    "price": price,
-                    "size": size,
-                    "aggressor_side": aggressor,
-                    "trade_id": trade_id,
-                    "ts_event": nanos(ts_event),
-                    "ts_init": nanos(ts_init.unwrap_or(ts_event)),
-                }))
-                .with_context(|| format!("line {n}: invalid trade"))?;
+                let id = instrument(symbol, exchange).with_context(|| format!("line {n}"))?;
+                let price = Price::try_new(price)
+                    .map_err(|e| anyhow::anyhow!("line {n}: invalid trade: {e}"))?;
+                let size = Quantity::try_new(size)
+                    .map_err(|e| anyhow::anyhow!("line {n}: invalid trade: {e}"))?;
+                let tick = TradeTick::new(
+                    id,
+                    price,
+                    size,
+                    aggressor,
+                    TradeId::new(trade_id),
+                    nanos(ts_event),
+                    nanos(ts_init.unwrap_or(ts_event)),
+                );
                 trades.push(tick);
             }
         }

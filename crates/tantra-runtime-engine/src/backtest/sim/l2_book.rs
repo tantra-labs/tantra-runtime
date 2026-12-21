@@ -285,7 +285,7 @@ impl OrderBook {
         let (bid, ask) = self.get_spread();
         match (bid, ask) {
             (Some(b), Some(a)) => {
-                let mid = (b.value() + a.value()) / Decimal::from(2);
+                let mid = tantra_market_store::wire::midpoint(b.value(), a.value());
                 Price::try_new(mid).ok()
             }
             _ => None,

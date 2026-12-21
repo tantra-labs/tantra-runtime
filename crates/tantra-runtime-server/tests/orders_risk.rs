@@ -20,6 +20,14 @@ use tantra_runtime_server::orders::{Order, OrderStatus, OrderType};
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 fn instrument_id() -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, "X").unwrap()
 }
@@ -631,7 +639,7 @@ mod collar {
         }
     }
 
-    fn pumped(bps: Option<u32>, bid: f64, ask: f64) -> AppState {
+    fn pumped(bps: Option<u32>, bid: Decimal, ask: Decimal) -> AppState {
         let mut st = state();
         if let Some(bps) = bps {
             st = st.with_risk_limits(limits(bps));
@@ -639,7 +647,15 @@ mod collar {
         let live = st.live_quotes().expect("live store").clone();
         live.put_bar(&bar(2, 100.0));
         let t3 = UnixNanos::from_u64(3);
-        live.put_quote(QuoteTick::new(instrument_id(), bid, ask, 0.0, 0.0, t3, t3));
+        live.put_quote(QuoteTick::new(
+            instrument_id(),
+            px(bid),
+            px(ask),
+            qty(dec!(0)),
+            qty(dec!(0)),
+            t3,
+            t3,
+        ));
         st
     }
 
@@ -655,34 +671,52 @@ mod collar {
 
     #[tokio::test]
     async fn off_by_default_a_wide_quote_is_accepted() {
-        let (status, _) = place(pumped(None, 90.0, 110.0), "buy").await;
+        let (status, _) = place(pumped(None, dec!(90.0), dec!(110.0)), "buy").await;
         assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
     async fn market_buy_beyond_the_collar_is_refused_on_the_ask() {
         // mid = 100 (reference), ask 103 -> 300 bps > 200.
-        let (status, body) = place(pumped(Some(200), 97.0, 103.0), "buy").await;
+        let (status, body) = place(pumped(Some(200), dec!(97.0), dec!(103.0)), "buy").await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], json!("risk_price_collar"));
         assert_eq!(body["error"]["context"]["rule"], json!("price_collar"));
-        assert_eq!(body["error"]["context"]["expected_price"], json!(103.0));
+        assert_eq!(body["error"]["context"]["expected_price"], json!("103.0"));
         assert_eq!(body["error"]["context"]["collar_bps"], json!(200));
     }
 
     #[tokio::test]
     async fn market_sell_beyond_the_collar_is_refused_on_the_bid() {
-        let (status, body) = place(pumped(Some(200), 97.0, 103.0), "sell").await;
+        let (status, body) = place(pumped(Some(200), dec!(97.0), dec!(103.0)), "sell").await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], json!("risk_price_collar"));
-        assert_eq!(body["error"]["context"]["expected_price"], json!(97.0));
+        assert_eq!(body["error"]["context"]["expected_price"], json!("97.0"));
+    }
+
+    /// The collar is exact decimal arithmetic: with reference 100 and a 10 bps collar, an ask of
+    /// 100.1 deviates by exactly 10 bps (accepted, the comparison is strictly greater), and an
+    /// ask one tick (0.01) further deviates by 11 bps (refused). f64 cannot hold 100.1 exactly.
+    #[tokio::test]
+    async fn the_collar_boundary_is_exact_in_decimal() {
+        let (status, _) = place(pumped(Some(10), dec!(99.9), dec!(100.1)), "buy").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = place(pumped(Some(10), dec!(99.9), dec!(100.1)), "sell").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = place(pumped(Some(10), dec!(99.89), dec!(100.11)), "buy").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], json!("risk_price_collar"));
+        assert_eq!(body["error"]["context"]["expected_price"], json!("100.11"));
+        let (status, body) = place(pumped(Some(10), dec!(99.89), dec!(100.11)), "sell").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["context"]["expected_price"], json!("99.89"));
     }
 
     /// Fail-closed limits (the serde default) refuse a collared market order whose engine
     /// price band was never loaded (tantra-risk gap 0006; loader is gap 0039).
     #[tokio::test]
     async fn fail_closed_collar_without_an_engine_band_is_refused() {
-        let st = pumped(None, 97.0, 103.0).with_risk_limits(RiskLimits {
+        let st = pumped(None, dec!(97.0), dec!(103.0)).with_risk_limits(RiskLimits {
             price_collar_bps: Some(400),
             ..Default::default()
         });
@@ -700,10 +734,10 @@ mod collar {
 
     #[tokio::test]
     async fn within_the_collar_and_limit_orders_pass() {
-        let (status, _) = place(pumped(Some(400), 97.0, 103.0), "buy").await;
+        let (status, _) = place(pumped(Some(400), dec!(97.0), dec!(103.0)), "buy").await;
         assert_eq!(status, StatusCode::OK);
         let (status, _) = call(
-            api_router_with(pumped(Some(200), 97.0, 103.0)),
+            api_router_with(pumped(Some(200), dec!(97.0), dec!(103.0))),
             Method::POST,
             "/orders",
             Some(order("X", "NSE", "buy", 25.0, Some(100.0))),

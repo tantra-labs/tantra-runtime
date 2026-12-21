@@ -51,10 +51,6 @@ use tantra_risk::SharedRiskEngine;
 /// Bar-count cap shared with `crate::chat::chat_adapters::RuntimeMarketReader`.
 const MAX_BAR_CAP: usize = 500;
 
-fn to_decimal(x: f64) -> Decimal {
-    Decimal::from_f64_retain(x).unwrap_or_default()
-}
-
 /// Maps the feed's async port error onto the chat tool catalog's own `PortError`.
 fn feed_port_error(e: crate::runtime::market_feed::ports::PortError) -> PortError {
     match e {
@@ -206,17 +202,15 @@ impl FeedMarketReader {
 }
 
 /// Converts a store `ChainContract` into the chat tool catalog's `OptionContract`,
-/// with the midpoint as the last-traded price when a two-sided quote exists (the same
-/// derivation [`FeedMarketReader::quote`] uses).
+/// with the quote's mark (midpoint, or the one priced side) as the last-traded price (the
+/// same derivation [`FeedMarketReader::quote`] uses).
 fn to_option_contract(contract: ChainContract) -> OptionContract {
-    let last_price = match (contract.bid, contract.ask) {
-        (Some(bid), Some(ask)) => {
-            Price::try_new((bid.value() + ask.value()) / Decimal::from(2)).ok()
-        }
-        (Some(bid), None) => Some(bid),
-        (None, Some(ask)) => Some(ask),
-        (None, None) => contract.last_price,
-    };
+    let last_price = tantra_market_store::wire::mark(
+        contract.bid.unwrap_or(Price::ZERO),
+        contract.ask.unwrap_or(Price::ZERO),
+    )
+    .and_then(|mark| Price::try_new(mark).ok())
+    .or(contract.last_price);
     OptionContract {
         instrument: contract.instrument,
         option_type: match contract.option_type {
@@ -243,28 +237,28 @@ impl MarketReader for FeedMarketReader {
             .await
             .map_err(feed_port_error)?
             .ok_or_else(|| PortError::not_found(format!("Quote not found for {instrument}")))?;
-        let bid = to_decimal(tick.bid_price());
-        let ask = to_decimal(tick.ask_price());
-        let mid = (bid + ask) / Decimal::from(2);
+        let bid = tick.bid_price();
+        let ask = tick.ask_price();
+        let mark = tick
+            .mark()
+            .and_then(|mark| Price::try_new(mark).ok())
+            .unwrap_or(Price::ZERO);
         // The last-trade print and day volume are live only when a trade reader is attached
         // ([`FeedMarketReader::with_trade_reader`]); real broker feeds remain
         // `tantra-market` gaps 0001/0002, so an unwired reader honestly falls back to the
         // bid/ask midpoint rather than fabricating a print.
         let (last_price, volume) = match &self.trades {
             Some(reader) => match reader.read_trade_snapshot(instrument).await {
-                Ok(Some(snapshot)) => (
-                    Price::try_new(to_decimal(snapshot.last.price())).unwrap_or(Price::ZERO),
-                    Quantity::try_new(to_decimal(snapshot.day_volume)).unwrap_or(Quantity::ZERO),
-                ),
-                _ => (Price::try_new(mid).unwrap_or(Price::ZERO), Quantity::ZERO),
+                Ok(Some(snapshot)) => (snapshot.last.price(), snapshot.day_volume),
+                _ => (mark, Quantity::ZERO),
             },
-            None => (Price::try_new(mid).unwrap_or(Price::ZERO), Quantity::ZERO),
+            None => (mark, Quantity::ZERO),
         };
         Ok(MarketQuote {
             instrument: instrument.clone(),
             last_price,
-            bid: Price::try_new(bid).ok(),
-            ask: Price::try_new(ask).ok(),
+            bid: Some(bid),
+            ask: Some(ask),
             volume,
             as_of: tick.ts_event().to_datetime(),
         })

@@ -10,6 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{Datelike as _, Duration, NaiveDate, TimeZone as _, Utc};
+use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,6 +26,14 @@ use tantra_runtime_server::market_feed::{
 };
 use tantra_runtime_server::{AppState, RuntimeStrategyRunner, api_router_with};
 use tower::util::ServiceExt;
+
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
 
 fn ts_for(date: NaiveDate) -> UnixNanos {
     let dt = date.and_hms_opt(10, 0, 0).expect("valid time").and_utc();
@@ -229,30 +238,29 @@ fn build_state(with_live_chain: bool, start: NaiveDate) -> AppState {
     let live_quotes = Arc::new(LiveQuoteStore::new(Arc::clone(&daily_reader)));
     if with_live_chain {
         let now_ns = UnixNanos::from_datetime(Utc::now());
-        for strike in [2200.0, 2300.0, 2400.0, 2500.0, 2600.0, 2700.0] {
+        for strike in [2200u32, 2300, 2400, 2500, 2600, 2700] {
             let ce_id =
-                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}CE", strike as u64))
-                    .unwrap();
+                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}CE", strike)).unwrap();
             let pe_id =
-                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}PE", strike as u64))
-                    .unwrap();
-            let ce_prem = ((2600.0_f64 - strike).max(20.0) * 0.25).max(12.0);
-            let pe_prem = ((strike - 2300.0_f64).max(20.0) * 0.25).max(12.0);
+                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}PE", strike)).unwrap();
+            let strike = Decimal::from(strike);
+            let ce_prem = ((dec!(2600) - strike).max(dec!(20)) * dec!(0.25)).max(dec!(12));
+            let pe_prem = ((strike - dec!(2300)).max(dec!(20)) * dec!(0.25)).max(dec!(12));
             live_quotes.put_quote(QuoteTick::new(
                 ce_id,
-                ce_prem - 0.5,
-                ce_prem + 0.5,
-                500.0,
-                500.0,
+                px(ce_prem - dec!(0.5)),
+                px(ce_prem + dec!(0.5)),
+                qty(dec!(500)),
+                qty(dec!(500)),
                 now_ns,
                 now_ns,
             ));
             live_quotes.put_quote(QuoteTick::new(
                 pe_id,
-                pe_prem - 0.5,
-                pe_prem + 0.5,
-                500.0,
-                500.0,
+                px(pe_prem - dec!(0.5)),
+                px(pe_prem + dec!(0.5)),
+                qty(dec!(500)),
+                qty(dec!(500)),
                 now_ns,
                 now_ns,
             ));

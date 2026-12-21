@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use serde_json::Value;
 use support::*;
 use tantra_core::{Exchange, InstrumentId};
@@ -17,6 +19,14 @@ use tantra_runtime_server::market_feed::InMemoryTickReader;
 use tantra_runtime_server::market_feed::wire::{QuoteTick, UnixNanos};
 use tantra_runtime_server::{AppState, RunServiceConfig, api_router_with};
 use tower::util::ServiceExt;
+
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
 
 const BARS_FROM_NS: u64 = 1_704_067_200_000_000_000;
 const DAY_NS: u64 = 86_400_000_000_000;
@@ -114,8 +124,16 @@ fn tcs_quotes() -> Vec<QuoteTick> {
     (0..80u64)
         .map(|i| {
             let t = UnixNanos::from_u64(BARS_FROM_NS + i * DAY_NS);
-            let mid = 100.0 + i as f64 * 0.05;
-            QuoteTick::new(tcs.clone(), mid - 0.1, mid + 0.1, 1e6, 1e6, t, t)
+            let mid = dec!(100) + Decimal::from(i) * dec!(0.05);
+            QuoteTick::new(
+                tcs.clone(),
+                px(mid - dec!(0.1)),
+                px(mid + dec!(0.1)),
+                qty(dec!(1000000)),
+                qty(dec!(1000000)),
+                t,
+                t,
+            )
         })
         .collect()
 }

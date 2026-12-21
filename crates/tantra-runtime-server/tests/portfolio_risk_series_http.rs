@@ -20,6 +20,14 @@ use tantra_runtime_server::{
 };
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 const DAY: u64 = 86_400_000_000_000;
 /// 2024-01-01T00:00:00Z.
 const T0: u64 = 1_704_067_200_000_000_000;
@@ -111,10 +119,10 @@ async fn app(syms: &[&str]) -> (axum::Router, tempfile::TempDir) {
     for s in syms {
         state.live_quotes().unwrap().put_quote(QuoteTick::new(
             id(s),
-            109.0,
-            111.0,
-            1.0,
-            1.0,
+            px(rust_decimal_macros::dec!(109)),
+            px(rust_decimal_macros::dec!(111)),
+            qty(rust_decimal_macros::dec!(1)),
+            qty(rust_decimal_macros::dec!(1)),
             ts,
             ts,
         ));

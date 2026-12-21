@@ -691,7 +691,8 @@ fn quote_of(tick: &Tick) -> QuoteView {
             exchange: exchange_name(instrument),
             price: last_price
                 .map(|p| p.value())
-                .unwrap_or((bid.value() + ask.value()) / Decimal::TWO),
+                .or_else(|| tantra_market_store::wire::mark(*bid, *ask))
+                .unwrap_or(Decimal::ZERO),
             volume: Some(bid_qty.value() + ask_qty.value()),
             ts_ms: exchange_ts.timestamp_millis(),
             kind: "quote",

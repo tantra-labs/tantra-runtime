@@ -194,9 +194,9 @@ async fn check_risk(
             .ok()
             .flatten();
         let expected = match (side, touch) {
-            (OrderSide::Buy, Some(quote)) => quote.ask_price(),
-            (OrderSide::Sell, Some(quote)) => quote.bid_price(),
-            _ => f64::NAN,
+            (OrderSide::Buy, Some(quote)) => Some(quote.ask_price()),
+            (OrderSide::Sell, Some(quote)) => Some(quote.bid_price()),
+            _ => None,
         };
         let Some(reference) = reference else {
             return Err(ErrorDetail::new(
@@ -205,7 +205,11 @@ async fn check_risk(
             )
             .with_context(json!({"rule": "price_collar"})));
         };
-        if expected.is_finite() && collar_deviation_bps(reference, expected) > f64::from(bps) {
+        let breached = expected.is_some_and(|expected| {
+            // An unusable reference or an overflow refuses the order.
+            collar_deviation_bps(reference, expected).is_none_or(|dev| dev > Decimal::from(bps))
+        });
+        if let (true, Some(expected)) = (breached, expected) {
             return Err(ErrorDetail::new(
                 ErrorCode::RiskPriceCollar,
                 format!(
@@ -287,11 +291,17 @@ fn on_tick_grid(price: Decimal, tick: f64) -> bool {
 }
 
 /// The collar deviation of `price` from `reference`, in basis points (1 bp = 0.01%).
-fn collar_deviation_bps(reference: f64, price: f64) -> f64 {
-    if reference <= 0.0 {
-        return f64::INFINITY;
+///
+/// `None` when the reference is not positive or the arithmetic overflows; callers refuse the
+/// order on `None`.
+fn collar_deviation_bps(reference: Price, price: Price) -> Option<Decimal> {
+    if !reference.is_positive() {
+        return None;
     }
-    (price - reference).abs() / reference * 10_000.0
+    let reference = reference.value();
+    let diff = price.value().checked_sub(reference)?.abs();
+    diff.checked_div(reference)?
+        .checked_mul(Decimal::from(10_000))
 }
 
 /// Primes `account`'s paper exchange for a pure market `order`: an exchange that has never seen a
@@ -321,21 +331,20 @@ async fn prime_market_order(
         OrderSide::Buy => (quote.ask_price(), quote.ask_size()),
         OrderSide::Sell => (quote.bid_price(), quote.bid_size()),
     };
-    // The store's quote wire is f64; convert once at this boundary.
-    // `Price::try_new` admits zero; a quote with no touch on this side (0.0) is no price.
-    let Some(price) = Decimal::from_f64(px)
-        .filter(|d| d.is_sign_positive() && !d.is_zero())
-        .and_then(|d| Price::try_new(d).ok())
-    else {
+    // A quote with no touch on this side (zero price) is no price.
+    if !px.is_positive() {
         return;
-    };
+    }
+    let price = px;
     // A bar-derived store quote carries no size (`bid_qty`/`ask_qty` 0); the touch then absorbs
     // this order, as the route's own price check assumed.
-    let depth = Decimal::from_f64(size)
-        .filter(|d| d.is_sign_positive() && !d.is_zero())
-        .unwrap_or_else(|| order.quantity());
-    let Ok(volume) = Quantity::try_new(depth) else {
-        return;
+    let volume = if size.is_positive() {
+        size
+    } else {
+        let Ok(volume) = Quantity::try_new(order.quantity()) else {
+            return;
+        };
+        volume
     };
     account.exec.prime_if_unpriced(&tantra_core::Bar {
         instrument: instrument_id.clone(),
@@ -353,7 +362,7 @@ async fn prime_market_order(
 /// The price-collar reference: the latest *pre-live* quote, i.e. the bar store's own close
 /// (the live store falls back to it until the first live write, and keeps answering from it
 /// for the reference even after a live quote has replaced it).
-async fn reference_price(state: &AppState, instrument_id: &InstrumentId) -> Option<f64> {
+async fn reference_price(state: &AppState, instrument_id: &InstrumentId) -> Option<Price> {
     if let Some(live) = state.live_quotes() {
         return live
             .read_fallback(instrument_id)

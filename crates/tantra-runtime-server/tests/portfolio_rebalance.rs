@@ -18,6 +18,14 @@ use tantra_runtime_server::{
 };
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 fn id(sym: &str) -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, sym).unwrap()
 }
@@ -62,12 +70,17 @@ fn doc(positions: Vec<PortfolioHeldPosition>) -> PortfolioDocument {
     }
 }
 
-fn quote(state: &AppState, sym: &str, px: f64) {
+fn quote(state: &AppState, sym: &str, price: Decimal) {
     let ts = UnixNanos::from_datetime(chrono::Utc::now());
-    state
-        .live_quotes()
-        .unwrap()
-        .put_quote(QuoteTick::new(id(sym), px, px, 1.0, 1.0, ts, ts));
+    state.live_quotes().unwrap().put_quote(QuoteTick::new(
+        id(sym),
+        px(price),
+        px(price),
+        qty(dec!(1)),
+        qty(dec!(1)),
+        ts,
+        ts,
+    ));
 }
 
 async fn app(positions: Vec<PortfolioHeldPosition>) -> (axum::Router, tempfile::TempDir) {
@@ -77,8 +90,8 @@ async fn app(positions: Vec<PortfolioHeldPosition>) -> (axum::Router, tempfile::
         .await
         .unwrap();
     let state = AppState::default().with_portfolios_dir(dir.path());
-    quote(&state, "AAA", 110.0);
-    quote(&state, "BBB", 40.0);
+    quote(&state, "AAA", dec!(110));
+    quote(&state, "BBB", dec!(40));
     (api_router_with(state), dir)
 }
 

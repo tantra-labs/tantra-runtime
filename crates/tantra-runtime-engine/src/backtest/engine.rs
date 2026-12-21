@@ -784,8 +784,10 @@ impl<S: Strategy> BacktestEngine<S> {
                     && bid.value() > Decimal::ZERO
                     && ask.value() > Decimal::ZERO
                 {
-                    let mid = Price::try_new(((bid.value() + ask.value()) / dec!(2)).round_dp(4))
-                        .expect("non-negative mid");
+                    let mid = Price::try_new(
+                        tantra_market_store::wire::midpoint(bid.value(), ask.value()).round_dp(4),
+                    )
+                    .expect("non-negative mid");
                     self.latest_prices.insert(t.instrument().clone(), mid);
                 }
             }

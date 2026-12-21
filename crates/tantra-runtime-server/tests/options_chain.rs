@@ -27,6 +27,14 @@ use tantra_runtime_server::{
 };
 use tower::util::ServiceExt;
 
+fn px(d: rust_decimal::Decimal) -> tantra_core::Price {
+    tantra_core::Price::try_new(d).unwrap()
+}
+
+fn qty(d: rust_decimal::Decimal) -> tantra_core::Quantity {
+    tantra_core::Quantity::try_new(d).unwrap()
+}
+
 const DAY_NANOS: u64 = 86_400_000_000_000;
 
 fn day_ns(year: i32, month: u32, day: u32) -> UnixNanos {
@@ -301,17 +309,17 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     let ts = day_ns(2026, 11, 22);
     live.put_quote(QuoteTick::new(
         ce_25800.clone(),
-        198.0,
-        202.0,
-        150.0,
-        225.0,
+        px(rust_decimal_macros::dec!(198)),
+        px(rust_decimal_macros::dec!(202)),
+        qty(rust_decimal_macros::dec!(150)),
+        qty(rust_decimal_macros::dec!(225)),
         ts,
         ts,
     ));
     live.put_trade(TradeTick::new(
         ce_25800.clone(),
-        200.0,
-        12000.0,
+        px(rust_decimal_macros::dec!(200)),
+        qty(rust_decimal_macros::dec!(12000)),
         AggressorSide::Buyer,
         TradeId::new("t1"),
         ts,
@@ -319,17 +327,17 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     ));
     live.put_quote(QuoteTick::new(
         pe_25800.clone(),
-        148.0,
-        152.0,
-        300.0,
-        150.0,
+        px(rust_decimal_macros::dec!(148)),
+        px(rust_decimal_macros::dec!(152)),
+        qty(rust_decimal_macros::dec!(300)),
+        qty(rust_decimal_macros::dec!(150)),
         ts,
         ts,
     ));
     live.put_trade(TradeTick::new(
         pe_25800.clone(),
-        150.0,
-        9000.0,
+        px(rust_decimal_macros::dec!(150)),
+        qty(rust_decimal_macros::dec!(9000)),
         AggressorSide::Seller,
         TradeId::new("t2"),
         ts,
