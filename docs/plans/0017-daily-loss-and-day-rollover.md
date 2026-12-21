@@ -28,14 +28,15 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 10. **Crash safety**: when the actor rebuilds from its event log it adds up today's losses per algo and hands them to `restore_daily_loss`, which only ever raises the gate's values. A loss after the last snapshot is therefore not lost.
 11. **Paper accounts opened through REST do not report.** The gate is shared, so one caller's paper losses would stop every other caller.
 
-### Not changed
-
-When the limit is reached the gate halts everything except cancels, including orders that only reduce a position. That is the existing rule; until now it could not happen. Whether exits should stay possible is a question for the operator.
+12. **Closing orders stay possible after the daily-loss limit** (operator's decision, 2026-12-21). Under a halt caused by the daily-loss limit, global or per algo, an order that comes through `check_order_reducing` passes the halt and the loss check. Every other rule still applies to it. An operator halt still blocks everything except cancels, and so does a halt for the order-to-trade ratio.
+13. Only a caller that has compared the order with its own position book may use `check_order_reducing`: opposite side, and no more than what is held after the closing orders already working. The REST order route does this today. Strategies, live execution and the gated executor call `check_order`, so their exits stay blocked until phase D.
 
 ## 2. Component Specifications & Phases
 
 - [ ] A. `tantra-risk`: `roll_to`, `record_pnl(.., now)`, `restore_daily_loss`, halt causes in the snapshot, `scope_at`. Tests in `session_rollover_tests.rs` and `snapshot_restore_tests.rs`. Close gap 0009.
 - [ ] B. `tantra-runtime-engine`: `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
 - [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order.
+- [ ] A2. `tantra-risk`: decision 12.
+- [ ] D. Position-checked exits for the callers of `check_order`: `actors/risk.rs`, `strategy/dispatch.rs`, `strategy/runner.rs` and `GatedExecutor` in `tantra-exec`. A partly filled or repeated exit must not turn the position around.
 
-**Verification**: a losing round trip halts the next order at the limit; the next IST day trades again; an operator halt and an operator reduce-only survive the day change; a restart keeps the loss even when the snapshot is older; a rebuild does not count twice; a fill dated in the future does not clear today's loss. fmt, clippy, targeted tests, `make prod` in both repos.
+**Verification**: a losing round trip halts the next order at the limit; the next IST day trades again; an operator halt and an operator reduce-only survive the day change; a restart keeps the loss even when the snapshot is older; a rebuild does not count twice; a fill dated in the future does not clear today's loss; after the limit trips a closing order passes and an opening one does not, and under an operator halt neither does. fmt, clippy, targeted tests, `make prod` in both repos.
