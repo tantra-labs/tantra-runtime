@@ -4,10 +4,16 @@
 //! Each fill posts a balanced transaction (cash, holdings, realized PnL) to the
 //! current-period journal. The journal is rolled over into the day-end archive
 //! on request or when full; balances are per period (movements only).
+//!
+//! With an event log attached ([`PortfolioActor::with_event_log`]) every change (fill or
+//! corporate-action set) is appended to a durable log BEFORE it is applied in memory, and
+//! the actor rebuilds its whole state from that log on start and after any uncertain
+//! outcome. The journal rollover then archives the live journal and marks the covered
+//! events archived in one transaction (runtime gap 0036).
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
 use tantra_ledger::journal::{
@@ -17,7 +23,10 @@ use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
     PositionSide as PortfolioPositionSide, TaxSummary,
 };
-use tantra_runtime_persistence::{ArchiveKind, DayEndArchiveStore, SqliteAuditLedger};
+use tantra_runtime_persistence::{
+    ArchiveKind, DayEndArchiveStore, PortfolioEventError, PortfolioEventKind, PortfolioEventRow,
+    PortfolioEventStore, SqliteAuditLedger,
+};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
@@ -32,62 +41,64 @@ pub const DEFAULT_HISTORY_CAPACITY: usize = 100_000;
 /// Default bound on the current-period journal's transactions.
 pub const DEFAULT_JOURNAL_CAPACITY: usize = 100_000;
 
+/// Events read per page while rebuilding from the log.
+const REPLAY_PAGE: u32 = 1000;
+
 fn new_journal(capacity: usize) -> DoubleEntryLedger {
     DoubleEntryLedger::with_max_transactions(capacity)
 }
 
-/// Portfolio actor managing position tracking and tax-lot accounting.
-pub struct PortfolioActor {
-    /// Portfolio state per account
+/// One retained fill-history entry (the traded instrument's position as of that fill).
+type HistoryEntry = (
+    Option<HeldPosition>,
+    InstrumentId,
+    PortfolioPositionSide,
+    u64,
+    Price,
+    chrono::NaiveDate,
+);
+
+/// Everything checked about a fill before any state changes.
+struct FillPlan {
+    tx: Transaction,
+    tx_id: String,
+    realized_pnl: Money,
+    new_realized_total: Money,
+    qty: u64,
+    side: PortfolioPositionSide,
+    fill_date: chrono::NaiveDate,
+}
+
+/// The replayable in-memory state of the portfolio (everything the event log rebuilds).
+struct Book {
     portfolio: PortfolioState,
-    /// Marks (last prices) for MTM valuation
     marks: Marks,
-    /// Accumulated fills for tax summary
+    /// Accumulated fills for tax summary.
     ///
     /// Each entry keeps only the traded instrument's position as of that fill
     /// (not the whole account), so memory is O(fills), not O(fills x positions).
-    /// Bounded ring (`history_capacity`, oldest evicted first); not persisted
-    /// (remainder of runtime gap 0036).
-    fills_history: VecDeque<(
-        Option<HeldPosition>,
-        InstrumentId,
-        PortfolioPositionSide,
-        u64,
-        Price,
-        chrono::NaiveDate,
-    )>,
-    /// Maximum retained `fills_history` entries.
+    /// Bounded ring (`history_capacity`, oldest evicted first); with an event log
+    /// attached the evicted part is recovered by replaying the log on demand.
+    fills_history: VecDeque<HistoryEntry>,
     history_capacity: usize,
-    /// Fills evicted from `fills_history` (tax summary covers only the retained window).
     evicted_fills: u64,
-    /// Running realized PnL over every fill (independent of history eviction).
     realized_total: Money,
-    /// Corporate actions to apply
     corporate_actions: Vec<CorporateAction>,
-    /// Double-entry journal of the current period (bounded; see [`Self::rollover_journal`]).
     journal: DoubleEntryLedger,
-    /// Configured journal capacity.
     journal_capacity: usize,
     /// Recently archived transaction ids (replay protection across rollovers), bounded to
     /// twice the journal capacity so the last full journal is always covered.
     rolled_ids: BTreeSet<String>,
     /// `rolled_ids` in archive order, oldest first.
     rolled_order: VecDeque<String>,
-    /// Day-end archive (store, scope) receiving rolled-over journals.
-    archive: Option<(DayEndArchiveStore, String)>,
-    /// Connected SEBI audit ledger
-    audit_ledger: Option<Arc<SqliteAuditLedger>>,
-    /// Actor status
-    status: ActorStatus,
-    /// Actor receiver
-    rx: mpsc::Receiver<PortfolioMsg>,
-    /// Base currency for the portfolio (from initial cash)
+    /// Ids of the transactions in the live journal.
+    journaled_ids: HashSet<String>,
     base_currency: tantra_core::Currency,
+    initial_cash: Money,
 }
 
-impl PortfolioActor {
-    /// Create a new portfolio actor with initial cash.
-    pub fn new(initial_cash: Money, rx: mpsc::Receiver<PortfolioMsg>) -> Self {
+impl Book {
+    fn new(initial_cash: Money, history_capacity: usize, journal_capacity: usize) -> Self {
         let mut portfolio = PortfolioState::new(initial_cash.currency());
         let mut default_account = AccountState::new(initial_cash.currency(), vec![]);
         // `AccountState::new` starts at zero; seed the requested opening cash.
@@ -95,139 +106,48 @@ impl PortfolioActor {
         portfolio
             .accounts
             .insert("default".to_string(), default_account);
-
         Self {
             portfolio,
             marks: Marks::new(),
             fills_history: VecDeque::new(),
-            history_capacity: DEFAULT_HISTORY_CAPACITY,
+            history_capacity,
             evicted_fills: 0,
             realized_total: Money::zero(initial_cash.currency()),
             corporate_actions: Vec::new(),
-            journal: new_journal(DEFAULT_JOURNAL_CAPACITY),
-            journal_capacity: DEFAULT_JOURNAL_CAPACITY,
+            journal: new_journal(journal_capacity),
+            journal_capacity,
             rolled_ids: BTreeSet::new(),
             rolled_order: VecDeque::new(),
-            archive: None,
-            audit_ledger: None,
-            status: ActorStatus::Starting,
-            rx,
+            journaled_ids: HashSet::new(),
             base_currency: initial_cash.currency(),
+            initial_cash,
         }
     }
 
-    /// Attach SEBI SQLite audit ledger.
-    pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
-        self.audit_ledger = Some(audit_ledger);
-        self
+    /// Empty book with the same parameters.
+    fn fresh(&self) -> Book {
+        Book::new(
+            self.initial_cash,
+            self.history_capacity,
+            self.journal_capacity,
+        )
     }
 
-    /// Bound the retained fill history (minimum 1); oldest entries are evicted.
-    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
-        self.history_capacity = capacity.max(1);
-        self
+    /// Empty book with the same parameters but another history bound.
+    fn fresh_with_history(&self, history_capacity: usize) -> Book {
+        Book::new(self.initial_cash, history_capacity, self.journal_capacity)
     }
 
-    /// Bound the journal of the current period (minimum 1).
-    pub fn with_journal_capacity(mut self, capacity: usize) -> Self {
-        self.journal_capacity = capacity.max(1);
-        self.journal = new_journal(self.journal_capacity);
-        self
-    }
-
-    /// Attach the day-end archive that receives rolled-over journals.
-    pub fn with_journal_archive(
-        mut self,
-        store: DayEndArchiveStore,
-        scope: impl Into<String>,
-    ) -> Self {
-        self.archive = Some((store, scope.into()));
-        self
-    }
-
-    /// The journal of the current period.
-    pub fn journal(&self) -> &DoubleEntryLedger {
-        &self.journal
-    }
-
-    /// Number of fills evicted from the bounded history so far.
-    pub fn evicted_fills(&self) -> u64 {
-        self.evicted_fills
-    }
-
-    /// Run the portfolio actor event loop.
-    pub async fn run(mut self) -> ActorStatus {
-        info!("PortfolioActor starting");
-        self.status = ActorStatus::Running;
-
-        while let Some(msg) = self.rx.recv().await {
-            match msg {
-                PortfolioMsg::ProcessFill { fill, reply_to } => {
-                    if self.journal_full() && self.archive.is_some() {
-                        if let Err(e) = self.rollover_journal(fill.timestamp).await {
-                            error!(error = %e, "journal rollover at capacity failed");
-                        }
-                    }
-                    let result = self.process_fill(&fill);
-                    let _ = reply_to.send(result);
-                }
-                PortfolioMsg::GetSnapshot { reply_to } => {
-                    let snapshot = self.get_snapshot();
-                    let _ = reply_to.send(snapshot);
-                }
-                PortfolioMsg::GetTaxSummary {
-                    period_start,
-                    period_end,
-                    reply_to,
-                } => {
-                    let summary = self.get_tax_summary(period_start, period_end);
-                    let _ = reply_to.send(summary);
-                }
-                PortfolioMsg::ApplyCorporateActions { actions, reply_to } => {
-                    self.corporate_actions = actions;
-                    let _ = reply_to.send(());
-                }
-                PortfolioMsg::SettleTrades {
-                    current_date,
-                    reply_to,
-                } => {
-                    let result = self.settle_trades(current_date);
-                    let _ = reply_to.send(result);
-                }
-                PortfolioMsg::RolloverJournal { as_of, reply_to } => {
-                    let result = self.rollover_journal(as_of).await;
-                    let _ = reply_to.send(result);
-                }
-                PortfolioMsg::Shutdown => {
-                    info!("PortfolioActor received shutdown signal");
-                    self.status = ActorStatus::Draining;
-                    break;
-                }
-            }
-        }
-
-        self.status = ActorStatus::Stopped;
-        info!("PortfolioActor stopped");
-        self.status
-    }
-
-    /// Number of fills currently retained in the bounded history.
-    pub fn fills_retained(&self) -> usize {
-        self.fills_history.len()
-    }
-
-    /// Process a fill from the execution layer.
-    ///
-    /// Every fallible step (position math, realized-PnL total, journal posting)
-    /// happens before any state is mutated, so a refused fill changes nothing.
-    pub fn process_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
+    /// Every check of a fill, no mutation. `replay` skips the journal capacity check: the
+    /// fill was accepted when it was logged, and a smaller capacity configured since then
+    /// must not make the log unreadable (the next change rolls the journal over).
+    fn plan_fill(&self, fill: &FillReport, replay: bool) -> Result<FillPlan, PortfolioError> {
         let instrument = fill.instrument.clone();
         let side = match fill.side {
             OrderSide::Buy => PortfolioPositionSide::Long,
             OrderSide::Sell => PortfolioPositionSide::Short,
         };
         let qty = whole_share_count(fill.quantity.value())?;
-        let price = fill.price;
         let fill_date = fill.timestamp.date_naive();
 
         // Realized PnL on a scratch account holding only this instrument's position.
@@ -241,7 +161,13 @@ impl PortfolioActor {
             .collect();
         let mut scratch = AccountState::new(self.base_currency, held);
         let realized_pnl = scratch
-            .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
+            .apply_position_fill(
+                &instrument,
+                fill.side,
+                fill.quantity,
+                fill.price,
+                fill.timestamp,
+            )
             .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
 
         let new_realized_total = self
@@ -249,18 +175,61 @@ impl PortfolioActor {
             .checked_add(realized_pnl)
             .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
 
-        // Calculate fees using the ledger's tax calculator
-        let is_delivery = true; // TODO: determine from product type
-        let fees = self.calculate_fees(fill, is_delivery);
-
-        // Journal the fill (fill ids are unique only per order).
         let tx = self.build_fill_transaction(fill, realized_pnl.amount())?;
         let tx_id = tx.id().to_string();
-        self.journal.post(tx).map_err(|e| match e {
-            LedgerError::DuplicateEntry(_) => PortfolioError::DuplicateFill(tx_id.clone()),
-            LedgerError::CapacityExceeded { limit } => PortfolioError::JournalFull { limit },
-            other => PortfolioError::LedgerError(other.to_string()),
-        })?;
+        if self.rolled_ids.contains(&tx_id) || self.journaled_ids.contains(&tx_id) {
+            return Err(PortfolioError::DuplicateFill(tx_id));
+        }
+        if !replay && self.journal_full() {
+            return Err(PortfolioError::JournalFull {
+                limit: self.journal_capacity,
+            });
+        }
+        Ok(FillPlan {
+            tx,
+            tx_id,
+            realized_pnl,
+            new_realized_total,
+            qty,
+            side,
+            fill_date,
+        })
+    }
+
+    /// Apply a planned fill. `archived` (replay only) records the id as rolled instead of
+    /// posting to the live journal.
+    fn commit_fill(
+        &mut self,
+        fill: &FillReport,
+        plan: FillPlan,
+        archived: bool,
+    ) -> Result<PortfolioUpdate, PortfolioError> {
+        let FillPlan {
+            tx,
+            tx_id,
+            realized_pnl,
+            new_realized_total,
+            qty,
+            side,
+            fill_date,
+        } = plan;
+        let instrument = fill.instrument.clone();
+        let price = fill.price;
+
+        // Calculate fees using the ledger's tax calculator
+        let is_delivery = true; // TODO: determine from product type
+        let fees = calculate_fees(fill, is_delivery);
+
+        if archived {
+            self.record_rolled(tx_id);
+        } else {
+            self.journal.post(tx).map_err(|e| match e {
+                LedgerError::DuplicateEntry(_) => PortfolioError::DuplicateFill(tx_id.clone()),
+                LedgerError::CapacityExceeded { limit } => PortfolioError::JournalFull { limit },
+                other => PortfolioError::LedgerError(other.to_string()),
+            })?;
+            self.journaled_ids.insert(tx_id);
+        }
 
         // Only now mutate the position book (same deterministic math as the scratch run).
         let default_currency = self.base_currency;
@@ -279,7 +248,6 @@ impl PortfolioActor {
             .cloned();
         self.realized_total = new_realized_total;
 
-        // Add to fills history for tax summary / realized PnL.
         if self.fills_history.len() >= self.history_capacity {
             self.fills_history.pop_front();
             self.evicted_fills += 1;
@@ -294,16 +262,14 @@ impl PortfolioActor {
         ));
 
         // Update marks for MTM
-        self.marks.marks.insert(instrument.clone(), price);
+        self.marks.marks.insert(instrument, price);
 
-        // Build response
         let positions: BTreeMap<String, Vec<HeldPosition>> = self
             .portfolio
             .accounts
             .iter()
             .map(|(k, v)| (k.clone(), v.positions.clone()))
             .collect();
-
         let cash = self
             .portfolio
             .accounts
@@ -319,60 +285,51 @@ impl PortfolioActor {
         })
     }
 
-    /// Calculate Indian statutory fees for a fill.
-    fn calculate_fees(&self, fill: &FillReport, is_delivery: bool) -> FeeBreakdown {
-        let notional = fill.price.value() * fill.quantity.value();
-
-        // STT
-        let stt_rate = if is_delivery {
-            Decimal::from(1i64) / Decimal::from(1000i64) // 0.1%
-        } else {
-            Decimal::from(1i64) / Decimal::from(4000i64) // 0.025% intraday sell only
-        };
-        let stt = if is_delivery || fill.side == OrderSide::Sell {
-            (notional * stt_rate).floor()
-        } else {
-            Decimal::ZERO
-        };
-
-        // Exchange turnover charges (NSE: ₹2.97 per crore)
-        let turnover = (notional * Decimal::from(297i64) / Decimal::from(10_000_000i64)).floor();
-
-        // SEBI turnover charges (₹10 per crore)
-        let sebi = (notional * Decimal::from(10i64) / Decimal::from(10_000_000i64)).floor();
-
-        // Stamp duty (0.015% on buy)
-        let stamp_duty = if fill.side == OrderSide::Buy {
-            (notional * Decimal::from(15i64) / Decimal::from(100_000i64)).floor()
-        } else {
-            Decimal::ZERO
-        };
-
-        // Brokerage (placeholder - would come from broker)
-        let brokerage = Decimal::ZERO;
-
-        // GST (18% on brokerage + exchange + sebi)
-        let gst_base = brokerage + turnover + sebi;
-        let gst = (gst_base * Decimal::from(18i64) / Decimal::from(100i64)).floor();
-
-        // DP charges (₹13.50 + GST on delivery sale)
-        let dp_charges = if is_delivery && fill.side == OrderSide::Sell {
-            let base = Decimal::from(1350i64) / Decimal::from(100i64); // ₹13.50 in paise
-            let gst_rate = Decimal::from(18i64) / Decimal::from(100i64);
-            let gst_dp = (base * gst_rate).floor();
-            base + gst_dp
-        } else {
-            Decimal::ZERO
-        };
-
-        FeeBreakdown {
-            stt: Money::inr(stt),
-            gst: Money::inr(gst),
-            stamp_duty: Money::inr(stamp_duty),
-            sebi_turnover: Money::inr(sebi),
-            dp_charges: Money::inr(dp_charges),
-            brokerage: Money::inr(brokerage),
+    /// Remember an archived transaction id (bounded to twice the journal capacity).
+    fn record_rolled(&mut self, id: String) {
+        if self.rolled_ids.insert(id.clone()) {
+            self.rolled_order.push_back(id);
         }
+        while self.rolled_order.len() > self.journal_capacity.saturating_mul(2) {
+            if let Some(oldest) = self.rolled_order.pop_front() {
+                self.rolled_ids.remove(&oldest);
+            }
+        }
+    }
+
+    /// After a successful archive: remember the ids and start a fresh journal.
+    fn finish_rollover(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.record_rolled(id);
+        }
+        self.journaled_ids.clear();
+        self.journal = new_journal(self.journal_capacity);
+    }
+
+    /// True when the journal is at its configured capacity.
+    fn journal_full(&self) -> bool {
+        self.journal.transactions().len() >= self.journal_capacity
+    }
+
+    /// Apply one logged event during replay.
+    fn apply_event(&mut self, row: &PortfolioEventRow) -> Result<(), PortfolioError> {
+        match row.kind {
+            PortfolioEventKind::Fill => {
+                let fill: FillReport = serde_json::from_str(&row.payload_json)
+                    .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
+                let plan = self
+                    .plan_fill(&fill, true)
+                    .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
+                self.commit_fill(&fill, plan, row.archived)
+                    .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
+            }
+            PortfolioEventKind::CorporateActions => {
+                let actions: Vec<CorporateAction> = serde_json::from_str(&row.payload_json)
+                    .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
+                self.corporate_actions = actions;
+            }
+        }
+        Ok(())
     }
 
     /// Build the balanced double-entry transaction for a fill.
@@ -415,9 +372,6 @@ impl PortfolioActor {
         debits.retain(|_, amount| !amount.is_zero());
         credits.retain(|_, amount| !amount.is_zero());
         let id = format!("{}:{}", fill.client_order_id, fill.fill_id);
-        if self.rolled_ids.contains(&id) {
-            return Err(PortfolioError::DuplicateFill(id));
-        }
         Transaction::try_new(
             id,
             fill.timestamp,
@@ -428,64 +382,10 @@ impl PortfolioActor {
         .map_err(|e| PortfolioError::LedgerError(e.to_string()))
     }
 
-    /// Archive the journal and start a fresh one for the next period.
-    ///
-    /// Balances are per journal period (movements only, no opening entry); the
-    /// full-history balance of an account is the sum over all archives plus the
-    /// live journal. Positions, realized PnL and fill history are untouched.
-    /// An empty journal returns `Ok(0)` without writing. On any archive failure
-    /// the journal is left as it was. If the database committed but the reply was
-    /// lost, the next rollover archives the same entries again, so readers must
-    /// de-duplicate archived transactions by id.
-    pub async fn rollover_journal(
-        &mut self,
-        as_of: DateTime<Utc>,
-    ) -> Result<usize, PortfolioError> {
-        let count = self.journal.transactions().len();
-        if count == 0 {
-            return Ok(0);
-        }
-        let Some((store, scope)) = self.archive.as_ref() else {
-            return Err(PortfolioError::ArchiveUnavailable);
-        };
-        let snapshot = self.journal.to_snapshot();
-        store
-            .save(
-                ArchiveKind::PortfolioJournal,
-                scope,
-                as_of,
-                snapshot.schema_version,
-                count as u64,
-                &snapshot,
-            )
-            .await
-            .map_err(|e| PortfolioError::Archive(e.to_string()))?;
-        for tx in &snapshot.transactions {
-            let id = tx.id().to_string();
-            if self.rolled_ids.insert(id.clone()) {
-                self.rolled_order.push_back(id);
-            }
-        }
-        while self.rolled_order.len() > self.journal_capacity.saturating_mul(2) {
-            if let Some(oldest) = self.rolled_order.pop_front() {
-                self.rolled_ids.remove(&oldest);
-            }
-        }
-        self.journal = new_journal(self.journal_capacity);
-        Ok(count)
-    }
-
-    /// True when the journal is at its configured capacity.
-    fn journal_full(&self) -> bool {
-        self.journal
-            .max_transactions()
-            .is_some_and(|cap| self.journal.transactions().len() >= cap)
-    }
-
     /// Get current portfolio snapshot.
     /// Sums every account in its own currency with checked arithmetic, so a
     /// portfolio mixing currencies is an error instead of a relabelled total.
-    fn get_snapshot(&self) -> Result<PortfolioSnapshot, PortfolioError> {
+    fn snapshot(&self) -> Result<PortfolioSnapshot, PortfolioError> {
         let mut cash: Option<Money> = None;
         for account in self.portfolio.accounts.values() {
             cash = Some(match cash {
@@ -534,8 +434,8 @@ impl PortfolioActor {
         })
     }
 
-    /// Get tax summary for a period.
-    fn get_tax_summary(
+    /// Tax summary over the retained fill history.
+    fn tax_summary(
         &self,
         period_start: chrono::NaiveDate,
         period_end: chrono::NaiveDate,
@@ -575,6 +475,451 @@ impl PortfolioActor {
             period_end,
             &self.corporate_actions,
         ))
+    }
+}
+
+/// Calculate Indian statutory fees for a fill.
+fn calculate_fees(fill: &FillReport, is_delivery: bool) -> FeeBreakdown {
+    let notional = fill.price.value() * fill.quantity.value();
+
+    // STT
+    let stt_rate = if is_delivery {
+        Decimal::from(1i64) / Decimal::from(1000i64) // 0.1%
+    } else {
+        Decimal::from(1i64) / Decimal::from(4000i64) // 0.025% intraday sell only
+    };
+    let stt = if is_delivery || fill.side == OrderSide::Sell {
+        (notional * stt_rate).floor()
+    } else {
+        Decimal::ZERO
+    };
+
+    // Exchange turnover charges (NSE: ₹2.97 per crore)
+    let turnover = (notional * Decimal::from(297i64) / Decimal::from(10_000_000i64)).floor();
+
+    // SEBI turnover charges (₹10 per crore)
+    let sebi = (notional * Decimal::from(10i64) / Decimal::from(10_000_000i64)).floor();
+
+    // Stamp duty (0.015% on buy)
+    let stamp_duty = if fill.side == OrderSide::Buy {
+        (notional * Decimal::from(15i64) / Decimal::from(100_000i64)).floor()
+    } else {
+        Decimal::ZERO
+    };
+
+    // Brokerage (placeholder - would come from broker)
+    let brokerage = Decimal::ZERO;
+
+    // GST (18% on brokerage + exchange + sebi)
+    let gst_base = brokerage + turnover + sebi;
+    let gst = (gst_base * Decimal::from(18i64) / Decimal::from(100i64)).floor();
+
+    // DP charges (₹13.50 + GST on delivery sale)
+    let dp_charges = if is_delivery && fill.side == OrderSide::Sell {
+        let base = Decimal::from(1350i64) / Decimal::from(100i64); // ₹13.50 in paise
+        let gst_rate = Decimal::from(18i64) / Decimal::from(100i64);
+        let gst_dp = (base * gst_rate).floor();
+        base + gst_dp
+    } else {
+        Decimal::ZERO
+    };
+
+    FeeBreakdown {
+        stt: Money::inr(stt),
+        gst: Money::inr(gst),
+        stamp_duty: Money::inr(stamp_duty),
+        sebi_turnover: Money::inr(sebi),
+        dp_charges: Money::inr(dp_charges),
+        brokerage: Money::inr(brokerage),
+    }
+}
+
+/// Portfolio actor managing position tracking and tax-lot accounting.
+pub struct PortfolioActor {
+    /// Replayable portfolio state.
+    book: Book,
+    /// Day-end archive (store, scope) receiving rolled-over journals.
+    archive: Option<(DayEndArchiveStore, String)>,
+    /// Durable event log (store, scope); every change is appended before it is applied.
+    events: Option<(PortfolioEventStore, String)>,
+    /// Id of the last log event reflected in `book`.
+    last_event_id: i64,
+    /// The in-memory book may differ from the log; rebuild before the next change.
+    stale: bool,
+    /// Connected SEBI audit ledger
+    audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    /// Actor status
+    status: ActorStatus,
+    /// Actor receiver
+    rx: mpsc::Receiver<PortfolioMsg>,
+}
+
+impl PortfolioActor {
+    /// Create a new portfolio actor with initial cash.
+    pub fn new(initial_cash: Money, rx: mpsc::Receiver<PortfolioMsg>) -> Self {
+        Self {
+            book: Book::new(
+                initial_cash,
+                DEFAULT_HISTORY_CAPACITY,
+                DEFAULT_JOURNAL_CAPACITY,
+            ),
+            archive: None,
+            events: None,
+            last_event_id: 0,
+            stale: false,
+            audit_ledger: None,
+            status: ActorStatus::Starting,
+            rx,
+        }
+    }
+
+    /// Attach SEBI SQLite audit ledger.
+    pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
+        self.audit_ledger = Some(audit_ledger);
+        self
+    }
+
+    /// Bound the retained fill history (minimum 1); oldest entries are evicted.
+    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
+        self.book.history_capacity = capacity.max(1);
+        self
+    }
+
+    /// Bound the journal of the current period (minimum 1).
+    pub fn with_journal_capacity(mut self, capacity: usize) -> Self {
+        self.book.journal_capacity = capacity.max(1);
+        self.book.journal = new_journal(self.book.journal_capacity);
+        self
+    }
+
+    /// Attach the day-end archive that receives rolled-over journals.
+    pub fn with_journal_archive(
+        mut self,
+        store: DayEndArchiveStore,
+        scope: impl Into<String>,
+    ) -> Self {
+        self.archive = Some((store, scope.into()));
+        self
+    }
+
+    /// Attach the durable event log. Every fill and corporate-action change is appended to
+    /// it before being applied, and the state is rebuilt from it on start (and whenever an
+    /// outcome was uncertain). There must be exactly one writer per `scope`. Journal
+    /// rollovers archive into the same database through this store, under this `scope`
+    /// (a separately attached day-end archive is not used in this mode).
+    pub fn with_event_log(mut self, store: PortfolioEventStore, scope: impl Into<String>) -> Self {
+        self.events = Some((store, scope.into()));
+        self.stale = true;
+        self
+    }
+
+    /// The journal of the current period.
+    pub fn journal(&self) -> &DoubleEntryLedger {
+        &self.book.journal
+    }
+
+    /// Number of fills evicted from the bounded history so far.
+    pub fn evicted_fills(&self) -> u64 {
+        self.book.evicted_fills
+    }
+
+    /// Number of fills currently retained in the bounded history.
+    pub fn fills_retained(&self) -> usize {
+        self.book.fills_history.len()
+    }
+
+    /// Run the portfolio actor event loop.
+    pub async fn run(mut self) -> ActorStatus {
+        info!("PortfolioActor starting");
+        if self.events.is_some() {
+            if let Err(e) = self.rebuild().await {
+                error!(error = %e, "portfolio rebuild from the event log failed");
+                self.status = ActorStatus::Errored(e.to_string());
+                return self.status;
+            }
+        }
+        self.status = ActorStatus::Running;
+
+        while let Some(msg) = self.rx.recv().await {
+            match msg {
+                PortfolioMsg::ProcessFill { fill, reply_to } => {
+                    let result = self.handle_fill(&fill).await;
+                    let _ = reply_to.send(result);
+                }
+                PortfolioMsg::GetSnapshot { reply_to } => {
+                    let snapshot = self.book.snapshot();
+                    let _ = reply_to.send(snapshot);
+                }
+                PortfolioMsg::GetTaxSummary {
+                    period_start,
+                    period_end,
+                    reply_to,
+                } => {
+                    let summary = self.tax_summary(period_start, period_end).await;
+                    let _ = reply_to.send(summary);
+                }
+                PortfolioMsg::ApplyCorporateActions { actions, reply_to } => {
+                    let result = self.apply_corporate_actions(actions).await;
+                    let _ = reply_to.send(result);
+                }
+                PortfolioMsg::SettleTrades {
+                    current_date,
+                    reply_to,
+                } => {
+                    let result = self.settle_trades(current_date);
+                    let _ = reply_to.send(result);
+                }
+                PortfolioMsg::RolloverJournal { as_of, reply_to } => {
+                    let result = self.rollover_journal(as_of).await;
+                    let _ = reply_to.send(result);
+                }
+                PortfolioMsg::Shutdown => {
+                    info!("PortfolioActor received shutdown signal");
+                    self.status = ActorStatus::Draining;
+                    break;
+                }
+            }
+        }
+
+        self.status = ActorStatus::Stopped;
+        info!("PortfolioActor stopped");
+        self.status
+    }
+
+    /// One fill from the actor loop: capacity-triggered rollover, then the logged fill.
+    async fn handle_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
+        if self.events.is_some() && self.stale {
+            self.rebuild().await?;
+        }
+        if self.book.journal_full() && (self.archive.is_some() || self.events.is_some()) {
+            if let Err(e) = self.rollover_journal(fill.timestamp).await {
+                error!(error = %e, "journal rollover at capacity failed");
+            }
+        }
+        self.process_fill_logged(fill).await
+    }
+
+    /// Rebuild the in-memory state from the event log; returns the number of events
+    /// replayed. Any failure names the event and leaves the current state untouched.
+    pub async fn rebuild(&mut self) -> Result<usize, PortfolioError> {
+        let scratch = self.book.fresh();
+        let (book, last_id, count) = self.replay_into(scratch).await?;
+        self.book = book;
+        self.last_event_id = last_id;
+        self.stale = false;
+        Ok(count)
+    }
+
+    /// Replay the whole log into `book`; returns the book, the last event id and the count.
+    /// The replayed journal itself is unbounded; `journal_capacity` applies to new fills.
+    async fn replay_into(&self, mut book: Book) -> Result<(Book, i64, usize), PortfolioError> {
+        let Some((store, scope)) = self.events.as_ref() else {
+            return Err(PortfolioError::EventLog("no event log attached".into()));
+        };
+        book.journal = new_journal(usize::MAX);
+        let mut after = 0i64;
+        let mut count = 0usize;
+        loop {
+            let rows = store
+                .page(scope, after, REPLAY_PAGE)
+                .await
+                .map_err(|e| PortfolioError::EventLog(e.to_string()))?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in &rows {
+                book.apply_event(row)?;
+                after = row.id;
+                count += 1;
+            }
+        }
+        Ok((book, after, count))
+    }
+
+    /// Process a fill without an event log (see [`Self::process_fill_logged`]).
+    ///
+    /// Every fallible step happens before any state is mutated, so a refused fill changes
+    /// nothing. Refused when an event log is attached, so the log cannot be bypassed.
+    pub fn process_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
+        if self.events.is_some() {
+            return Err(PortfolioError::EventLog(
+                "an event log is attached: use the actor loop / process_fill_logged".into(),
+            ));
+        }
+        let plan = self.book.plan_fill(fill, false)?;
+        self.book.commit_fill(fill, plan, false)
+    }
+
+    /// Process a fill, appending it to the event log first when one is attached.
+    pub async fn process_fill_logged(
+        &mut self,
+        fill: &FillReport,
+    ) -> Result<PortfolioUpdate, PortfolioError> {
+        if self.events.is_none() {
+            let plan = self.book.plan_fill(fill, false)?;
+            return self.book.commit_fill(fill, plan, false);
+        }
+        if self.stale {
+            self.rebuild().await?;
+        }
+        let plan = self.book.plan_fill(fill, false)?;
+        let tx_id = plan.tx_id.clone();
+        let appended = match self.events.as_ref() {
+            Some((store, scope)) => {
+                store
+                    .append(scope, PortfolioEventKind::Fill, Some(&tx_id), fill)
+                    .await
+            }
+            None => return Err(PortfolioError::EventLog("no event log attached".into())),
+        };
+        match appended {
+            Ok(id) => match self.book.commit_fill(fill, plan, false) {
+                Ok(update) => {
+                    self.last_event_id = id;
+                    Ok(update)
+                }
+                Err(e) => {
+                    self.stale = true;
+                    Err(e)
+                }
+            },
+            Err(PortfolioEventError::Duplicate { .. }) => {
+                // Another writer, or a lost reply: the next change rebuilds from the log.
+                self.stale = true;
+                Err(PortfolioError::DuplicateFill(tx_id))
+            }
+            Err(e) => {
+                self.stale = true;
+                Err(PortfolioError::EventLog(e.to_string()))
+            }
+        }
+    }
+
+    /// Replace the corporate-action set, logging it first when an event log is attached.
+    pub async fn apply_corporate_actions(
+        &mut self,
+        actions: Vec<CorporateAction>,
+    ) -> Result<(), PortfolioError> {
+        if self.events.is_none() {
+            self.book.corporate_actions = actions;
+            return Ok(());
+        }
+        if self.stale {
+            self.rebuild().await?;
+        }
+        let appended = match self.events.as_ref() {
+            Some((store, scope)) => {
+                store
+                    .append(scope, PortfolioEventKind::CorporateActions, None, &actions)
+                    .await
+            }
+            None => return Err(PortfolioError::EventLog("no event log attached".into())),
+        };
+        match appended {
+            Ok(id) => {
+                self.book.corporate_actions = actions;
+                self.last_event_id = id;
+                Ok(())
+            }
+            Err(e) => {
+                self.stale = true;
+                Err(PortfolioError::EventLog(e.to_string()))
+            }
+        }
+    }
+
+    /// Archive the journal and start a fresh one for the next period.
+    ///
+    /// Balances are per journal period (movements only, no opening entry); the
+    /// full-history balance of an account is the sum over all archives plus the
+    /// live journal. Positions, realized PnL and fill history are untouched.
+    /// An empty journal returns `Ok(0)` without writing. On any archive failure
+    /// the journal is left as it was. If the database committed but the reply was
+    /// lost, the next rollover archives the same entries again, so readers must
+    /// de-duplicate archived transactions by id. With an event log attached the archive
+    /// and the archived-marking of the covered events commit in one transaction, and a
+    /// failure makes the actor rebuild before its next change.
+    pub async fn rollover_journal(
+        &mut self,
+        as_of: DateTime<Utc>,
+    ) -> Result<usize, PortfolioError> {
+        if self.events.is_some() {
+            if self.stale {
+                self.rebuild().await?;
+            }
+            let count = self.book.journal.transactions().len();
+            if count == 0 {
+                return Ok(0);
+            }
+            let snapshot = self.book.journal.to_snapshot();
+            let saved = match self.events.as_ref() {
+                Some((store, scope)) => {
+                    store
+                        .archive_journal(
+                            scope,
+                            as_of,
+                            snapshot.schema_version,
+                            count as u64,
+                            &snapshot,
+                            self.last_event_id,
+                        )
+                        .await
+                }
+                None => return Err(PortfolioError::ArchiveUnavailable),
+            };
+            if let Err(e) = saved {
+                self.stale = true;
+                return Err(PortfolioError::Archive(e.to_string()));
+            }
+            let ids = snapshot
+                .transactions
+                .iter()
+                .map(|tx| tx.id().to_string())
+                .collect();
+            self.book.finish_rollover(ids);
+            return Ok(count);
+        }
+        let count = self.book.journal.transactions().len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let Some((store, scope)) = self.archive.as_ref() else {
+            return Err(PortfolioError::ArchiveUnavailable);
+        };
+        let snapshot = self.book.journal.to_snapshot();
+        store
+            .save(
+                ArchiveKind::PortfolioJournal,
+                scope,
+                as_of,
+                snapshot.schema_version,
+                count as u64,
+                &snapshot,
+            )
+            .await
+            .map_err(|e| PortfolioError::Archive(e.to_string()))?;
+        let ids = snapshot
+            .transactions
+            .iter()
+            .map(|tx| tx.id().to_string())
+            .collect();
+        self.book.finish_rollover(ids);
+        Ok(count)
+    }
+
+    /// Tax summary for a period. With an event log, a truncated (or stale) in-memory
+    /// history is replaced by a replay of the full log into a scratch book.
+    async fn tax_summary(
+        &self,
+        period_start: chrono::NaiveDate,
+        period_end: chrono::NaiveDate,
+    ) -> Result<TaxSummary, PortfolioError> {
+        if self.events.is_some() && (self.stale || self.book.evicted_fills > 0) {
+            let scratch = self.book.fresh_with_history(usize::MAX);
+            let (book, _, _) = self.replay_into(scratch).await?;
+            return book.tax_summary(period_start, period_end);
+        }
+        self.book.tax_summary(period_start, period_end)
     }
 
     /// Perform T+1 settlement.

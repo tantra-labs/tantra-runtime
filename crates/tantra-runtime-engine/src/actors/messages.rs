@@ -228,7 +228,7 @@ pub enum PortfolioMsg {
     /// Apply corporate actions.
     ApplyCorporateActions {
         actions: Vec<CorporateAction>,
-        reply_to: oneshot::Sender<()>,
+        reply_to: oneshot::Sender<Result<(), PortfolioError>>,
     },
     /// Perform T+1 settlement for a date.
     SettleTrades {
@@ -336,6 +336,9 @@ pub enum PortfolioError {
     /// The archive store refused or failed the save; the journal is unchanged.
     #[error("journal archive failed: {0}")]
     Archive(String),
+    /// The durable portfolio event log failed; in-memory state was not changed.
+    #[error("portfolio event log failed: {0}")]
+    EventLog(String),
 }
 
 /// Errors from archiving terminal orders.
