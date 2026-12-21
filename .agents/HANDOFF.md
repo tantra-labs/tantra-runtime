@@ -3,7 +3,13 @@
 **Date**: 2026-12-21 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: gap 0058 (d) trade journal and fee entries, 2026-12-21
+## Latest Batch: exact quotes and trades, 2026-12-21
+
+- `1d46dd5` (`tantra-market` plan 0009): no f64 quote or trade conversion is left; only `Instrument` data is f64 (gap 0024). `expected_price` in a price-collar error is a decimal string.
+- Not run, changed only for the new types (lint compiles them): server test binaries `bar_pump`, `market_data`, `options_chain`, `portfolio_rebalance`, `portfolio_risk`, `portfolio_risk_series_http`, `portfolio_valuation`, `rest_backtest_l2`, `rest_backtest_l2_parquet`, `strategy_loop`, `ticks_tests`.
+- Next: plan 0017 (daily loss and day rollover).
+
+## Prior batch: gap 0058 (d) trade journal and fee entries, 2026-12-21
 
 - **Trade journal on** (plan 0016): with `TANTRA_DATABASE_URL` set, `/trade-journal/*` is stored in SQL (migration 019) and filled from closed paper trades by `TradeJournalWriter`; without it the routes still answer 503. Fixed on the way: optional `starting_balance`, balance currency, annotations that no read returned, trade cursor.
 - **Fee entries**: the portfolio journal books each fill's reported fee, never an estimate. Live adapters report zero today.
@@ -22,7 +28,7 @@
 
 ### Next step (this repo), in suggested order
 
-1. **0058**: (f) done, bars are `tantra_core::Bar` end to end (`tantra-market` plan 0008); quotes and trades are still f64 (0024). Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
+1. **0058**: (f) done, bars are `tantra_core::Bar` end to end (`tantra-market` plan 0008); quotes and trades are exact too (plan 0009). Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
 2. **0053** remainder, once the operator has chosen a broker.
 
 ## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
