@@ -20,12 +20,13 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 2. `record_fill` and `record_cancellation` do not move the day: their times may come from a broker.
 3. The first call on a new engine only notes the day. It does not clear counters.
 4. `record_pnl` takes `now`. This breaks the signature on purpose; there is no production caller to migrate.
-5. Limit halts lifted by a new day are reported to the audit observer as `system:day_rollover`. Operator halts stay.
-6. Snapshots store the halt causes. The fields default to empty, so old snapshots still load; a halt without a cause counts as an operator halt.
-7. `RiskSnapshot::scope_at(now)` decides what to restore, by the snapshot's `session_day` (or `taken_at` when it has none). From an earlier day, only operator halts are restored. This replaces `restore_scope` in the server.
-8. **Reporting**: `PortfolioActor` reports the realized profit or loss of each fill it applies, without fees. A late fill counts on the day it is applied: too strict is the safe side.
-9. **Crash safety**: when the actor rebuilds from its event log it adds up today's losses per algo and hands them to `restore_daily_loss`, which only ever raises the gate's values. A loss after the last snapshot is therefore not lost.
-10. **Paper accounts opened through REST do not report.** The gate is shared, so one caller's paper losses would stop every other caller.
+5. **Found while planning**: `resume_global` returns to `Active`. If an operator set reduce-only before the limit halt, the new day would silently drop it. A limit halt therefore remembers reduce-only and a new day returns to it; the snapshot stores that too. `set_reduce_only` also clears the halt cause.
+6. Limit halts lifted by a new day are reported to the audit observer as `system:day_rollover`. Operator halts stay.
+7. Snapshots store the halt causes. The fields default to empty, so old snapshots still load; a halt without a cause counts as an operator halt.
+8. `RiskSnapshot::scope_at(now)` decides what to restore, by the snapshot's `session_day` (or `taken_at` when it has none). From an earlier day, only operator halts are restored. This replaces `restore_scope` in the server.
+9. **Reporting**: `PortfolioActor` reports the realized profit or loss of each fill it applies, without fees. A late fill counts on the day it is applied: too strict is the safe side.
+10. **Crash safety**: when the actor rebuilds from its event log it adds up today's losses per algo and hands them to `restore_daily_loss`, which only ever raises the gate's values. A loss after the last snapshot is therefore not lost.
+11. **Paper accounts opened through REST do not report.** The gate is shared, so one caller's paper losses would stop every other caller.
 
 ### Not changed
 
@@ -37,4 +38,4 @@ When the limit is reached the gate halts everything except cancels, including or
 - [ ] B. `tantra-runtime-engine`: `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
 - [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order.
 
-**Verification**: a losing round trip halts the next order at the limit; the next IST day trades again; an operator halt survives the day change; a restart keeps the loss even when the snapshot is older; a rebuild does not count twice; a fill dated in the future does not clear today's loss. fmt, clippy, targeted tests, `make prod` in both repos.
+**Verification**: a losing round trip halts the next order at the limit; the next IST day trades again; an operator halt and an operator reduce-only survive the day change; a restart keeps the loss even when the snapshot is older; a rebuild does not count twice; a fill dated in the future does not clear today's loss. fmt, clippy, targeted tests, `make prod` in both repos.
