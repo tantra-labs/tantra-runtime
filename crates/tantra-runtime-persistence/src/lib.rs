@@ -10,6 +10,7 @@
 pub mod approvals;
 pub mod audit;
 pub mod correlation;
+pub mod day_end_archives;
 pub mod decisions;
 pub mod domain_stores;
 pub mod dossiers;
@@ -30,6 +31,7 @@ pub use audit::{AuditError, AuditLedger, AuditLedgerRecord, GENESIS_HASH, Sqlite
 pub use correlation::{
     CorrelationClock, CorrelationStoreError, CorrelationWriter, SqlxOrderCorrelationStore,
 };
+pub use day_end_archives::{ArchiveKind, ArchiveMeta, DayEndArchiveError, DayEndArchiveStore};
 pub use decisions::{DecisionStore, DecisionStoreError, PersistedDecision, sha256_hex};
 pub use domain_stores::{SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore};
 pub use dossiers::{
