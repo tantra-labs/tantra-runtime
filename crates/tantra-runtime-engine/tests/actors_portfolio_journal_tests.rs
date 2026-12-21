@@ -5,7 +5,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use tantra_core::uuid::Uuid;
-use tantra_core::{Exchange, FillReport, InstrumentId, Money, OrderSide, Price, Quantity};
+use tantra_core::{
+    Currency, Exchange, FeeBreakdown, FillReport, InstrumentId, Money, OrderSide, Price, Quantity,
+};
 use tantra_ledger::journal::{AccountCode, LedgerSnapshot, ProductType};
 use tantra_runtime_engine::actors::PortfolioActor;
 use tantra_runtime_engine::actors::messages::{PortfolioError, PortfolioMsg};
@@ -384,4 +386,119 @@ async fn running_actor_rolls_over_at_capacity() {
         .unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].item_count, 2);
+}
+
+/// Net debit balance of an expense account.
+fn expense(a: &PortfolioActor, code: &str) -> Decimal {
+    a.journal().net_debit_balance(&AccountCode::new(code))
+}
+
+fn breakdown() -> FeeBreakdown {
+    let inr = |s| Money::inr(d(s));
+    FeeBreakdown {
+        brokerage: inr("20"),
+        stt: inr("1.25"),
+        exchange_charges: inr("0.30"),
+        gst: inr("3.65"),
+        stamp_duty: inr("0.15"),
+        sebi_charges: inr("0.01"),
+    }
+}
+
+#[test]
+fn itemized_fees_go_to_their_expense_accounts() {
+    let mut a = actor();
+    let mut buy = fill(1, OrderSide::Buy, 10, "100.00");
+    buy.fee = Money::inr(d("25.36"));
+    buy.fee_breakdown = Some(breakdown());
+    assert_eq!(a.process_fill(&buy).unwrap().fees, Money::inr(d("25.36")));
+    // Only the components are given: they are the fee.
+    let mut sell = fill(2, OrderSide::Sell, 10, "120.00");
+    sell.fee_breakdown = Some(breakdown());
+    let update = a.process_fill(&sell).unwrap();
+    assert_eq!(update.fees, Money::inr(d("25.36")));
+    // Realized PnL stays gross of fees.
+    assert_eq!(update.realized_pnl, Money::inr(d("200")));
+
+    let j = a.journal();
+    assert_eq!(j.net_debit_balance(&cash()), d("149.28"));
+    assert_eq!(j.net_debit_balance(&holdings()), d("0"));
+    assert_eq!(j.net_debit_balance(&income()), d("-200"));
+    for (code, twice) in [
+        (AccountCode::EXPENSES_BROKERAGE, "40"),
+        (AccountCode::EXPENSES_TAXES_STT, "2.50"),
+        (AccountCode::EXPENSES_EXCHANGE_FEES, "0.60"),
+        (AccountCode::EXPENSES_TAXES_GST, "7.30"),
+        (AccountCode::EXPENSES_TAXES_STAMP_DUTY, "0.30"),
+        (AccountCode::EXPENSES_SEBI_FEES, "0.02"),
+        (AccountCode::EXPENSES_FEES_UNITEMIZED, "0"),
+    ] {
+        assert_eq!(expense(&a, code), d(twice), "{code}");
+    }
+    assert!(j.verify_double_entry_balance());
+    assert_eq!(j.verify_accounting_identity(), Ok(()));
+}
+
+#[test]
+fn a_fee_without_a_matching_breakdown_is_booked_whole() {
+    let mut a = actor();
+    let mut buy = fill(1, OrderSide::Buy, 10, "100.00");
+    buy.fee = Money::inr(d("30"));
+    a.process_fill(&buy).unwrap();
+    // Components that do not add up to the fee are not trusted.
+    let mut sell = fill(2, OrderSide::Sell, 10, "100.00");
+    sell.fee = Money::inr(d("40"));
+    sell.fee_breakdown = Some(breakdown());
+    a.process_fill(&sell).unwrap();
+    assert_eq!(expense(&a, AccountCode::EXPENSES_FEES_UNITEMIZED), d("70"));
+    assert_eq!(expense(&a, AccountCode::EXPENSES_BROKERAGE), d("0"));
+    assert_eq!(a.journal().net_debit_balance(&cash()), d("-70"));
+    assert_eq!(a.journal().verify_accounting_identity(), Ok(()));
+}
+
+#[test]
+fn a_fill_that_reports_no_fee_books_none() {
+    let mut a = actor();
+    let update = a
+        .process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    assert!(update.fees.amount().is_zero());
+    let tx = &a.journal().transactions()[0];
+    assert_eq!((tx.debits().len(), tx.credits().len()), (1, 1));
+}
+
+#[test]
+fn a_fee_larger_than_the_sale_and_a_rebate_still_balance() {
+    let mut a = actor();
+    let mut sell = fill(1, OrderSide::Sell, 1, "10.00");
+    sell.fee = Money::inr(d("20"));
+    a.process_fill(&sell).unwrap();
+    assert_eq!(a.journal().net_debit_balance(&cash()), d("-10"));
+    let mut rebate = fill(2, OrderSide::Buy, 1, "10.00");
+    rebate.fee = Money::inr(d("-3"));
+    a.process_fill(&rebate).unwrap();
+    assert_eq!(a.journal().net_debit_balance(&cash()), d("-17"));
+    assert_eq!(expense(&a, AccountCode::EXPENSES_FEES_UNITEMIZED), d("17"));
+    assert_eq!(a.journal().verify_accounting_identity(), Ok(()));
+}
+
+#[test]
+fn a_fee_that_cannot_be_booked_never_refuses_the_fill() {
+    let mut a = actor();
+    let mut foreign = fill(1, OrderSide::Buy, 10, "100.00");
+    foreign.fee = Money::new(d("1"), Currency::Usd);
+    // `fees` reports what was journaled: nothing.
+    assert!(a.process_fill(&foreign).unwrap().fees.amount().is_zero());
+    assert_eq!(a.journal().net_debit_balance(&cash()), d("-1000"));
+
+    // Components in mixed currencies are ignored; the fee itself is still good.
+    let mut mixed = fill(2, OrderSide::Buy, 10, "100.00");
+    mixed.fee = Money::inr(d("25"));
+    mixed.fee_breakdown = Some(FeeBreakdown {
+        stt: Money::new(d("1"), Currency::Usd),
+        ..breakdown()
+    });
+    assert_eq!(a.process_fill(&mixed).unwrap().fees, Money::inr(d("25")));
+    assert_eq!(expense(&a, AccountCode::EXPENSES_FEES_UNITEMIZED), d("25"));
+    assert_eq!(a.journal().verify_accounting_identity(), Ok(()));
 }

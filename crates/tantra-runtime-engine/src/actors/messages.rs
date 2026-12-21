@@ -268,32 +268,8 @@ pub struct PortfolioUpdate {
     pub realized_pnl: Money,
     /// Updated cash balance
     pub cash: Money,
-    /// Any tax/fee breakdown
-    pub fees: FeeBreakdown,
-}
-
-/// Fee breakdown for a fill.
-#[derive(Debug, Clone)]
-pub struct FeeBreakdown {
-    pub stt: Money,
-    pub gst: Money,
-    pub stamp_duty: Money,
-    pub sebi_turnover: Money,
-    pub dp_charges: Money,
-    pub brokerage: Money,
-}
-
-impl Default for FeeBreakdown {
-    fn default() -> Self {
-        Self {
-            stt: Money::inr(Decimal::ZERO),
-            gst: Money::inr(Decimal::ZERO),
-            stamp_duty: Money::inr(Decimal::ZERO),
-            sebi_turnover: Money::inr(Decimal::ZERO),
-            dp_charges: Money::inr(Decimal::ZERO),
-            brokerage: Money::inr(Decimal::ZERO),
-        }
-    }
+    /// Fee journaled for this fill, as the fill reported it (never an estimate)
+    pub fees: Money,
 }
 
 /// Portfolio snapshot for reporting.

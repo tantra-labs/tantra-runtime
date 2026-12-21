@@ -5,7 +5,9 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 use tantra_core::uuid::Uuid;
-use tantra_core::{Exchange, FillReport, InstrumentId, Money, OrderSide, Price, Quantity};
+use tantra_core::{
+    Currency, Exchange, FillReport, InstrumentId, Money, OrderSide, Price, Quantity,
+};
 use tantra_ledger::journal::LedgerSnapshot;
 use tantra_ledger::portfolio::CorporateAction;
 use tantra_runtime_engine::actors::PortfolioActor;
@@ -128,6 +130,25 @@ async fn restarted_actor_matches_the_original() {
     assert_eq!(b.journal().to_snapshot(), journal_a);
     assert_eq!(b.fills_retained(), retained);
     assert_eq!(observe((b, _tb)).await, seen_a);
+}
+
+/// Fills logged before fees were journaled can carry any fee; none may make the log unreadable.
+#[tokio::test]
+async fn fees_survive_a_restart_and_never_block_it() {
+    let db = db().await;
+    let (mut a, _ta) = actor(&db, SCOPE, 100);
+    for (n, fee) in [
+        (1, Money::inr(Decimal::from(25))),
+        (2, Money::new(Decimal::ONE, Currency::Usd)),
+    ] {
+        let mut f = fill(n, OrderSide::Buy, 10, "100.00");
+        f.fee = fee;
+        a.process_fill_logged(&f).await.unwrap();
+    }
+    assert_eq!(a.journal().unitemized_fees(), Decimal::from(25));
+    let (mut b, _tb) = actor(&db, SCOPE, 100);
+    assert_eq!(b.rebuild().await.unwrap(), 2);
+    assert_eq!(b.journal().to_snapshot(), a.journal().to_snapshot());
 }
 
 #[tokio::test]

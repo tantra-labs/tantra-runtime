@@ -1,7 +1,7 @@
 //! Portfolio actor managing position tracking, FIFO tax-lot accounting, MTM valuation,
 //! and a bounded double-entry journal of fills.
 //!
-//! Each fill posts a balanced transaction (cash, holdings, realized PnL) to the
+//! Each fill posts a balanced transaction (cash, holdings, realized PnL, reported fees) to the
 //! current-period journal. The journal is rolled over into the day-end archive
 //! on request or when full; balances are per period (movements only).
 //!
@@ -31,8 +31,8 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use crate::actors::messages::{
-    ActorStatus, FeeBreakdown, PortfolioError, PortfolioMsg, PortfolioSettleResult,
-    PortfolioSnapshot, PortfolioUpdate,
+    ActorStatus, PortfolioError, PortfolioMsg, PortfolioSettleResult, PortfolioSnapshot,
+    PortfolioUpdate,
 };
 
 /// Default bound on retained per-fill history entries.
@@ -67,6 +67,7 @@ struct FillPlan {
     qty: u64,
     side: PortfolioPositionSide,
     fill_date: chrono::NaiveDate,
+    fee: Money,
 }
 
 /// The replayable in-memory state of the portfolio (everything the event log rebuilds).
@@ -175,7 +176,7 @@ impl Book {
             .checked_add(realized_pnl)
             .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
 
-        let tx = self.build_fill_transaction(fill, realized_pnl.amount())?;
+        let (tx, fee) = self.build_fill_transaction(fill, realized_pnl.amount())?;
         let tx_id = tx.id().to_string();
         if self.rolled_ids.contains(&tx_id) || self.journaled_ids.contains(&tx_id) {
             return Err(PortfolioError::DuplicateFill(tx_id));
@@ -193,6 +194,7 @@ impl Book {
             qty,
             side,
             fill_date,
+            fee: Money::new(fee, self.base_currency),
         })
     }
 
@@ -212,13 +214,10 @@ impl Book {
             qty,
             side,
             fill_date,
+            fee,
         } = plan;
         let instrument = fill.instrument.clone();
         let price = fill.price;
-
-        // Calculate fees using the ledger's tax calculator
-        let is_delivery = true; // TODO: determine from product type
-        let fees = calculate_fees(fill, is_delivery);
 
         if archived {
             self.record_rolled(tx_id);
@@ -281,7 +280,7 @@ impl Book {
             positions,
             realized_pnl,
             cash,
-            fees,
+            fees: fee,
         })
     }
 
@@ -332,10 +331,11 @@ impl Book {
         Ok(())
     }
 
-    /// Build the balanced double-entry transaction for a fill.
+    /// Build the balanced double-entry transaction for a fill, and the fee it books.
     ///
-    /// Buy: credit cash `notional`, debit holdings `notional + pnl`. Sell: debit
-    /// cash `notional`, credit holdings `notional - pnl`. Realized PnL (rounded to
+    /// Buy: credit cash `notional + fee`, debit holdings `notional + pnl`. Sell: debit
+    /// cash `notional - fee`, credit holdings `notional - pnl`. The fee is debited to its
+    /// expense accounts (see [`reported_fee`]) and stays out of cost basis and realized PnL. Realized PnL (rounded to
     /// 8 dp so both sides stay exactly equal) goes to `INCOME_REALIZED_PNL`.
     /// Invariant: the holdings net debit balance equals the sum over instruments
     /// of signed quantity x entry price (up to 8 dp rounding).
@@ -343,29 +343,28 @@ impl Book {
         &self,
         fill: &FillReport,
         realized: Decimal,
-    ) -> Result<Transaction, PortfolioError> {
-        // Holdings stay Delivery until the product type is known (see is_delivery TODO).
+    ) -> Result<(Transaction, Decimal), PortfolioError> {
+        // Holdings stay Delivery until the product type is known (gap 0058 d).
         let holdings = AccountCode::holdings_for(ProductType::Delivery);
         let cash = AccountCode::new(AccountCode::CASH_AT_BROKER);
         let income = AccountCode::new(AccountCode::INCOME_REALIZED_PNL);
         let notional = fill.price.value() * fill.quantity.value();
         let pnl = realized.round_dp(8);
+        let (fee, fee_parts) = reported_fee(fill, self.base_currency);
+        // Signed legs: positive is a debit, negative a credit.
+        let (cash_in, holdings_in) = match fill.side {
+            OrderSide::Buy => (-notional - fee, notional + pnl),
+            OrderSide::Sell => (notional - fee, pnl - notional),
+        };
         let mut debits: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
         let mut credits: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
-        match fill.side {
-            OrderSide::Buy => {
-                credits.insert(cash, notional);
-                debits.insert(holdings, notional + pnl);
+        let legs = [(cash, cash_in), (holdings, holdings_in), (income, -pnl)];
+        for (account, amount) in legs.into_iter().chain(fee_parts) {
+            if amount.is_sign_negative() {
+                credits.insert(account, -amount);
+            } else {
+                debits.insert(account, amount);
             }
-            OrderSide::Sell => {
-                debits.insert(cash, notional);
-                credits.insert(holdings, notional - pnl);
-            }
-        }
-        if pnl > Decimal::ZERO {
-            credits.insert(income, pnl);
-        } else {
-            debits.insert(income, -pnl);
         }
         // The ledger refuses zero legs: a position closed at price zero moves no cash, and one
         // with zero basis relieves no holdings. Both are still real fills.
@@ -379,6 +378,7 @@ impl Book {
             credits,
             format!("Fill {:?} {} {}", fill.side, fill.quantity, fill.instrument),
         )
+        .map(|tx| (tx, fee))
         .map_err(|e| PortfolioError::LedgerError(e.to_string()))
     }
 
@@ -478,60 +478,56 @@ impl Book {
     }
 }
 
-/// Calculate Indian statutory fees for a fill.
-fn calculate_fees(fill: &FillReport, is_delivery: bool) -> FeeBreakdown {
-    let notional = fill.price.value() * fill.quantity.value();
-
-    // STT
-    let stt_rate = if is_delivery {
-        Decimal::from(1i64) / Decimal::from(1000i64) // 0.1%
-    } else {
-        Decimal::from(1i64) / Decimal::from(4000i64) // 0.025% intraday sell only
+/// Total fee of a fill and the expense accounts it belongs to; amounts are negative for a rebate.
+///
+/// Only what the fill reports is booked. The components are used when they add up to the fee (or
+/// when only they are given); otherwise the fee goes, whole, to the unitemized account.
+///
+/// A fee in another currency cannot be booked. It is left out and logged, never a reason to refuse
+/// the fill: the position is real, a refusal would halt the account, and a logged fill must stay
+/// replayable.
+fn reported_fee(
+    fill: &FillReport,
+    base_currency: tantra_core::Currency,
+) -> (Decimal, Vec<(AccountCode, Decimal)>) {
+    // Components in mixed currencies have no total and count as not given.
+    let itemized = fill
+        .fee_breakdown
+        .as_ref()
+        .and_then(|b| b.total().ok().map(|total| (b, total)));
+    let fee = match itemized {
+        Some((_, total)) if fill.fee.amount().is_zero() => total,
+        _ => fill.fee,
     };
-    let stt = if is_delivery || fill.side == OrderSide::Sell {
-        (notional * stt_rate).floor()
-    } else {
-        Decimal::ZERO
-    };
-
-    // Exchange turnover charges (NSE: ₹2.97 per crore)
-    let turnover = (notional * Decimal::from(297i64) / Decimal::from(10_000_000i64)).floor();
-
-    // SEBI turnover charges (₹10 per crore)
-    let sebi = (notional * Decimal::from(10i64) / Decimal::from(10_000_000i64)).floor();
-
-    // Stamp duty (0.015% on buy)
-    let stamp_duty = if fill.side == OrderSide::Buy {
-        (notional * Decimal::from(15i64) / Decimal::from(100_000i64)).floor()
-    } else {
-        Decimal::ZERO
-    };
-
-    // Brokerage (placeholder - would come from broker)
-    let brokerage = Decimal::ZERO;
-
-    // GST (18% on brokerage + exchange + sebi)
-    let gst_base = brokerage + turnover + sebi;
-    let gst = (gst_base * Decimal::from(18i64) / Decimal::from(100i64)).floor();
-
-    // DP charges (₹13.50 + GST on delivery sale)
-    let dp_charges = if is_delivery && fill.side == OrderSide::Sell {
-        let base = Decimal::from(1350i64) / Decimal::from(100i64); // ₹13.50 in paise
-        let gst_rate = Decimal::from(18i64) / Decimal::from(100i64);
-        let gst_dp = (base * gst_rate).floor();
-        base + gst_dp
-    } else {
-        Decimal::ZERO
-    };
-
-    FeeBreakdown {
-        stt: Money::inr(stt),
-        gst: Money::inr(gst),
-        stamp_duty: Money::inr(stamp_duty),
-        sebi_turnover: Money::inr(sebi),
-        dp_charges: Money::inr(dp_charges),
-        brokerage: Money::inr(brokerage),
+    if fee.amount().is_zero() {
+        return (Decimal::ZERO, Vec::new());
     }
+    if fee.currency() != base_currency {
+        error!(
+            fill_id = %fill.fill_id,
+            fee = %fee.amount(),
+            fee_currency = fee.currency().code(),
+            account_currency = base_currency.code(),
+            "fee is not in the account's currency and was not journaled"
+        );
+        return (Decimal::ZERO, Vec::new());
+    }
+    let parts = match itemized {
+        Some((b, total)) if total == fee => vec![
+            (AccountCode::EXPENSES_BROKERAGE, b.brokerage),
+            (AccountCode::EXPENSES_TAXES_STT, b.stt),
+            (AccountCode::EXPENSES_EXCHANGE_FEES, b.exchange_charges),
+            (AccountCode::EXPENSES_TAXES_GST, b.gst),
+            (AccountCode::EXPENSES_TAXES_STAMP_DUTY, b.stamp_duty),
+            (AccountCode::EXPENSES_SEBI_FEES, b.sebi_charges),
+        ],
+        _ => vec![(AccountCode::EXPENSES_FEES_UNITEMIZED, fee)],
+    };
+    let parts = parts
+        .into_iter()
+        .map(|(code, amount)| (AccountCode::new(code), amount.amount()))
+        .collect();
+    (fee.amount(), parts)
 }
 
 /// Portfolio actor managing position tracking and tax-lot accounting.
