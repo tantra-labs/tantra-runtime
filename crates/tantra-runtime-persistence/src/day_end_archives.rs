@@ -99,6 +99,81 @@ fn meta(
     })
 }
 
+fn map_insert(
+    res: Result<(), sqlx::Error>,
+    kind: ArchiveKind,
+    scope: &str,
+    as_of: DateTime<Utc>,
+) -> Result<(), DayEndArchiveError> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            Err(DayEndArchiveError::AlreadyArchived {
+                kind: kind.as_str(),
+                scope: scope.to_owned(),
+                as_of,
+            })
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Insert an archive row on a PostgreSQL connection; `as_of` must already be truncated to
+/// microseconds.
+pub(crate) async fn insert_pg(
+    conn: &mut sqlx::PgConnection,
+    kind: ArchiveKind,
+    scope: &str,
+    as_of: DateTime<Utc>,
+    schema_version: u32,
+    item_count: i64,
+    json: &str,
+) -> Result<(), DayEndArchiveError> {
+    let res = sqlx::query(
+        "INSERT INTO day_end_archives \
+             (kind, scope, as_of, schema_version, item_count, payload_json) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(kind.as_str())
+    .bind(scope)
+    .bind(as_of)
+    .bind(i64::from(schema_version))
+    .bind(item_count)
+    .bind(json)
+    .execute(conn)
+    .await
+    .map(|_| ());
+    map_insert(res, kind, scope, as_of)
+}
+
+/// Insert an archive row on a SQLite connection; `as_of` must already be truncated to
+/// microseconds.
+pub(crate) async fn insert_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    kind: ArchiveKind,
+    scope: &str,
+    as_of: DateTime<Utc>,
+    schema_version: u32,
+    item_count: i64,
+    json: &str,
+) -> Result<(), DayEndArchiveError> {
+    let res = sqlx::query(
+        "INSERT INTO day_end_archives \
+             (kind, scope, as_of, schema_version, item_count, payload_json) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(kind.as_str())
+    .bind(scope)
+    .bind(ts_text(as_of))
+    .bind(i64::from(schema_version))
+    .bind(item_count)
+    .bind(json)
+    .execute(conn)
+    .await
+    .map(|_| ());
+    map_insert(res, kind, scope, as_of)
+}
+
 impl DayEndArchiveStore {
     /// Create a store over the given database.
     pub fn new(db: &Database) -> Self {
@@ -119,46 +194,15 @@ impl DayEndArchiveStore {
         let json = serde_json::to_string(payload)?;
         let count = i64::try_from(item_count)
             .map_err(|_| DayEndArchiveError::Corrupt(format!("item_count {item_count}")))?;
-        let res = match &self.db {
-            Database::Postgres(pool) => sqlx::query(
-                "INSERT INTO day_end_archives \
-                     (kind, scope, as_of, schema_version, item_count, payload_json) \
-                     VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(kind.as_str())
-            .bind(scope)
-            .bind(as_of)
-            .bind(i64::from(schema_version))
-            .bind(count)
-            .bind(&json)
-            .execute(pool)
-            .await
-            .map(|_| ()),
-            Database::Sqlite(pool) => sqlx::query(
-                "INSERT INTO day_end_archives \
-                     (kind, scope, as_of, schema_version, item_count, payload_json) \
-                     VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(kind.as_str())
-            .bind(scope)
-            .bind(ts_text(as_of))
-            .bind(i64::from(schema_version))
-            .bind(count)
-            .bind(&json)
-            .execute(pool)
-            .await
-            .map(|_| ()),
-        };
-        match res {
-            Ok(()) => Ok(()),
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                Err(DayEndArchiveError::AlreadyArchived {
-                    kind: kind.as_str(),
-                    scope: scope.to_owned(),
-                    as_of,
-                })
+        match &self.db {
+            Database::Postgres(pool) => {
+                let mut conn = pool.acquire().await?;
+                insert_pg(&mut conn, kind, scope, as_of, schema_version, count, &json).await
             }
-            Err(e) => Err(e.into()),
+            Database::Sqlite(pool) => {
+                let mut conn = pool.acquire().await?;
+                insert_sqlite(&mut conn, kind, scope, as_of, schema_version, count, &json).await
+            }
         }
     }
 

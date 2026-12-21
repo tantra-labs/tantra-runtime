@@ -20,6 +20,7 @@ pub mod migrations;
 pub mod monitor;
 pub mod oms_restore;
 pub mod orders;
+pub mod portfolio_events;
 pub mod portfolios;
 pub mod positions;
 pub mod risk_snapshots;
@@ -50,6 +51,9 @@ pub use oms_restore::{
     DEFAULT_MAX_RESTORED_ORDERS, KnownOrderSeed, OmsRestoreError, RestoredOms, restore_oms,
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
+pub use portfolio_events::{
+    PortfolioEventError, PortfolioEventKind, PortfolioEventRow, PortfolioEventStore,
+};
 pub use portfolios::{
     CashEntryKind, CashLedgerEntry, DEFAULT_PORTFOLIO_ID, MAX_CASH_ENTRIES, MAX_NAME_LEN,
     MAX_ORDERS, MAX_PORTFOLIOS_PER_USER, MAX_RECORD_ID_LEN, ManualOrderRecord,
