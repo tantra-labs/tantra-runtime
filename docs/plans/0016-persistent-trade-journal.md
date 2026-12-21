@@ -32,7 +32,7 @@
 - [x] A. Port, SQL store, migration 019.
 - [x] B. Fees, open time and sink in `SharedLedger`; account-to-owner helper.
 - [x] C. Handlers on the port; fixes for `starting_balance`, currency, annotations, trade cursor; unknown trade id is 404.
-- [ ] D. Writer task, bootstrap wiring, shutdown drain, end-to-end test across a restart.
+- [x] D. Writer task, bootstrap wiring, shutdown drain, end-to-end test across a restart.
 
 ## Not covered (stays in gap 0058)
 

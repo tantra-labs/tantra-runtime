@@ -69,3 +69,5 @@ tantra-exec-paper.workspace = true
 parquet.workspace = true
 tempfile = "3"
 tokio-tungstenite = "0.24"
+# Scripted database errors in the trade-journal writer tests.
+sqlx.workspace = true

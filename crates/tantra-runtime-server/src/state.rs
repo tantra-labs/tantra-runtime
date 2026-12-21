@@ -215,6 +215,9 @@ pub struct AppState {
     /// with [`AppState::with_journal_repository`] (durable) or [`AppState::with_journal_store`]
     /// (in-memory).
     pub journal: Option<Arc<dyn tantra_runtime_persistence::TradeJournalRepository>>,
+    /// Saves closed paper trades to `journal`; shut it down after the last fill so queued trades
+    /// are written ([`AppState::with_trade_journal_writer`]).
+    pub trade_journal_writer: Option<Arc<crate::trade_journal_writer::TradeJournalWriter>>,
     /// The write ledger every risk-approved placement lands in (E11-S7, ADR 0019
     /// decision 3). `GET /orders` reads it; a restart empties it.
     pub orders: OrderLedger,
@@ -327,6 +330,7 @@ impl AppState {
             clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
             approval_queue: None,
             journal: None,
+            trade_journal_writer: None,
             orders: orders.clone(),
             exec: exec.clone(),
             paper_accounts,
@@ -543,6 +547,18 @@ impl AppState {
         repo: Arc<dyn tantra_runtime_persistence::TradeJournalRepository>,
     ) -> Self {
         self.journal = Some(repo);
+        self
+    }
+
+    /// Reports every paper lot closed from now on to `writer`. Call before cloning
+    /// `shared_ledger`: handles taken earlier do not report.
+    pub fn with_trade_journal_writer(
+        mut self,
+        writer: Arc<crate::trade_journal_writer::TradeJournalWriter>,
+    ) -> Self {
+        let ledger = self.shared_ledger.as_ref().clone();
+        self.shared_ledger = Arc::new(ledger.with_closed_lot_sink(writer.clone()));
+        self.trade_journal_writer = Some(writer);
         self
     }
 

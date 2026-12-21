@@ -716,7 +716,13 @@ pub async fn prepare_server_with_database(
         if imported != crate::PortfolioImportReport::default() {
             tracing::info!(?imported, "file portfolios imported into the database");
         }
+        let journal: Arc<dyn tantra_runtime_persistence::TradeJournalRepository> =
+            Arc::new(tantra_runtime_persistence::SqlxTradeJournalStore::new(&db));
         state = state
+            .with_journal_repository(Arc::clone(&journal))
+            .with_trade_journal_writer(crate::trade_journal_writer::TradeJournalWriter::spawn(
+                journal,
+            ))
             .with_portfolio_repository(Arc::new(
                 tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
             ))
@@ -781,6 +787,9 @@ pub async fn prepare_server_with_database(
     })
 }
 
+/// How long shutdown waits for queued closed trades to be saved.
+const TRADE_JOURNAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl PreparedServer {
     /// Run live execution beside the REST server, on the same risk engine: a halt from either
     /// side stops both. Off unless this is called. It starts once the socket is bound and stops
@@ -828,7 +837,9 @@ impl PreparedServer {
     /// `tantra.client` `Client.inproc` transport in `tantra-ffi`, root design 0006 §6.8).
     ///
     /// Live execution is not started, bar ingest is not started and the run service is not drained on drop: call
-    /// [`AppState::shutdown_runs`] on the returned state when the embedder closes.
+    /// [`AppState::shutdown_runs`] on the returned state when the embedder closes. Closed trades
+    /// are saved within moments of the fill; to wait for the last ones, also shut down
+    /// [`AppState::trade_journal_writer`].
     pub fn into_router(self) -> (axum::Router, AppState) {
         if self.live.is_some() {
             tracing::error!("live execution is configured but never runs in an in-process router");
@@ -911,10 +922,17 @@ impl PreparedServer {
             snapshotter.stop().await;
         }
         state.stop_bar_ingest();
-        let bar_report = match pump {
-            Some(pump) => Some(pump.await.context("bar ingest pump task panicked")?),
+        let pumped = match pump {
+            Some(pump) => Some(pump.await),
             None => None,
         };
+        // After the bar pump, whose bars can still fill paper orders, and even if it panicked.
+        if let Some(writer) = &state.trade_journal_writer {
+            writer.shutdown(TRADE_JOURNAL_SHUTDOWN_TIMEOUT).await;
+        }
+        let bar_report = pumped
+            .transpose()
+            .context("bar ingest pump task panicked")?;
 
         let runs_shutdown = tokio::task::spawn_blocking(move || state.shutdown_runs())
             .await

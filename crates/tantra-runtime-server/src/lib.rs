@@ -71,6 +71,7 @@ mod stream;
 mod streams;
 mod tool_runtime;
 mod trade_journal;
+pub mod trade_journal_writer;
 mod trading_state;
 mod universes;
 pub mod v2;

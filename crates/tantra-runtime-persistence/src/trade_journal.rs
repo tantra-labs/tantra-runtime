@@ -54,6 +54,21 @@ pub enum TradeJournalError {
     Corrupt(String),
 }
 
+impl TradeJournalError {
+    /// The database could not be reached, so it said nothing about the request itself.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(
+            self,
+            Self::Database(sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::PoolTimedOut)
+        )
+    }
+
+    /// The same request may succeed later.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Database(_))
+    }
+}
+
 /// Partial update of a trade annotation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnnotationPatch {
