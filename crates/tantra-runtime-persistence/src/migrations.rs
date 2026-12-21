@@ -165,6 +165,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/018_portfolio_events.up.sql"),
         down: include_str!("../migrations/postgres/018_portfolio_events.down.sql"),
     },
+    EmbeddedMigration {
+        version: 19,
+        name: "019_trade_journal",
+        up: include_str!("../migrations/postgres/019_trade_journal.up.sql"),
+        down: include_str!("../migrations/postgres/019_trade_journal.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -277,6 +283,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "018_portfolio_events",
         up: include_str!("../migrations/sqlite/018_portfolio_events.up.sql"),
         down: include_str!("../migrations/sqlite/018_portfolio_events.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 19,
+        name: "019_trade_journal",
+        up: include_str!("../migrations/sqlite/019_trade_journal.up.sql"),
+        down: include_str!("../migrations/sqlite/019_trade_journal.down.sql"),
     },
 ];
 

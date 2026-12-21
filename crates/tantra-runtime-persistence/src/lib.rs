@@ -25,6 +25,7 @@ pub mod portfolios;
 pub mod positions;
 pub mod risk_snapshots;
 pub mod sessions;
+pub mod trade_journal;
 pub mod traders;
 
 pub use approvals::{ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval};
@@ -64,6 +65,10 @@ pub use portfolios::{
 pub use positions::{PersistedPosition, PersistedPositionLot, PositionStore, PositionStoreError};
 pub use risk_snapshots::{DEFAULT_GATE_ID, RiskSnapshotStore, RiskSnapshotStoreError};
 pub use sessions::SqlxSessionStore;
+pub use trade_journal::{
+    AnnotationPatch, MAX_JOURNAL_ACCOUNTS, MAX_JOURNAL_NOTES, MAX_JOURNAL_TRADES_PER_QUERY,
+    SqlxTradeJournalStore, TradeJournalError, TradeJournalRepository,
+};
 pub use traders::{PersistedTrader, TraderStore, TraderStoreError};
 
 /// Explicit repository type aliases matching the system architecture.
