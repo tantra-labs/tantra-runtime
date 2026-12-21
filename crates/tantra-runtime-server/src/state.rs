@@ -211,9 +211,10 @@ pub struct AppState {
     /// When enabled, `POST /orders` is held in the queue until approved by an operator.
     /// Cancel and modify bypass the queue.
     pub approval_queue: Option<Arc<ApprovalQueue>>,
-    /// In-memory trade-performance journal store backing `/trade-journal/*`.
-    /// `None` until configured with [`AppState::with_journal_store`].
-    pub journal: Option<Arc<crate::trade_journal::CallerJournals>>,
+    /// Trade-performance journal repository backing `/trade-journal/*`. `None` until configured
+    /// with [`AppState::with_journal_repository`] (durable) or [`AppState::with_journal_store`]
+    /// (in-memory).
+    pub journal: Option<Arc<dyn tantra_runtime_persistence::TradeJournalRepository>>,
     /// The write ledger every risk-approved placement lands in (E11-S7, ADR 0019
     /// decision 3). `GET /orders` reads it; a restart empties it.
     pub orders: OrderLedger,
@@ -535,8 +536,18 @@ impl AppState {
         self
     }
 
+    /// Configures the trade-journal repository backing `/trade-journal/*` (annotations,
+    /// metrics, calendar, comparison), e.g. the SQL store.
+    pub fn with_journal_repository(
+        mut self,
+        repo: Arc<dyn tantra_runtime_persistence::TradeJournalRepository>,
+    ) -> Self {
+        self.journal = Some(repo);
+        self
+    }
+
     /// Configures the in-memory trade-performance journal store backing
-    /// `/trade-journal/*` (annotations, metrics, calendar, comparison).
+    /// `/trade-journal/*`, seeded as the default user's partition.
     pub fn with_journal_store(mut self, store: JournalStore) -> Self {
         self.journal = Some(Arc::new(crate::trade_journal::CallerJournals::seeded(
             tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,

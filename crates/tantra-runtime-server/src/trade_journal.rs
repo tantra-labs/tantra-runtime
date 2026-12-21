@@ -30,9 +30,13 @@ use tantra_ledger::performance::metrics::{
 };
 use tantra_ledger::performance::store::StoreError;
 use tantra_ledger::performance::{
-    model::{AccountProvenance, ClosedTrade, JournalAccountId, TradeAnnotation},
+    model::{
+        AccountProvenance, ClosedTrade, JournalAccount, JournalAccountId, JournalNote,
+        TradeAnnotation,
+    },
     store::{JournalStore, StoreLimits},
 };
+use tantra_runtime_persistence::{AnnotationPatch, TradeJournalError, TradeJournalRepository};
 // ---------------------------------------------------------------------------
 // Request / response DTOs
 // ---------------------------------------------------------------------------
@@ -330,9 +334,10 @@ pub struct AccountComparisonSideDto {
 /// Maximum number of per-caller journal partitions held in memory.
 pub const MAX_JOURNAL_PARTITIONS: usize = 4096;
 
-/// Per-caller journal caps. A new key into a full collection is refused with 409; replacing an
-/// existing entry always works. Nothing is evicted: this memory-only store is what the metrics
-/// endpoints read, so archiving would drop trades from the caller's own statistics
+/// Per-caller caps of the in-memory journal. A new key into a full collection is refused with
+/// 409; replacing an existing entry always works. Nothing is evicted. This store serves runs
+/// without a database and is lost on restart; the SQL store
+/// ([`tantra_runtime_persistence::SqlxTradeJournalStore`]) is the durable one
 /// (gap 0058(d), `docs/gaps/0058-ledger-and-core-consumer-migration.md`).
 pub const JOURNAL_LIMITS: StoreLimits = StoreLimits {
     max_accounts: Some(256),
@@ -341,11 +346,30 @@ pub const JOURNAL_LIMITS: StoreLimits = StoreLimits {
     max_closed_trades: Some(100_000),
 };
 
-/// Per-caller trade-journal partitions (gap 0013): each authenticated caller gets its own
-/// [`JournalStore`], created lazily. Locks are held only for the map lookup.
+/// Per-caller in-memory trade-journal partitions (gap 0013): each authenticated caller gets
+/// its own [`JournalStore`], created lazily. Locks are never held across an await.
 #[derive(Debug, Default)]
 pub struct CallerJournals {
     inner: std::sync::RwLock<std::collections::HashMap<String, Arc<Mutex<JournalStore>>>>,
+}
+
+fn lock_store(store: &Mutex<JournalStore>) -> std::sync::MutexGuard<'_, JournalStore> {
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn from_store_error(err: StoreError) -> TradeJournalError {
+    match err {
+        StoreError::AccountAlreadyExists(id) => {
+            TradeJournalError::AccountAlreadyExists(id.to_string())
+        }
+        StoreError::AccountNotFound(id) => TradeJournalError::AccountNotFound(id.to_string()),
+        StoreError::AnnotationNotFound(id) => TradeJournalError::TradeNotFound(id),
+        StoreError::CapacityExceeded { collection, limit } => {
+            TradeJournalError::CapacityExceeded { collection, limit }
+        }
+    }
 }
 
 impl CallerJournals {
@@ -359,7 +383,7 @@ impl CallerJournals {
     }
 
     /// The caller's partition, created empty on first use.
-    pub fn for_caller(&self, caller: &str) -> Result<Arc<Mutex<JournalStore>>, ErrorDetail> {
+    pub fn for_caller(&self, caller: &str) -> Result<Arc<Mutex<JournalStore>>, TradeJournalError> {
         {
             let map = self
                 .inner
@@ -377,11 +401,10 @@ impl CallerJournals {
             return Ok(Arc::clone(store));
         }
         if map.len() >= MAX_JOURNAL_PARTITIONS {
-            return Err(ErrorDetail::new(
-                ErrorCode::ServiceUnavailable,
-                "too many trade-journal partitions",
-            )
-            .with_context(serde_json::json!({"reason": "journal_partitions_exhausted"})));
+            return Err(TradeJournalError::CapacityExceeded {
+                collection: "journal_partitions",
+                limit: MAX_JOURNAL_PARTITIONS,
+            });
         }
         let store = Arc::new(Mutex::new(JournalStore::with_limits(JOURNAL_LIMITS)));
         map.insert(caller.to_string(), Arc::clone(&store));
@@ -389,9 +412,112 @@ impl CallerJournals {
     }
 }
 
+#[async_trait::async_trait]
+impl TradeJournalRepository for CallerJournals {
+    async fn accounts(&self, owner: &str) -> Result<Vec<JournalAccount>, TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let store = lock_store(&store);
+        let mut accounts: Vec<JournalAccount> = store.accounts().into_iter().cloned().collect();
+        accounts.sort_by_key(|a| a.id.to_string());
+        Ok(accounts)
+    }
+
+    async fn create_account(
+        &self,
+        owner: &str,
+        account: &JournalAccount,
+    ) -> Result<(), TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let mut store = lock_store(&store);
+        let id = account.id.clone();
+        let name = account.display_name.clone();
+        let result = match &account.starting_balance {
+            None => store.create_account(id, name, account.provenance, account.currency),
+            Some(balance) => store.create_account_with_balance(
+                id,
+                name,
+                account.provenance,
+                account.currency,
+                *balance,
+            ),
+        };
+        result.map(|_| ()).map_err(from_store_error)
+    }
+
+    async fn closed_trades(
+        &self,
+        owner: &str,
+        from: Option<NaiveDate>,
+        to: Option<NaiveDate>,
+    ) -> Result<Vec<ClosedTrade>, TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let store = lock_store(&store);
+        Ok(store
+            .closed_trades_in_range(from, to)
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    async fn record_closed_trade(
+        &self,
+        owner: &str,
+        trade: &ClosedTrade,
+    ) -> Result<bool, TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let mut store = lock_store(&store);
+        if store.closed_trade(&trade.trade_id).is_some() {
+            return Ok(false);
+        }
+        store
+            .try_set_closed_trade(trade.clone())
+            .map_err(from_store_error)?;
+        Ok(true)
+    }
+
+    async fn annotate(
+        &self,
+        owner: &str,
+        trade_id: &str,
+        patch: AnnotationPatch,
+    ) -> Result<TradeAnnotation, TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let mut store = lock_store(&store);
+        let mut trade = store
+            .closed_trade(trade_id)
+            .cloned()
+            .ok_or_else(|| TradeJournalError::TradeNotFound(trade_id.to_string()))?;
+        trade.annotation = patch.apply(&trade);
+        let annotation = trade.annotation.clone();
+        store
+            .try_set_closed_trade(trade)
+            .map_err(from_store_error)?;
+        Ok(annotation)
+    }
+
+    async fn notes(
+        &self,
+        owner: &str,
+        account: &JournalAccountId,
+    ) -> Result<Vec<JournalNote>, TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let store = lock_store(&store);
+        Ok(store.notes_for_account(account))
+    }
+
+    async fn set_note(&self, owner: &str, note: &JournalNote) -> Result<(), TradeJournalError> {
+        let store = self.for_caller(owner)?;
+        let mut store = lock_store(&store);
+        store
+            .set_note(&note.account_id, note.day, note.text.clone())
+            .map_err(from_store_error)
+    }
+}
+
+/// The configured journal repository, or the 503 for a server with none.
 #[allow(clippy::result_large_err)]
-fn journal_store(state: &AppState, caller: &str) -> Result<Arc<Mutex<JournalStore>>, Response> {
-    let journals = state.journal.as_ref().ok_or_else(|| {
+fn journal_repo(state: &AppState) -> Result<&Arc<dyn TradeJournalRepository>, Response> {
+    state.journal.as_ref().ok_or_else(|| {
         error(
             ErrorDetail::new(
                 ErrorCode::ServiceUnavailable,
@@ -399,25 +525,48 @@ fn journal_store(state: &AppState, caller: &str) -> Result<Arc<Mutex<JournalStor
             )
             .with_context(serde_json::json!({"reason": "no_journal_store"})),
         )
-    })?;
-    journals.for_caller(caller).map_err(error)
+    })
 }
 
-/// Maps a journal-store refusal to its response.
-fn store_refusal(err: &StoreError) -> Response {
-    let detail = match err {
-        StoreError::AccountAlreadyExists(_) => {
+/// Maps a journal repository failure to its response; internal detail stays in the log.
+fn journal_failure(err: TradeJournalError) -> Response {
+    let detail = match &err {
+        TradeJournalError::AccountAlreadyExists(_) => {
             ErrorDetail::new(ErrorCode::Conflict, err.to_string())
         }
-        StoreError::AccountNotFound(_) | StoreError::AnnotationNotFound(_) => {
+        TradeJournalError::AccountNotFound(_) | TradeJournalError::TradeNotFound(_) => {
             ErrorDetail::new(ErrorCode::NotFound, err.to_string())
         }
-        StoreError::CapacityExceeded { collection, limit } => {
-            ErrorDetail::new(ErrorCode::Conflict, err.to_string()).with_context(serde_json::json!({
+        TradeJournalError::CapacityExceeded {
+            collection: "journal_partitions",
+            ..
+        } => ErrorDetail::new(
+            ErrorCode::ServiceUnavailable,
+            "too many trade-journal partitions",
+        )
+        .with_context(serde_json::json!({"reason": "journal_partitions_exhausted"})),
+        TradeJournalError::CapacityExceeded { collection, limit } => {
+            let message = if *collection == "closed_trades" {
+                format!(
+                    "too many closed trades in the requested range (limit {limit}); narrow the date range"
+                )
+            } else {
+                err.to_string()
+            };
+            ErrorDetail::new(ErrorCode::Conflict, message).with_context(serde_json::json!({
                 "reason": "journal_capacity_exceeded",
                 "collection": collection,
                 "limit": limit,
             }))
+        }
+        TradeJournalError::Database(_)
+        | TradeJournalError::Json(_)
+        | TradeJournalError::Corrupt(_) => {
+            tracing::error!(error = %err, "trade journal store failure");
+            return failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorDetail::new(ErrorCode::InternalError, "trade journal store failure"),
+            );
         }
     };
     error(detail)
@@ -538,6 +687,22 @@ fn created<T: Serialize>(data: T) -> Response {
     response
 }
 
+fn invalid(message: impl Into<String>) -> Response {
+    failure(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorDetail::new(ErrorCode::ValidationInvalidRequest, message),
+    )
+}
+
+fn annotation_dto(annotation: &TradeAnnotation) -> TradeAnnotationDto {
+    TradeAnnotationDto {
+        tags: annotation.tags.clone(),
+        rating: annotation.rating,
+        review: annotation.review.clone(),
+        planned_risk: optional_money_dto(&annotation.planned_risk),
+    }
+}
+
 /// `GET /trade-journal/accounts` — list journal accounts.
 ///
 /// Distinct from `/portfolio/accounts` (live OMS/trading accounts): a journal
@@ -546,24 +711,23 @@ pub async fn get_trade_journal_accounts(
     caller: Caller,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let accounts: Vec<JournalAccountDto> = store
-        .accounts()
-        .iter()
-        .map(|a| JournalAccountDto {
-            id: a.id.to_string(),
-            display_name: a.display_name.clone(),
-            provenance: format!("{:?}", a.provenance),
-            currency: a.currency.code().to_string(),
-            starting_balance: a.starting_balance.as_ref().map(|m| m.amount().to_string()),
-        })
-        .collect();
+    let accounts: Vec<JournalAccountDto> = match repo.accounts(&caller.0).await {
+        Ok(accounts) => accounts
+            .iter()
+            .map(|a| JournalAccountDto {
+                id: a.id.to_string(),
+                display_name: a.display_name.clone(),
+                provenance: format!("{:?}", a.provenance),
+                currency: a.currency.code().to_string(),
+                starting_balance: a.starting_balance.as_ref().map(|m| m.amount().to_string()),
+            })
+            .collect(),
+        Err(e) => return journal_failure(e),
+    };
     success(serde_json::json!({"accounts": accounts}))
 }
 
@@ -573,8 +737,8 @@ pub async fn post_trade_journal_account(
     State(state): State<Arc<AppState>>,
     axum::extract::Json(request): axum::extract::Json<CreateAccountRequest>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
     let provenance = match parse_provenance(&request.provenance) {
@@ -583,50 +747,32 @@ pub async fn post_trade_journal_account(
     };
     let currency = match tantra_core::Currency::from_code(&request.currency) {
         Ok(c) => c,
-        Err(_) => {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorDetail::new(
-                    ErrorCode::ValidationInvalidRequest,
-                    format!("invalid currency {:?}", request.currency),
-                ),
-            );
-        }
+        Err(_) => return invalid(format!("invalid currency {:?}", request.currency)),
     };
-    let mut store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let id = JournalAccountId::new(format!("jn-{}", Uuid::new_v4()));
-    let starting_balance = request
-        .starting_balance
-        .as_deref()
-        .and_then(|s| s.parse::<Decimal>().ok())
-        .map(tantra_ledger::performance::Money::inr);
-    match starting_balance {
-        Some(bal) => match store.create_account_with_balance(
-            id,
-            request.display_name,
-            provenance,
-            currency,
-            bal,
-        ) {
-            Ok(account) => created(serde_json::json!({
-                "id": account.id,
-                "display_name": account.display_name,
-                "provenance": format!("{:?}", account.provenance),
-                "currency": account.currency.code(),
-                "starting_balance": account.starting_balance.map(|m| m.amount().to_string()),
-            })),
-            Err(e) => store_refusal(&e),
+    let starting_balance = match request.starting_balance.as_deref() {
+        None => None,
+        Some(s) => match s.parse::<Decimal>() {
+            Ok(amount) => Some(tantra_ledger::performance::Money::new(amount, currency)),
+            Err(_) => return invalid("invalid starting_balance"),
         },
-        None => failure(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorDetail::new(
-                ErrorCode::ValidationInvalidRequest,
-                "invalid starting_balance",
-            ),
-        ),
+    };
+    let mut account = JournalAccount::new(
+        JournalAccountId::new(format!("jn-{}", Uuid::new_v4())),
+        request.display_name,
+        provenance,
+        currency,
+    );
+    account.starting_balance = starting_balance;
+    if let Err(e) = repo.create_account(&caller.0, &account).await {
+        return journal_failure(e);
     }
+    created(serde_json::json!({
+        "id": account.id,
+        "display_name": account.display_name,
+        "provenance": format!("{:?}", account.provenance),
+        "currency": account.currency.code(),
+        "starting_balance": account.starting_balance.map(|m| m.amount().to_string()),
+    }))
 }
 
 /// `GET /trade-journal/overview` — metrics + edge score.
@@ -635,19 +781,19 @@ pub async fn get_trade_journal_overview(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<OverviewQuery>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The HTTP layer is allowed the wall clock; the metrics engine itself is
     // domain-pure (tantra-ledger plan 0004 — `MetricsInput::new` takes the
     // as-of explicitly and never queries the clock).
     let now = state.clock.now();
-    let trades = store.closed_trades_in_range(query.from, query.to);
-    let input = MetricsInput::new(trades.into_iter().cloned().collect(), now);
+    let trades = match repo.closed_trades(&caller.0, query.from, query.to).await {
+        Ok(t) => t,
+        Err(e) => return journal_failure(e),
+    };
+    let input = MetricsInput::new(trades, now);
     let metrics = match metrics_or_default(&input) {
         Ok(m) => m,
         Err(r) => return *r,
@@ -669,14 +815,11 @@ pub async fn get_trade_journal_overview(
             }
             _ => (None, None),
         };
-        let prior = match metrics_or_default(&MetricsInput::new(
-            store
-                .closed_trades_in_range(from, to)
-                .into_iter()
-                .cloned()
-                .collect(),
-            now,
-        )) {
+        let prior_trades = match repo.closed_trades(&caller.0, from, to).await {
+            Ok(t) => t,
+            Err(e) => return journal_failure(e),
+        };
+        let prior = match metrics_or_default(&MetricsInput::new(prior_trades, now)) {
             Ok(m) => m,
             Err(r) => return *r,
         };
@@ -700,31 +843,39 @@ pub async fn get_trade_journal_overview(
 }
 
 /// `GET /trade-journal/trades` — closed trades with annotations, cursor-paginated.
+///
+/// Rows are ordered by (exit date, trade id); the cursor is the last trade id of the previous
+/// page and is located in that ordered list.
 pub async fn get_trade_journal_trades(
     caller: Caller,
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<TradesQuery>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut trades: Vec<&ClosedTrade> = store.closed_trades_in_range(query.from, query.to);
-    // Start after the cursor (exclusive), if given.
-    if let Some(cursor) = &query.cursor {
-        trades.retain(|t| t.trade_id.as_str() > cursor.as_str());
-    }
-    let limit = query.limit.unwrap_or(100);
-    let total = trades.len();
-    let page: Vec<&ClosedTrade> = trades.into_iter().take(limit).collect();
-    let has_more = total > page.len();
-    let next_cursor = has_more.then_some(page.last().unwrap().trade_id.clone());
-    let dtos: Vec<ClosedTradeDto> = page.into_iter().map(trade_dto).collect();
+    let trades = match repo.closed_trades(&caller.0, query.from, query.to).await {
+        Ok(t) => t,
+        Err(e) => return journal_failure(e),
+    };
+    let start = match &query.cursor {
+        None => 0,
+        Some(cursor) => match trades.iter().position(|t| &t.trade_id == cursor) {
+            Some(index) => index + 1,
+            None => return invalid("unknown cursor"),
+        },
+    };
+    let limit = query.limit.unwrap_or(100).max(1);
+    let remaining = trades.get(start..).unwrap_or_default();
+    let page: Vec<&ClosedTrade> = remaining.iter().take(limit).collect();
+    let next_cursor = if remaining.len() > page.len() {
+        page.last().map(|t| t.trade_id.clone())
+    } else {
+        None
+    };
     success(TradesListResponse {
-        trades: dtos,
+        trades: page.into_iter().map(trade_dto).collect(),
         next_cursor,
     })
 }
@@ -736,32 +887,25 @@ pub async fn patch_trade_journal_trade(
     Path(trade_id): Path<String>,
     axum::extract::Json(request): axum::extract::Json<PatchTradeRequest>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let mut store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let existing = store.annotation(&trade_id).cloned().unwrap_or_default();
-    let annotation = TradeAnnotation {
-        tags: request.tags.unwrap_or(existing.tags),
-        rating: request.rating.or(existing.rating),
-        review: request.review.or(existing.review),
-        planned_risk: request
-            .planned_risk
-            .map(tantra_ledger::performance::Money::inr)
-            .or(existing.planned_risk),
-    };
-    if let Err(e) = store.set_annotation(&trade_id, annotation.clone()) {
-        return store_refusal(&e);
+    if let Some(rating) = request.rating
+        && !(1..=5).contains(&rating)
+    {
+        return invalid(format!("rating {rating} out of range 1..=5"));
     }
-    success(TradeAnnotationDto {
-        tags: annotation.tags,
-        rating: annotation.rating,
-        review: annotation.review,
-        planned_risk: optional_money_dto(&annotation.planned_risk),
-    })
+    let patch = AnnotationPatch {
+        tags: request.tags,
+        rating: request.rating,
+        review: request.review,
+        planned_risk: request.planned_risk,
+    };
+    match repo.annotate(&caller.0, &trade_id, patch).await {
+        Ok(annotation) => success(annotation_dto(&annotation)),
+        Err(e) => journal_failure(e),
+    }
 }
 
 /// `GET /trade-journal/calendar` — daily P&L heatmap for a month.
@@ -770,33 +914,32 @@ pub async fn get_trade_journal_calendar(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<CalendarQuery>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (year, month) = match parse_month(&query.month) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let calendar = match build_calendar(
-        &store
-            .closed_trades()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<ClosedTrade>>(),
-        year,
-        month,
-    ) {
+    let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        return invalid(format!("invalid month {:?}", query.month));
+    };
+    let next_first = if month == 12 {
+        NaiveDate::from_ymd_opt(year.saturating_add(1), 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    let Some(last) = next_first.and_then(|d| d.pred_opt()) else {
+        return invalid(format!("invalid month {:?}", query.month));
+    };
+    let trades = match repo.closed_trades(&caller.0, Some(first), Some(last)).await {
+        Ok(t) => t,
+        Err(e) => return journal_failure(e),
+    };
+    let calendar = match build_calendar(&trades, year, month) {
         Ok(c) => c,
-        Err(e) => {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorDetail::new(ErrorCode::ValidationInvalidRequest, e.to_string()),
-            );
-        }
+        Err(e) => return invalid(e.to_string()),
     };
     success(CalendarResponse {
         calendar: CalendarDto {
@@ -833,26 +976,18 @@ pub async fn get_trade_journal_notes(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<NotesQuery>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let account_id = match query.account {
         Some(a) => JournalAccountId::new(a),
-        None => {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorDetail::new(
-                    ErrorCode::ValidationInvalidRequest,
-                    "account query parameter is required",
-                ),
-            );
-        }
+        None => return invalid("account query parameter is required"),
     };
-    let notes = store.notes_for_account(&account_id);
+    let notes = match repo.notes(&caller.0, &account_id).await {
+        Ok(n) => n,
+        Err(e) => return journal_failure(e),
+    };
     let limit = query.limit.unwrap_or(usize::MAX);
     let dtos: Vec<NoteDto> = notes
         .into_iter()
@@ -872,28 +1007,23 @@ pub async fn post_trade_journal_note(
     State(state): State<Arc<AppState>>,
     axum::extract::Json(request): axum::extract::Json<CreateNoteRequest>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
     let account_id = JournalAccountId::new(request.account_id);
     let day = match NaiveDate::parse_from_str(&request.day, "%Y-%m-%d") {
         Ok(d) => d,
         Err(_) => {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorDetail::new(
-                    ErrorCode::ValidationInvalidRequest,
-                    format!("invalid day {:?}; expected YYYY-MM-DD", request.day),
-                ),
-            );
+            return invalid(format!(
+                "invalid day {:?}; expected YYYY-MM-DD",
+                request.day
+            ));
         }
     };
-    let mut store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(e) = store.set_note(&account_id, day, request.text) {
-        return store_refusal(&e);
+    let note = JournalNote::new(account_id, day, request.text);
+    if let Err(e) = repo.set_note(&caller.0, &note).await {
+        return journal_failure(e);
     }
     created(serde_json::json!({"ok": true}))
 }
@@ -904,56 +1034,41 @@ pub async fn get_trade_journal_compare(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<CompareQuery>,
 ) -> Response {
-    let store = match journal_store(&state, &caller.0) {
-        Ok(s) => s,
+    let repo = match journal_repo(&state) {
+        Ok(r) => r,
         Err(r) => return r,
     };
-    let store = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = state.clock.now();
 
-    let (trades_a, trades_b, is_prior_period, id_a, id_b) = if let (Some(a), Some(b)) =
-        (&query.account_a, &query.account_b)
-    {
-        (
-            store.closed_trades().into_iter().cloned().collect(),
-            store.closed_trades().into_iter().cloned().collect(),
-            false,
-            a.clone(),
-            b.clone(),
-        )
-    } else if let Some(account) = &query.account {
-        if query.mode.as_deref() != Some("previous") {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorDetail::new(
-                    ErrorCode::ValidationInvalidRequest,
-                    "compare with a single account requires mode=previous",
-                ),
-            );
-        }
-        let mut all_trades: Vec<ClosedTrade> = store.closed_trades().into_iter().cloned().collect();
-        all_trades.sort_by_key(|t| t.exit_date);
-        let mid = all_trades.len() / 2;
-        let prior: Vec<ClosedTrade> = all_trades.iter().take(mid).cloned().collect();
-        let current: Vec<ClosedTrade> = all_trades.iter().skip(mid).cloned().collect();
-        (
-            current,
-            prior,
-            true,
-            account.clone(),
-            format!("{account} (prior)"),
-        )
-    } else {
-        return failure(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorDetail::new(
-                ErrorCode::ValidationInvalidRequest,
-                "provide accountA+accountB or account+mode=previous",
-            ),
-        );
-    };
+    let (trades_a, trades_b, is_prior_period, id_a, id_b) =
+        if let (Some(a), Some(b)) = (&query.account_a, &query.account_b) {
+            let all = match repo.closed_trades(&caller.0, None, None).await {
+                Ok(t) => t,
+                Err(e) => return journal_failure(e),
+            };
+            (all.clone(), all, false, a.clone(), b.clone())
+        } else if let Some(account) = &query.account {
+            if query.mode.as_deref() != Some("previous") {
+                return invalid("compare with a single account requires mode=previous");
+            }
+            let mut all_trades = match repo.closed_trades(&caller.0, None, None).await {
+                Ok(t) => t,
+                Err(e) => return journal_failure(e),
+            };
+            all_trades.sort_by_key(|t| t.exit_date);
+            let mid = all_trades.len() / 2;
+            let prior: Vec<ClosedTrade> = all_trades.iter().take(mid).cloned().collect();
+            let current: Vec<ClosedTrade> = all_trades.iter().skip(mid).cloned().collect();
+            (
+                current,
+                prior,
+                true,
+                account.clone(),
+                format!("{account} (prior)"),
+            )
+        } else {
+            return invalid("provide accountA+accountB or account+mode=previous");
+        };
 
     let metrics_a = match metrics_or_default(&MetricsInput::new(trades_a, now)) {
         Ok(m) => m,
