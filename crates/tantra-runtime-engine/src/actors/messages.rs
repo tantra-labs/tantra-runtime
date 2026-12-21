@@ -203,6 +203,12 @@ pub enum ExecutionMsg {
         /// Number of orders archived, or the failure.
         reply_to: oneshot::Sender<Result<usize, OrderArchiveError>>,
     },
+    /// Ask the broker about every order whose submission outcome is unknown
+    /// and apply what it reports. Nothing is ever rejected automatically.
+    ResolveUnknownOrders {
+        /// Number of orders still unresolved afterwards.
+        reply_to: Option<oneshot::Sender<usize>>,
+    },
     /// Request actor shutdown.
     Shutdown,
 }

@@ -1,7 +1,7 @@
 //! Execution actor managing broker order placement, status queries, retries, and fills.
 
 use chrono::Utc;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 use tantra_core::ClientOrderId;
@@ -10,9 +10,9 @@ use tantra_exec_core::{
 };
 use tantra_ledger::oms::{FillOutcome, OrderEntry, OrderStateMachine, OrderStatus};
 use tantra_runtime_persistence::{
-    Database, FillStore, KnownOrderSeed, OrderStore, SqliteAuditLedger,
+    Database, FillStore, FillStoreError, KnownOrderSeed, OrderStore, SqliteAuditLedger,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -30,6 +30,26 @@ use tantra_runtime_persistence::{ArchiveKind, DayEndArchiveStore};
 
 /// Bound on audit writes awaiting retry after a post-dispatch audit failure.
 pub const AUDIT_RETRY_CAPACITY: usize = 1024;
+
+/// Bound on fills awaiting a database retry.
+pub const FILL_RETRY_CAPACITY: usize = 4096;
+
+/// Bound on orders whose submission outcome is unknown.
+pub const UNRESOLVED_ORDER_CAPACITY: usize = 1024;
+
+/// A fill whose persistence failed, kept (with its account) for ordered retry.
+struct PendingFill {
+    account: String,
+    fill: Box<tantra_core::FillReport>,
+    at: chrono::DateTime<Utc>,
+}
+
+/// Outcome of one attempt to store a fill.
+enum FillStored {
+    Stored,
+    Retry,
+    Dropped,
+}
 
 /// An audit write that failed after the order had already left (the order-attempt record is
 /// fail-closed and never queued), kept for retry in order.
@@ -102,6 +122,12 @@ pub struct ExecutionActor {
     audit_retry: VecDeque<PendingAudit>,
     /// Day-end archive for terminal orders (store, scope).
     order_archive: Option<(DayEndArchiveStore, String)>,
+    /// Orders sent to the broker whose outcome is unknown, with their account.
+    unresolved: BTreeMap<ClientOrderId, String>,
+    /// Fills that failed to persist, oldest first (bounded by [`FILL_RETRY_CAPACITY`]).
+    fill_retry: VecDeque<PendingFill>,
+    /// Per-account signal raised after a fill is durably stored.
+    fill_notifiers: HashMap<String, Arc<Notify>>,
 }
 
 fn is_terminal(status: OrderStatus) -> bool {
@@ -132,7 +158,43 @@ impl ExecutionActor {
             orders_db: None,
             audit_retry: VecDeque::new(),
             order_archive: None,
+            unresolved: BTreeMap::new(),
+            fill_retry: VecDeque::new(),
+            fill_notifiers: HashMap::new(),
         }
+    }
+
+    /// Track orders (typically `RestoredOms::unacknowledged`) whose broker
+    /// outcome must be resolved with [`ExecutionMsg::ResolveUnknownOrders`].
+    pub fn with_unresolved(
+        mut self,
+        orders: impl IntoIterator<Item = (ClientOrderId, String)>,
+    ) -> Self {
+        for (cid, account) in orders {
+            self.add_unresolved(cid, account);
+        }
+        self
+    }
+
+    /// Notify the account's feeder after each fill is durably stored.
+    pub fn with_fill_notifier(mut self, notifiers: HashMap<String, Arc<Notify>>) -> Self {
+        self.fill_notifiers = notifiers;
+        self
+    }
+
+    /// Orders whose submission outcome is still unknown.
+    pub fn unresolved_orders(&self) -> usize {
+        self.unresolved.len()
+    }
+
+    fn add_unresolved(&mut self, cid: ClientOrderId, account: String) {
+        if self.unresolved.len() >= UNRESOLVED_ORDER_CAPACITY && !self.unresolved.contains_key(&cid)
+        {
+            error!(client_order_id = %cid, "unresolved order set full; order not tracked");
+            self.record_error("order_outcome_unknown_overflow");
+            return;
+        }
+        self.unresolved.insert(cid, account);
     }
 
     /// Attach the day-end archive that receives terminal orders.
@@ -260,23 +322,136 @@ impl ExecutionActor {
         }
     }
 
-    /// Persist a broker fill (with its fee breakdown) when a database is attached.
-    async fn persist_fill(&self, fill: &tantra_core::FillReport, now: chrono::DateTime<Utc>) {
-        let Some((_, fills)) = &self.orders_db else {
+    /// Persist a broker fill; a failure queues it for ordered retry.
+    async fn persist_fill(
+        &mut self,
+        account: &str,
+        fill: &tantra_core::FillReport,
+        now: chrono::DateTime<Utc>,
+    ) {
+        if self.orders_db.is_none() {
             return;
+        }
+        let entry = PendingFill {
+            account: account.to_string(),
+            fill: Box::new(fill.clone()),
+            at: now,
         };
-        let fee_json = match &fill.fee_breakdown {
+        // Behind anything already queued, so storage order is preserved.
+        if self.fill_retry.is_empty() && !matches!(self.store_fill(&entry).await, FillStored::Retry)
+        {
+            return;
+        }
+        if self.fill_retry.len() >= FILL_RETRY_CAPACITY {
+            error!(fill_id = %entry.fill.fill_id, "fill retry queue full; fill dropped");
+            self.record_error("fill_retry_overflow");
+            return;
+        }
+        self.fill_retry.push_back(entry);
+    }
+
+    async fn store_fill(&self, entry: &PendingFill) -> FillStored {
+        let Some((_, fills)) = &self.orders_db else {
+            return FillStored::Dropped;
+        };
+        let fee_json = match &entry.fill.fee_breakdown {
             Some(b) => serde_json::to_string(b),
             None => Ok("{}".to_string()),
         };
-        match fee_json {
-            Ok(j) => {
-                if let Err(e) = fills.insert(fill, &j, now).await {
-                    self.persist_failed("insert fill", &e);
+        let json = match fee_json {
+            Ok(j) => j,
+            Err(e) => {
+                self.persist_failed("serialize fee breakdown", &e);
+                return FillStored::Dropped;
+            }
+        };
+        match fills.insert(&entry.fill, &json, entry.at).await {
+            Ok(_) => {
+                if let Some(n) = self.fill_notifiers.get(&entry.account) {
+                    n.notify_one();
+                }
+                FillStored::Stored
+            }
+            Err(e @ FillStoreError::TradeIdConflict { .. }) => {
+                error!(error = %e, "fill trade id conflict; fill dropped");
+                self.record_error("fill_trade_id_conflict");
+                FillStored::Dropped
+            }
+            Err(e) => {
+                self.persist_failed("insert fill", &e);
+                FillStored::Retry
+            }
+        }
+    }
+
+    /// Retry queued fills in order; stops at the first failure.
+    async fn flush_fill_retries(&mut self) {
+        while let Some(entry) = self.fill_retry.pop_front() {
+            if matches!(self.store_fill(&entry).await, FillStored::Retry) {
+                self.fill_retry.push_front(entry);
+                return;
+            }
+        }
+    }
+
+    /// Fills still waiting for a successful database write.
+    pub fn pending_fill_retries(&self) -> usize {
+        self.fill_retry.len()
+    }
+
+    /// Ask the broker about each unresolved order; returns how many remain.
+    async fn resolve_unknown_orders(&mut self) -> usize {
+        let pending: Vec<(ClientOrderId, String)> = self
+            .unresolved
+            .iter()
+            .map(|(c, a)| (*c, a.clone()))
+            .collect();
+        for (cid, account) in pending {
+            match self.broker.find_by_client_order_id(cid.as_uuid()).await {
+                Ok(Some(snap)) => {
+                    self.unresolved.remove(&cid);
+                    let order_id = snap.order_id.clone();
+                    let ack = tantra_core::OrderAck::new(
+                        order_id.clone(),
+                        cid,
+                        tantra_core::OrderStatus::New,
+                        Utc::now(),
+                    );
+                    self.handle_broker_event(&account, BrokerExecutionEvent::OrderAck(ack))
+                        .await;
+                    // Fills arrive through the stream; only close out orders that never filled.
+                    if !snap.filled_quantity.is_positive() {
+                        let end = match snap.status {
+                            tantra_core::OrderStatus::Cancelled
+                            | tantra_core::OrderStatus::Expired => {
+                                Some(BrokerExecutionEvent::OrderCancelled {
+                                    order_id,
+                                    reason: Some("reconciled from broker order book".into()),
+                                })
+                            }
+                            tantra_core::OrderStatus::Rejected => {
+                                Some(BrokerExecutionEvent::OrderRejected {
+                                    order_id: Some(order_id),
+                                    reason: "reconciled from broker order book".into(),
+                                })
+                            }
+                            _ => None,
+                        };
+                        if let Some(ev) = end {
+                            self.handle_broker_event(&account, ev).await;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.record_error("order_outcome_unresolved");
+                }
+                Err(e) => {
+                    warn!(error = %e, client_order_id = %cid, "order lookup failed");
+                    self.record_error("order_outcome_unresolved");
                 }
             }
-            Err(e) => self.persist_failed("serialize fee breakdown", &e),
         }
+        self.unresolved.len()
     }
 
     async fn handle_broker_event(
@@ -302,6 +477,11 @@ impl ExecutionActor {
                         broker_order_id: Some(fill.order_id),
                     };
                 }
+                if self.unresolved.remove(&cid).is_some() {
+                    // The fill proves the broker holds the order: keep its id, or a
+                    // cancel after a restart could not be attributed.
+                    self.persist_attach(cid, &fill.order_id).await;
+                }
                 let res = match self.oms.as_mut() {
                     Some(oms) => oms.process_fill(&fill, now),
                     None => return BrokerEventOutcome::NoOms,
@@ -309,7 +489,7 @@ impl ExecutionActor {
                 match res {
                     Ok(FillOutcome::Applied { state, .. }) => {
                         self.index_order(account, &fill.order_id, cid);
-                        self.persist_fill(&fill, now).await;
+                        self.persist_fill(account, &fill, now).await;
                         if is_terminal(state) {
                             self.broker_index.remove(account, &fill.order_id);
                         }
@@ -326,7 +506,7 @@ impl ExecutionActor {
                         // (quantity, VWAP, fees) but the terminal state stays.
                         // Persist it so a restart dedupes a broker replay.
                         warn!(fill_id = %fill.fill_id, ?state, "late fill on terminal order");
-                        self.persist_fill(&fill, now).await;
+                        self.persist_fill(account, &fill, now).await;
                         BrokerEventOutcome::FillLate {
                             client_order_id: cid,
                             state,
@@ -357,6 +537,7 @@ impl ExecutionActor {
                         broker_order_id: Some(ack.order_id),
                     };
                 }
+                self.unresolved.remove(&cid);
                 self.index_order(account, &ack.order_id, cid);
                 let res = match self.oms.as_mut() {
                     Some(oms) => oms.acknowledge_order(&cid, now),
@@ -568,6 +749,7 @@ impl ExecutionActor {
     async fn process_msg(&mut self, msg: ExecutionMsg) {
         let start = Instant::now();
         self.flush_audit_retries().await;
+        self.flush_fill_retries().await;
         let msg_kind = match &msg {
             ExecutionMsg::ExecuteOrder { .. } => "execute_order",
             ExecutionMsg::CancelOrder { .. } => "cancel_order",
@@ -576,6 +758,7 @@ impl ExecutionActor {
             ExecutionMsg::BrokerEvent { .. } => "broker_event",
             ExecutionMsg::GetOrder { .. } => "get_order",
             ExecutionMsg::ArchiveTerminalOrders { .. } => "archive_terminal_orders",
+            ExecutionMsg::ResolveUnknownOrders { .. } => "resolve_unknown_orders",
             ExecutionMsg::Shutdown => "shutdown",
         };
         let proc_span = span_actor_process_message("execution", msg_kind, None);
@@ -693,6 +876,21 @@ impl ExecutionActor {
                         self.index_order(request.client_id_str(), &ack.order_id, cid);
                         self.persist_attach(cid, &ack.order_id).await;
                         self.persist_transition(cid, OrderStatus::New).await;
+                    }
+                    Err(e) if e.is_outcome_unknown() => {
+                        // The venue may hold the order: leave it PendingNew until resolved.
+                        let cid = request.client_order_id;
+                        error!(error = %e, client_order_id = %cid, "order outcome unknown; left pending");
+                        if let Some(ref m) = self.metrics {
+                            m.record_broker_dispatch(
+                                &request,
+                                self.broker.name(),
+                                dispatch_duration,
+                                false,
+                            );
+                        }
+                        self.record_error("order_outcome_unknown");
+                        self.add_unresolved(cid, request.client_id_str().to_string());
                     }
                     Err(_e) => {
                         if let Some(ref m) = self.metrics {
@@ -819,6 +1017,13 @@ impl ExecutionActor {
                     self.record_error("order_archive_error");
                 }
                 let _ = reply_to.send(result);
+            }
+
+            ExecutionMsg::ResolveUnknownOrders { reply_to } => {
+                let remaining = self.resolve_unknown_orders().await;
+                if let Some(tx) = reply_to {
+                    let _ = tx.send(remaining);
+                }
             }
 
             ExecutionMsg::Shutdown => {}
