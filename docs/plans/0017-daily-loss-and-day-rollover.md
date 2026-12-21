@@ -34,7 +34,7 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 ## 2. Component Specifications & Phases
 
 - [x] A. `tantra-risk` (`eddfc31`): `roll_to`, `record_pnl(.., now)`, `restore_daily_loss`, halt causes in the snapshot, `scope_at`. Tests in `session_rollover_tests.rs` and `snapshot_restore_tests.rs`. Close gap 0009.
-- [ ] B. `tantra-runtime-engine`: `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
+- [x] B. `tantra-runtime-engine` (`7e44fe7`): `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
   - One shared reporter for all accounts (the gate, the clock, and today's losses per account and algo), not one per actor: two accounts may run the same algo, and "the larger of the gate and one account's log" would then count too little. After each applied fill: `record_pnl(algo, pnl, now)` and add the loss to that account. After each rebuild: set the account's losses from its log, add up all accounts, call `restore_daily_loss` with the sums.
   - In `LiveExecution::start` every account is rebuilt before the first fill is fed (steps 5 and 6), so the sums are complete. `keeper_task` must give a restarted actor the same reporter.
   - `portfolio_events` does not store when a fill was applied, only the fill's own time. On rebuild a fill counts for today when its IST day is today or later. A late fill dated yesterday is covered by the 5-second snapshot only; closing that needs a time column (a migration).
@@ -43,6 +43,7 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 - [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order. **Found while planning**: `orders.rs` `check_risk` passes the quote's time as the gate's `now` (1970 without a quote). A quote dated tomorrow would then clear today's losses, so the route must pass the host's clock. Check every other caller for the same mistake.
   - **Found while planning**: `orders.rs` `state_refusal` refuses every order while halted, before the gate is asked, so decision 12 would not reach the REST route. Under a `DailyLoss` halt it must let a reducing order through to the gate.
   - **Found while planning**: `state.rs` `set_trading_state_with_reason` ignores a halt when trading is already halted. An operator who halts during a limit halt must turn it into an operator halt, or the new day lifts it.
+  - **Found while planning**: `orders.rs` `reduces_position` compares an order with the held position only. Closing orders already working must count too, or two sells of the same shares both pass and turn the position around (decision 13).
 - [x] A2. `tantra-risk` (`eddfc31`): decision 12. `HaltCause::DailyLoss` tells the loss halt apart from the order-to-trade halt.
 - [ ] D. Position-checked exits for the callers of `check_order`: `actors/risk.rs`, `strategy/dispatch.rs`, `strategy/runner.rs` and `GatedExecutor` in `tantra-exec`. A partly filled or repeated exit must not turn the position around.
 
