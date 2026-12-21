@@ -35,7 +35,7 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 
 - [ ] A. `tantra-risk`: `roll_to`, `record_pnl(.., now)`, `restore_daily_loss`, halt causes in the snapshot, `scope_at`. Tests in `session_rollover_tests.rs` and `snapshot_restore_tests.rs`. Close gap 0009.
 - [ ] B. `tantra-runtime-engine`: `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
-- [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order.
+- [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order. **Found while planning**: `orders.rs` `check_risk` passes the quote's time as the gate's `now` (1970 without a quote). A quote dated tomorrow would then clear today's losses, so the route must pass the host's clock. Check every other caller for the same mistake.
 - [ ] A2. `tantra-risk`: decision 12.
 - [ ] D. Position-checked exits for the callers of `check_order`: `actors/risk.rs`, `strategy/dispatch.rs`, `strategy/runner.rs` and `GatedExecutor` in `tantra-exec`. A partly filled or repeated exit must not turn the position around.
 
