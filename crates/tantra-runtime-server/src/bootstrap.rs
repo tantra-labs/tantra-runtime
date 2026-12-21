@@ -19,7 +19,10 @@ use std::time::Duration;
 
 use crate::FileTokenStore;
 use anyhow::{Context, Result, bail};
+use futures::future::BoxFuture;
 use tantra_core::TradingState;
+use tantra_risk::{RiskStrictness, SharedRiskEngine};
+use tantra_runtime_engine::actors::{LiveExecution, LiveExecutionConfig, LiveStartError, Strategy};
 use tantra_runtime_engine::runtime::market_feed::{InMemoryTickReader, ParquetTickStore};
 use tantra_runtime_engine::strategy::config::{ExecutionConfig, FillModel};
 
@@ -452,6 +455,20 @@ pub struct ServeOutcome {
     pub bar_ingest: Option<BarPumpReport>,
     /// Final run-service graceful shutdown report.
     pub runs_shutdown: Option<ShutdownReport>,
+    /// Why live execution did not stop cleanly, when it was configured and did not.
+    pub live_shutdown_error: Option<String>,
+}
+
+/// Starts live execution on the server's shared risk engine.
+type LiveStarter = Box<
+    dyn FnOnce(SharedRiskEngine) -> BoxFuture<'static, Result<LiveExecution, LiveStartError>>
+        + Send,
+>;
+
+/// Live execution to run beside the REST server.
+struct LiveServe {
+    start: LiveStarter,
+    shutdown_timeout: Duration,
 }
 
 /// Validated, pre-loaded server state ready to bind and serve.
@@ -464,11 +481,31 @@ pub struct PreparedServer {
     api_config: ApiConfig,
     token_store: Option<FileTokenStore>,
     state: AppState,
+    live: Option<LiveServe>,
 }
 
 /// Validates `config` and loads market data, risk limits, ticks, and run stores before any
-/// network socket is bound.
+/// network socket is bound. The database, if any, comes from `TANTRA_DATABASE_URL`.
 pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
+    let database = match std::env::var("TANTRA_DATABASE_URL") {
+        Ok(url) => Some(
+            tantra_runtime_persistence::Database::connect(&url)
+                .await
+                .context("connecting to TANTRA_DATABASE_URL")?,
+        ),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("TANTRA_DATABASE_URL is not valid Unicode")
+        }
+    };
+    prepare_server_with_database(config, database).await
+}
+
+/// [`prepare_server`] with an injected database; the environment is not consulted for one.
+pub async fn prepare_server_with_database(
+    config: &ServeConfig,
+    database: Option<tantra_runtime_persistence::Database>,
+) -> Result<PreparedServer> {
     let allow_insecure_bind = config.allow_insecure_bind || allow_insecure_bind_from_env()?;
     validate_bind_security(config.addr, config.auth.is_enabled(), allow_insecure_bind)?;
 
@@ -655,56 +692,47 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
             )
         })?;
 
-    // Chat session persistence (docs/gaps/0006): when `TANTRA_DATABASE_URL`
-    // is set, connect, run embedded migrations (agent_chat tables), and attach
+    // Chat session persistence (docs/gaps/0006): when a database is
+    // configured, run embedded migrations (agent_chat tables), and attach
     // the handle so `ChatRuntime::from_env` uses `SqlxSessionStore`. A database
     // that cannot connect or migrate fails boot loudly rather than silently
     // falling back to the in-memory store. (`connect_and_migrate` returns only
     // the applied/rolled-back version list, so connect and `migrate` are driven
     // separately to keep the `Database` handle itself.)
-    match std::env::var("TANTRA_DATABASE_URL") {
-        Ok(url) => {
-            let db = tantra_runtime_persistence::Database::connect(&url)
-                .await
-                .context("connecting to TANTRA_DATABASE_URL")?;
-            tantra_runtime_persistence::migrate(&db)
-                .await
-                .context("migrating TANTRA_DATABASE_URL")?;
-            // Per-caller portfolios move to normalized SQL tables when a database is configured
-            // (docs/gaps/0040 item 2); otherwise the file store from `with_portfolios_dir` stays.
-            let risk_snapshots = tantra_runtime_persistence::RiskSnapshotStore::new(&db);
-            // One-way, idempotent import of existing file-backed portfolios (gap 0043 item 2);
-            // existing SQL rows win and the files stay in place.
-            let sql_portfolios = tantra_runtime_persistence::SqlxPortfolioStore::new(&db);
-            let imported = crate::FilePortfolioStore::new(&config.runs.portfolios_dir)
-                .import_into(&sql_portfolios, chrono::Utc::now())
-                .await
-                .context("importing file portfolios into the database")?;
-            if imported != crate::PortfolioImportReport::default() {
-                tracing::info!(?imported, "file portfolios imported into the database");
-            }
-            state = state
-                .with_portfolio_repository(Arc::new(
-                    tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
-                ))
-                .with_dossier_repository(Arc::new(
-                    tantra_runtime_persistence::SqlxDossierStore::new(&db),
-                ))
-                .with_risk_snapshots(risk_snapshots)
-                .with_database(db);
-            // Restore the shared risk gate (ADR 0008): limits and the configured trading state
-            // are already set, so the restore can only tighten. A corrupt snapshot fails boot
-            // (fail closed).
-            let scope = state
-                .restore_risk_snapshot(chrono::Utc::now())
-                .await
-                .context("restoring persisted risk gate state")?;
-            tracing::info!(?scope, "restored persisted risk gate state");
+    if let Some(db) = database {
+        tantra_runtime_persistence::migrate(&db)
+            .await
+            .context("migrating the database")?;
+        // Per-caller portfolios move to normalized SQL tables when a database is configured
+        // (docs/gaps/0040 item 2); otherwise the file store from `with_portfolios_dir` stays.
+        let risk_snapshots = tantra_runtime_persistence::RiskSnapshotStore::new(&db);
+        // One-way, idempotent import of existing file-backed portfolios (gap 0043 item 2);
+        // existing SQL rows win and the files stay in place.
+        let sql_portfolios = tantra_runtime_persistence::SqlxPortfolioStore::new(&db);
+        let imported = crate::FilePortfolioStore::new(&config.runs.portfolios_dir)
+            .import_into(&sql_portfolios, chrono::Utc::now())
+            .await
+            .context("importing file portfolios into the database")?;
+        if imported != crate::PortfolioImportReport::default() {
+            tracing::info!(?imported, "file portfolios imported into the database");
         }
-        Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(_)) => {
-            bail!("TANTRA_DATABASE_URL is not valid Unicode")
-        }
+        state = state
+            .with_portfolio_repository(Arc::new(
+                tantra_runtime_persistence::SqlxPortfolioStore::new(&db),
+            ))
+            .with_dossier_repository(Arc::new(tantra_runtime_persistence::SqlxDossierStore::new(
+                &db,
+            )))
+            .with_risk_snapshots(risk_snapshots)
+            .with_database(db);
+        // Restore the shared risk gate (ADR 0008): limits and the configured trading state
+        // are already set, so the restore can only tighten. A corrupt snapshot fails boot
+        // (fail closed).
+        let scope = state
+            .restore_risk_snapshot(chrono::Utc::now())
+            .await
+            .context("restoring persisted risk gate state")?;
+        tracing::info!(?scope, "restored persisted risk gate state");
     }
 
     // The tool runtime (chat tools + MCP server) is LLM-independent and always built so
@@ -749,16 +777,62 @@ pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
         api_config,
         token_store,
         state,
+        live: None,
     })
 }
 
 impl PreparedServer {
+    /// Run live execution beside the REST server, on the same risk engine: a halt from either
+    /// side stops both. Off unless this is called. It starts once the socket is bound and stops
+    /// after serving has drained, within `shutdown_timeout`; a failed start fails the server.
+    ///
+    /// `configure` receives the server's database, so orders, fills and risk halts share it, and
+    /// names the accounts. Brokers and credentials are the caller's; nothing is defaulted.
+    ///
+    /// # Errors
+    /// When the server has no database (a trading halt would not survive a restart), or its risk
+    /// gate is `Permissive` (orders lacking reference data would pass unchecked).
+    pub fn with_live_execution<S, F>(
+        mut self,
+        strategy_factory: F,
+        configure: impl FnOnce(tantra_runtime_persistence::Database) -> LiveExecutionConfig,
+        shutdown_timeout: Duration,
+    ) -> Result<Self>
+    where
+        S: Strategy + 'static,
+        F: FnMut() -> Option<S> + Send + 'static,
+    {
+        let db = match &self.state.database {
+            Some(db) if self.state.risk_persistence_enabled() => db.as_ref().clone(),
+            _ => bail!("live execution needs a database (TANTRA_DATABASE_URL)"),
+        };
+        if self
+            .state
+            .risk_engine
+            .read(|e| e.limits.strictness == RiskStrictness::Permissive)
+        {
+            bail!(
+                "live execution refuses a permissive risk gate: ingest price bands or pass a \
+                 fail-closed --risk-config"
+            );
+        }
+        let config = configure(db);
+        self.live = Some(LiveServe {
+            start: Box::new(move |risk| LiveExecution::start(strategy_factory, risk, config)),
+            shutdown_timeout,
+        });
+        Ok(self)
+    }
+
     /// The prepared server's router, for in-process embedding without a socket (the
     /// `tantra.client` `Client.inproc` transport in `tantra-ffi`, root design 0006 §6.8).
     ///
-    /// Bar ingest is not started and the run service is not drained on drop: call
+    /// Live execution is not started, bar ingest is not started and the run service is not drained on drop: call
     /// [`AppState::shutdown_runs`] on the returned state when the embedder closes.
     pub fn into_router(self) -> (axum::Router, AppState) {
+        if self.live.is_some() {
+            tracing::error!("live execution is configured but never runs in an in-process router");
+        }
         let router =
             crate::build_router_with_store(self.state.clone(), &self.api_config, self.token_store);
         (router, self.state)
@@ -766,7 +840,7 @@ impl PreparedServer {
 
     /// Binds the configured address inside an active Tokio runtime, invokes `on_bound` with the
     /// bound [`SocketAddr`] and optional insecure-override warning, serves until `shutdown`
-    /// resolves, and drains both the bar pump and run service cleanly.
+    /// resolves, and stops live execution, the bar pump and the run service cleanly.
     pub async fn serve_with_shutdown<F, S>(self, on_bound: F, shutdown: S) -> Result<ServeOutcome>
     where
         F: FnOnce(SocketAddr, Option<&str>) + Send,
@@ -781,6 +855,7 @@ impl PreparedServer {
             api_config,
             token_store: _,
             state,
+            live,
         } = self;
 
         validate_bind_security(addr, auth_enabled, allow_insecure_bind)?;
@@ -789,6 +864,19 @@ impl PreparedServer {
             .with_context(|| format!("binding {addr}"))?;
         let bound_addr = listener.local_addr()?;
         let warning = insecure_bind_override_warning(bound_addr, auth_enabled);
+        // First, so that a failed start leaves nothing else running.
+        let live = match live {
+            Some(LiveServe {
+                start,
+                shutdown_timeout,
+            }) => Some((
+                start(state.risk_engine.clone())
+                    .await
+                    .context("starting live execution")?,
+                shutdown_timeout,
+            )),
+            None => None,
+        };
         let pump = bar_ingest.then(|| state.start_bar_ingest(bar_ingest_capacity));
         let snapshotter = state.risk_persistence_enabled().then(|| {
             crate::risk_persistence::spawn_risk_snapshotter(
@@ -808,6 +896,14 @@ impl PreparedServer {
             .await
             .context("serving");
 
+        // Before the snapshotter stops, so a halt raised while stopping is saved.
+        let mut live_shutdown_error = None;
+        if let Some((live, timeout)) = live
+            && let Err(e) = live.shutdown(timeout).await
+        {
+            tracing::error!(error = %e, "live execution did not stop cleanly");
+            live_shutdown_error = Some(e.to_string());
+        }
         if let Some(refresher) = refresher {
             refresher.stop().await;
         }
@@ -830,6 +926,7 @@ impl PreparedServer {
             non_loopback_warning: warning,
             bar_ingest: bar_report,
             runs_shutdown,
+            live_shutdown_error,
         })
     }
 }
@@ -843,49 +940,28 @@ pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
         .build()
         .context("starting the async runtime")?;
 
-    // `prepare_server` is async (it awaits the `TANTRA_DATABASE_URL` connect and
-    // embedded migrations), so the whole prepare-and-serve lifecycle runs inside
-    // the runtime; `state` is returned so shutdown can drain the run service.
-    let (served, state) = runtime.block_on(async {
-        let prepared = prepare_server(config).await?;
-        let PreparedServer {
-            addr,
-            auth_enabled,
-            allow_insecure_bind,
-            bar_ingest,
-            bar_ingest_capacity,
-            api_config,
-            token_store: _,
-            state,
-        } = prepared;
-
-        validate_bind_security(addr, auth_enabled, allow_insecure_bind)?;
-        let listener = tokio::net::TcpListener::bind(addr)
+    let outcome = runtime.block_on(async {
+        prepare_server(config)
+            .await?
+            .serve_with_shutdown(
+                |addr, warning| {
+                    if let Some(warning) = warning {
+                        eprintln!("{warning}");
+                    }
+                    println!("listening on http://{addr}");
+                    if let Err(e) = std::io::stdout().flush() {
+                        tracing::warn!(error = %e, "flushing stdout failed");
+                    }
+                },
+                stop_signal(),
+            )
             .await
-            .with_context(|| format!("binding {addr}"))?;
-        if let Some(warning) = insecure_bind_override_warning(listener.local_addr()?, auth_enabled)
-        {
-            eprintln!("{warning}");
-        }
-        let pump = bar_ingest.then(|| state.start_bar_ingest(bar_ingest_capacity));
-        println!("listening on http://{}", listener.local_addr()?);
-        std::io::stdout().flush()?;
-        let served = crate::serve_with_config(listener, state.clone(), &api_config, stop_signal())
-            .await
-            .context("serving");
-        state.stop_bar_ingest();
-        if let Some(pump) = pump {
-            match pump.await {
-                Ok(report) => {
-                    eprintln!("bar ingest: {} bars, {} errors", report.bars, report.errors)
-                }
-                Err(e) => eprintln!("bar ingest: pump task failed: {e}"),
-            }
-        }
-        Ok::<_, anyhow::Error>((served, state))
     })?;
 
-    if let Some(report) = state.shutdown_runs()
+    if let Some(report) = outcome.bar_ingest {
+        eprintln!("bar ingest: {} bars, {} errors", report.bars, report.errors);
+    }
+    if let Some(report) = outcome.runs_shutdown
         && report.cancelled_pending + report.cancelled_running > 0
     {
         eprintln!(
@@ -893,7 +969,7 @@ pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
             report.cancelled_pending, report.cancelled_running
         );
     }
-    served
+    Ok(())
 }
 
 /// Resolves on `Ctrl-C` (`SIGINT`) or, on Unix, `SIGTERM`.

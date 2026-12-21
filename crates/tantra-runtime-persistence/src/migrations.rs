@@ -372,7 +372,8 @@ async fn apply_one(db: &Database, m: &EmbeddedMigration) -> Result<(), Migration
     let now = chrono::Utc::now();
     crate::with_executor!(db, |ex| {
         let mut tx = ex.begin().await?;
-        sqlx::raw_sql(m.up).execute(&mut *tx).await?;
+        // Through the trait: `RawSql::execute` returns a future that callers cannot prove `Send`.
+        sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(m.up)).await?;
         sqlx::query(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3)",
         )

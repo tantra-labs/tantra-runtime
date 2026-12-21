@@ -822,6 +822,11 @@ impl fmt::Debug for LiveExecution {
     }
 }
 
+/// Spawns the supervision tree with the caller's strategy type already bound.
+type SpawnSupervisor = Box<
+    dyn FnOnce(SharedRiskEngine, Arc<dyn BrokerExecutor>, SupervisorConfig) -> Supervisor + Send,
+>;
+
 struct Started {
     supervisor: Supervisor,
     portfolio_senders: BTreeMap<String, mpsc::Sender<PortfolioMsg>>,
@@ -833,17 +838,30 @@ impl LiveExecution {
     ///
     /// # Errors
     /// [`LiveStartError`] naming the first step that failed.
-    pub async fn start<S, F>(
+    pub fn start<S, F>(
         strategy_factory: F,
         risk: SharedRiskEngine,
         config: LiveExecutionConfig,
-    ) -> Result<Self, LiveStartError>
+    ) -> BoxFuture<'static, Result<Self, LiveStartError>>
     where
         S: Strategy + 'static,
         F: FnMut() -> Option<S> + Send + 'static,
     {
+        // Only this step knows the strategy type. The rest is not generic, which also lets the
+        // compiler prove the start-up future `Send` for callers in other crates.
+        let spawn: SpawnSupervisor = Box::new(move |risk, broker, config| {
+            Supervisor::spawn(strategy_factory, risk, broker, config)
+        });
+        Box::pin(Self::start_with(spawn, risk, config))
+    }
+
+    async fn start_with(
+        spawn: SpawnSupervisor,
+        risk: SharedRiskEngine,
+        config: LiveExecutionConfig,
+    ) -> Result<Self, LiveStartError> {
         let mut tasks = Tasks::new();
-        match Self::start_inner(&mut tasks, strategy_factory, risk, config).await {
+        match Self::start_inner(&mut tasks, spawn, risk, config).await {
             Ok(started) => Ok(Self {
                 supervisor: started.supervisor,
                 tasks,
@@ -857,16 +875,12 @@ impl LiveExecution {
         }
     }
 
-    async fn start_inner<S, F>(
+    async fn start_inner(
         tasks: &mut Tasks,
-        strategy_factory: F,
+        spawn: SpawnSupervisor,
         risk: SharedRiskEngine,
         config: LiveExecutionConfig,
-    ) -> Result<Started, LiveStartError>
-    where
-        S: Strategy + 'static,
-        F: FnMut() -> Option<S> + Send + 'static,
-    {
+    ) -> Result<Started, LiveStartError> {
         let LiveExecutionConfig {
             db,
             accounts,
@@ -1032,8 +1046,13 @@ impl LiveExecution {
 
         // 7. Open every account's stream.
         let mut opened = Vec::with_capacity(plans.len());
-        for (name, factory, _) in &plans {
-            let stream = (factory)().await.map_err(|source| LiveStartError::Broker {
+        // Futures first: a borrow of the factories held across an await is not provably `Send`.
+        let opening: Vec<_> = plans
+            .iter()
+            .map(|(name, factory, _)| (name.clone(), factory()))
+            .collect();
+        for (name, stream) in opening {
+            let stream = stream.await.map_err(|source| LiveStartError::Broker {
                 account: Some(name.clone()),
                 source,
             })?;
@@ -1060,7 +1079,7 @@ impl LiveExecution {
             clock: Arc::clone(&clock),
         });
         let broker: Arc<dyn BrokerExecutor> = router.clone();
-        let supervisor = Supervisor::spawn(strategy_factory, risk.clone(), broker, sup_cfg);
+        let supervisor = spawn(risk.clone(), broker, sup_cfg);
         let exec_tx = supervisor.execution_sender().clone();
 
         // 9. Feeders, pumps, resolver, scheduler.

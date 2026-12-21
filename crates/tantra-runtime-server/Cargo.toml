@@ -61,6 +61,8 @@ uuid.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+tantra-exec-core.workspace = true
+tantra-exec-router.workspace = true
 tantra-runtime-api = { workspace = true, features = ["client"] }
 arrow.workspace = true
 tantra-exec-paper.workspace = true
