@@ -9,7 +9,7 @@ use serde_json::Value;
 use tantra_ledger::performance::model::{
     AccountProvenance, ClosedTrade, JournalAccountId, TradeAnnotation,
 };
-use tantra_ledger::performance::store::{JournalStore, StoreError};
+use tantra_ledger::performance::store::{JournalStore, StoreError, StoreLimits};
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
@@ -309,6 +309,98 @@ async fn routes_are_not_flagged_not_implemented() {
             "{route} is flagged not-implemented"
         );
     }
+}
+
+/// Router over a store that is already full (one account, one annotation, one note).
+fn full_router() -> Router {
+    let mut store = JournalStore::with_limits(StoreLimits {
+        max_accounts: Some(1),
+        max_annotations: Some(1),
+        max_notes: Some(1),
+        max_closed_trades: Some(1),
+    });
+    let acc = JournalAccountId::new("acc-1");
+    store
+        .create_account(
+            acc.clone(),
+            "A",
+            AccountProvenance::Manual,
+            tantra_core::Currency::Inr,
+        )
+        .unwrap();
+    store.set_annotation("T-1", TradeAnnotation::new()).unwrap();
+    store.set_note(&acc, now(), "first").unwrap();
+    api_router_with(AppState::default().with_journal_store(store))
+}
+
+#[tokio::test]
+async fn full_journal_refuses_new_entries_with_conflict() {
+    let router = full_router();
+    let cases = [
+        (
+            "POST",
+            "/trade-journal/accounts",
+            "accounts",
+            serde_json::json!({
+                "display_name": "B", "provenance": "Manual", "currency": "INR",
+                "starting_balance": "1"
+            }),
+        ),
+        (
+            "PATCH",
+            "/trade-journal/trades/T-2",
+            "annotations",
+            serde_json::json!({"rating": 1}),
+        ),
+        (
+            "POST",
+            "/trade-journal/notes",
+            "notes",
+            serde_json::json!({"account_id": "acc-1", "day": "2026-03-16", "text": "second"}),
+        ),
+    ];
+    for (method, uri, collection, body) in cases {
+        let (status, res) = call(&router, method, uri, Some(&json_body(&body))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {res}");
+        let text = res.to_string();
+        assert!(text.contains("journal_capacity_exceeded"), "{uri}: {text}");
+        assert!(text.contains(collection), "{uri}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn full_journal_still_updates_existing_entries() {
+    let router = full_router();
+    let (status, _) = call(
+        &router,
+        "PATCH",
+        "/trade-journal/trades/T-1",
+        Some(&json_body(&serde_json::json!({"rating": 5}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let note = serde_json::json!({"account_id": "acc-1", "day": "2026-03-15", "text": "edited"});
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/trade-journal/notes",
+        Some(&json_body(&note)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn note_on_unknown_account_is_still_not_found() {
+    let note = serde_json::json!({"account_id": "ghost", "day": "2026-03-15", "text": "x"});
+    let (status, _) = call(
+        &full_router(),
+        "POST",
+        "/trade-journal/notes",
+        Some(&json_body(&note)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[test]

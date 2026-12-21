@@ -515,3 +515,27 @@ async fn per_caller_stream_portfolio_snapshots_and_market_fanout_are_isolated() 
     stop.send(()).unwrap();
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn journal_account_cap_is_per_caller() {
+    let (router, _dir) = router();
+    let body = json!({
+        "display_name": "J", "provenance": "Manual", "currency": "INR", "starting_balance": "1"
+    });
+    let uri = "/api/v2/trade-journal/accounts";
+    let mut created = 0;
+    let refused = loop {
+        let (status, res) = call(&router, "POST", uri, "alice-secret", Some(body.clone())).await;
+        match status {
+            StatusCode::CREATED => created += 1,
+            // The per-caller request rate limit refills at 100/s.
+            StatusCode::TOO_MANY_REQUESTS => tokio::time::sleep(Duration::from_millis(20)).await,
+            _ => break (status, res),
+        }
+        assert!(created <= 256, "a caller's journal must be bounded");
+    };
+    assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    assert_eq!(created, 256);
+    let (status, _) = call(&router, "POST", uri, "bob-secret", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+}

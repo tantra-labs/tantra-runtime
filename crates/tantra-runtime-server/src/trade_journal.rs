@@ -31,7 +31,7 @@ use tantra_ledger::performance::metrics::{
 use tantra_ledger::performance::store::StoreError;
 use tantra_ledger::performance::{
     model::{AccountProvenance, ClosedTrade, JournalAccountId, TradeAnnotation},
-    store::JournalStore,
+    store::{JournalStore, StoreLimits},
 };
 // ---------------------------------------------------------------------------
 // Request / response DTOs
@@ -330,6 +330,17 @@ pub struct AccountComparisonSideDto {
 /// Maximum number of per-caller journal partitions held in memory.
 pub const MAX_JOURNAL_PARTITIONS: usize = 4096;
 
+/// Per-caller journal caps. A new key into a full collection is refused with 409; replacing an
+/// existing entry always works. Nothing is evicted: this memory-only store is what the metrics
+/// endpoints read, so archiving would drop trades from the caller's own statistics
+/// (gap 0058(d), `docs/gaps/0058-ledger-and-core-consumer-migration.md`).
+pub const JOURNAL_LIMITS: StoreLimits = StoreLimits {
+    max_accounts: Some(256),
+    max_annotations: Some(10_000),
+    max_notes: Some(10_000),
+    max_closed_trades: Some(100_000),
+};
+
 /// Per-caller trade-journal partitions (gap 0013): each authenticated caller gets its own
 /// [`JournalStore`], created lazily. Locks are held only for the map lookup.
 #[derive(Debug, Default)]
@@ -372,7 +383,7 @@ impl CallerJournals {
             )
             .with_context(serde_json::json!({"reason": "journal_partitions_exhausted"})));
         }
-        let store = Arc::new(Mutex::new(JournalStore::new()));
+        let store = Arc::new(Mutex::new(JournalStore::with_limits(JOURNAL_LIMITS)));
         map.insert(caller.to_string(), Arc::clone(&store));
         Ok(store)
     }
@@ -390,6 +401,26 @@ fn journal_store(state: &AppState, caller: &str) -> Result<Arc<Mutex<JournalStor
         )
     })?;
     journals.for_caller(caller).map_err(error)
+}
+
+/// Maps a journal-store refusal to its response.
+fn store_refusal(err: &StoreError) -> Response {
+    let detail = match err {
+        StoreError::AccountAlreadyExists(_) => {
+            ErrorDetail::new(ErrorCode::Conflict, err.to_string())
+        }
+        StoreError::AccountNotFound(_) | StoreError::AnnotationNotFound(_) => {
+            ErrorDetail::new(ErrorCode::NotFound, err.to_string())
+        }
+        StoreError::CapacityExceeded { collection, limit } => {
+            ErrorDetail::new(ErrorCode::Conflict, err.to_string()).with_context(serde_json::json!({
+                "reason": "journal_capacity_exceeded",
+                "collection": collection,
+                "limit": limit,
+            }))
+        }
+    };
+    error(detail)
 }
 
 fn money_dto(money: &tantra_ledger::performance::Money) -> MoneyDto {
@@ -586,17 +617,7 @@ pub async fn post_trade_journal_account(
                 "currency": account.currency.code(),
                 "starting_balance": account.starting_balance.map(|m| m.amount().to_string()),
             })),
-            Err(StoreError::AccountAlreadyExists(id)) => failure(
-                StatusCode::CONFLICT,
-                ErrorDetail::new(
-                    ErrorCode::Conflict,
-                    format!("journal account {id} already exists"),
-                ),
-            ),
-            Err(_) => failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ErrorDetail::new(ErrorCode::InternalError, "failed to create journal account"),
-            ),
+            Err(e) => store_refusal(&e),
         },
         None => failure(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -732,11 +753,8 @@ pub async fn patch_trade_journal_trade(
             .map(tantra_ledger::performance::Money::inr)
             .or(existing.planned_risk),
     };
-    if store.set_annotation(&trade_id, annotation.clone()).is_err() {
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorDetail::new(ErrorCode::InternalError, "failed to store trade annotation"),
-        );
+    if let Err(e) = store.set_annotation(&trade_id, annotation.clone()) {
+        return store_refusal(&e);
     }
     success(TradeAnnotationDto {
         tags: annotation.tags,
@@ -874,14 +892,8 @@ pub async fn post_trade_journal_note(
     let mut store = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if store.set_note(&account_id, day, request.text).is_err() {
-        return failure(
-            StatusCode::NOT_FOUND,
-            ErrorDetail::new(
-                ErrorCode::NotFound,
-                format!("journal account {account_id} not found"),
-            ),
-        );
+    if let Err(e) = store.set_note(&account_id, day, request.text) {
+        return store_refusal(&e);
     }
     created(serde_json::json!({"ok": true}))
 }
