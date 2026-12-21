@@ -25,6 +25,15 @@ Until a composition root wires these, a live process still loses compact-tag att
 and applied fill ids across a restart. The parts are tested in isolation
 (`crates/tantra-runtime-engine/tests/actors_restart_recovery_tests.rs`), not in a running server.
 
+## Design (2026-12-21)
+
+- **Fills never reach the portfolio**: `ExecutionActor` persists a fill and stops; nothing sends `PortfolioMsg::ProcessFill`. It gets a portfolio sender per account, and start-up feeds the portfolio every row of `fills` that its event log (gap 0036) lacks, so a crash between the two writes loses nothing.
+- **One `ResilientRouter` per account.** The router fails over between its registered accounts, but an order's `client_id` names whose account must trade. One shared router could execute client A's order on client B's account. An `AccountRouter` (`BrokerExecutor`) picks the router by `client_id`, refuses an unknown or missing account, and refuses a cancel whose broker order id is owned by more than one account.
+- **`LiveExecution::start`** (engine, `actors/live.rs`) takes injected brokers and stream factories, never concrete vendors. Order: migrate check, restore OMS, load correlations, rehydrate routers, rebuild portfolios, start supervisor, start pumps, schedule the day-end job. Any failure stops start-up; nothing trades on partial state.
+- **Pump supervision**: a failed stream is rebuilt from its factory with backoff and re-seeded from the database. Repeated failure halts trading globally.
+- **`ExecutionActor` restart** restores its OMS from the database (gap 0029, item 1).
+- **Server**: `ServeConfig` gets an optional live configuration, off by default. Choosing a vendor and its credentials is the operator's decision and is not defaulted.
+
 ## How to close it
 
 1. Add a live-execution bootstrap, part of the single composition root in gap 0026, that

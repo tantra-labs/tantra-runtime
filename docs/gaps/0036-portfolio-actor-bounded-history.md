@@ -14,7 +14,15 @@ Memory grows O(fills x positions) per day and the history is not persisted, so p
 
 ## How to close it
 
-Persist and replay the fill history (see Progress).
+Design (2026-12-21):
+
+1. **Event log**: table `portfolio_events` (migration 018), append-only per `scope`: `id`, `kind` (`fill` | `corporate_actions`), `event_key` (unique per scope; `{client_order_id}:{fill_id}` for fills, NULL otherwise), `payload_json`, `archived`. Store: `PortfolioEventStore`.
+2. **Write-ahead**: the actor plans a fill (all checks, no mutation), appends it to the log, then commits it to memory. A failed append refuses the fill. Corporate actions are logged the same way, so their reply becomes a `Result`.
+3. **Unknown outcome**: after a failed write the database may still have committed, so the actor marks itself stale and rebuilds from the log before the next change. There is one recovery path for start, restart and lost replies. While the log is unreachable, changes are refused; reads serve the last confirmed state.
+4. **Journal**: a rollover writes the archive and marks its events `archived` in one database transaction. A rebuild replays every event into positions, realized PnL and history, but posts only un-archived fills to the live journal. With a log attached, a lost commit reply can no longer archive the journal twice.
+5. **Tax summary**: once the in-memory window has evicted fills, the summary is computed from the log instead of being refused. Without a log it stays refused.
+
+One writer per scope. A rebuild reads the whole log in pages (memory bounded by the history window); snapshots to shorten it are a later optimisation.
 
 **Verification**: proptest in `crates/tantra-runtime-engine/tests/actors_*` on fill sequences asserting bounded memory and quantity round-trip; test for the invalid-quantity error; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-engine --profile prod`, `make prod`.
 
