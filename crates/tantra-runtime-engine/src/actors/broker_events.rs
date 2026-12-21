@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use tantra_core::ClientOrderId;
-use tantra_exec_core::{BrokerError, ExecutionStream, ReconcilingStream};
+use tantra_core::{ClientOrderId, Quantity};
+use tantra_exec_core::{BrokerError, BrokerExecutionEvent, ExecutionStream, ReconcilingStream};
 use tantra_ledger::oms::{OrderError, OrderStatus};
 use tantra_runtime_persistence::KnownOrderSeed;
 use tokio::sync::mpsc;
@@ -121,37 +121,67 @@ pub fn seed_stream<'a, S: ExecutionStream>(
     }
 }
 
+/// Boxed [`ExecutionStream`], so one pump type serves any broker stream.
+pub struct BoxedStream(pub Box<dyn ExecutionStream>);
+
+#[async_trait::async_trait]
+impl ExecutionStream for BoxedStream {
+    async fn next_event(&mut self) -> Result<BrokerExecutionEvent, BrokerError> {
+        self.0.next_event().await
+    }
+
+    fn take_reconnected(&mut self) -> bool {
+        self.0.take_reconnected()
+    }
+
+    fn seed_cumulative_fill(&mut self, broker_order_id: &str, filled: Quantity) {
+        self.0.seed_cumulative_fill(broker_order_id, filled)
+    }
+}
+
+/// Pump events from a reconciling stream into the actor mailbox until cancelled,
+/// the mailbox closes, or the stream fails. `observe` sees every event before it
+/// is forwarded.
+pub async fn pump_events<S: ExecutionStream>(
+    mut stream: ReconcilingStream<S>,
+    account: &str,
+    tx: &mpsc::Sender<ExecutionMsg>,
+    cancel: &CancellationToken,
+    observe: &(dyn Fn(&BrokerExecutionEvent) + Send + Sync),
+) -> Result<(), BrokerError> {
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            res = stream.next_sourced() => {
+                let sourced = match res {
+                    Ok(s) => s,
+                    Err(error) => {
+                        tracing::error!(%error, %account, "execution stream failed; pump stopped");
+                        return Err(error);
+                    }
+                };
+                observe(&sourced.event);
+                let msg = ExecutionMsg::BrokerEvent {
+                    account: account.to_string(),
+                    event: Box::new(sourced.event),
+                    source: sourced.source,
+                    reply_to: None,
+                };
+                if tx.send(msg).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
 /// Pump events from a reconciling stream into the actor mailbox.
 pub fn spawn_execution_pump<S: ExecutionStream + 'static>(
-    mut stream: ReconcilingStream<S>,
+    stream: ReconcilingStream<S>,
     account: String,
     tx: mpsc::Sender<ExecutionMsg>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<Result<(), BrokerError>> {
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Ok(()),
-                res = stream.next_sourced() => {
-                    let sourced = match res {
-                        Ok(s) => s,
-                        Err(error) => {
-                            tracing::error!(%error, %account, "execution stream failed; pump stopped");
-                            return Err(error);
-                        }
-                    };
-                    let msg = ExecutionMsg::BrokerEvent {
-                        account: account.clone(),
-                        event: Box::new(sourced.event),
-                        source: sourced.source,
-                        reply_to: None,
-                    };
-                    if tx.send(msg).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    })
+    tokio::spawn(async move { pump_events(stream, &account, &tx, &cancel, &|_| {}).await })
 }

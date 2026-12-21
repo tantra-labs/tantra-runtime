@@ -486,3 +486,33 @@ async fn archive_committed_with_a_lost_reply_is_not_archived_twice() {
         PortfolioError::DuplicateFill(_)
     ));
 }
+
+#[tokio::test]
+async fn run_after_rebuild_does_not_read_the_log_again() {
+    let db = db().await;
+    let (mut a, tx) = actor(&db, SCOPE, 100);
+    a.process_fill_logged(&fill(1, OrderSide::Buy, 1, "100.00"))
+        .await
+        .unwrap();
+    a.rebuild().await.unwrap();
+    // A second read of the log would now fail.
+    let Database::Sqlite(pool) = &db else {
+        panic!("sqlite expected");
+    };
+    sqlx::query("DROP TABLE portfolio_events")
+        .execute(pool)
+        .await
+        .unwrap();
+    let task = tokio::spawn(a.run());
+    let (reply_to, rx) = oneshot::channel();
+    tx.send(PortfolioMsg::GetSnapshot { reply_to })
+        .await
+        .unwrap();
+    let snap = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .expect("snapshot reply")
+        .unwrap();
+    drop(snap);
+    tx.send(PortfolioMsg::Shutdown).await.unwrap();
+    assert_eq!(task.await.unwrap(), ActorStatus::Stopped);
+}

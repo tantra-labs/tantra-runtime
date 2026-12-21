@@ -1,0 +1,270 @@
+//! Per-account order routing for live execution.
+//!
+//! A single `ResilientRouter` fails over between its registered accounts, which
+//! would let client A's order execute on client B's account. [`AccountRouter`]
+//! therefore keeps one router per account, each holding exactly one
+//! registration, and selects the router from the order's `client_id`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use tantra_core::{OrderAck, OrderRequest, Price, Quantity};
+use tantra_exec_core::{
+    BrokerError, BrokerExecutionEvent, BrokerExecutor, OrderCorrelationStore, OrderSnapshot,
+    Product,
+};
+use tantra_exec_router::{BrokerCostModel, ResilientRouter, SorConfig};
+use tantra_risk::{GlobalState, SharedRiskEngine};
+use uuid::Uuid;
+
+/// Injected clock for live routing.
+pub type LiveClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// One broker account to route to.
+pub struct RoutedAccount {
+    /// Account name; matches `OrderRequest::client_id`.
+    pub account: String,
+    /// The account's own executor.
+    pub executor: Arc<dyn BrokerExecutor>,
+    /// Cost model used by the router.
+    pub cost: BrokerCostModel,
+    /// Product for orders routed to this account.
+    pub product: Product,
+}
+
+struct AccountEntry {
+    router: ResilientRouter,
+    executor: Arc<dyn BrokerExecutor>,
+    product: Product,
+}
+
+/// Executor that routes every order to the account named by its `client_id`.
+pub struct AccountRouter {
+    accounts: BTreeMap<String, AccountEntry>,
+    risk: SharedRiskEngine,
+    clock: LiveClock,
+}
+
+impl std::fmt::Debug for AccountRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountRouter")
+            .field("accounts", &self.accounts.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AccountRouter {
+    /// Build one single-registration router per account.
+    ///
+    /// # Errors
+    /// [`BrokerError::InvalidRequest`] for an empty list, an empty account name
+    /// or a duplicate account name.
+    pub fn new(
+        accounts: Vec<RoutedAccount>,
+        correlation: Arc<dyn OrderCorrelationStore>,
+        risk: SharedRiskEngine,
+        clock: LiveClock,
+    ) -> Result<Self, BrokerError> {
+        if accounts.is_empty() {
+            return Err(BrokerError::InvalidRequest(
+                "at least one account is required".into(),
+            ));
+        }
+        let mut map = BTreeMap::new();
+        for a in accounts {
+            if a.account.is_empty() {
+                return Err(BrokerError::InvalidRequest(
+                    "account name must not be empty".into(),
+                ));
+            }
+            if map.contains_key(&a.account) {
+                return Err(BrokerError::InvalidRequest(format!(
+                    "duplicate account name: {}",
+                    a.account
+                )));
+            }
+            let router = ResilientRouter::new(SorConfig {
+                max_failover_hops: 0,
+                ..SorConfig::default()
+            })
+            .with_correlation_store(Arc::clone(&correlation));
+            router.register(a.account.clone(), Arc::clone(&a.executor), a.cost)?;
+            map.insert(
+                a.account,
+                AccountEntry {
+                    router,
+                    executor: a.executor,
+                    product: a.product,
+                },
+            );
+        }
+        Ok(Self {
+            accounts: map,
+            risk,
+            clock,
+        })
+    }
+
+    /// Rehydrate every account's router from its broker order book; returns the
+    /// total number of open orders now owned.
+    ///
+    /// # Errors
+    /// [`BrokerError::Transport`] naming the first account that failed.
+    pub async fn rehydrate(&self) -> Result<usize, BrokerError> {
+        let mut owned = 0;
+        for (name, entry) in &self.accounts {
+            let report = entry.router.rehydrate().await;
+            if let Some((account, reason)) = report.failed.first() {
+                return Err(BrokerError::Transport(format!(
+                    "rehydrate failed for account {name} ({account}): {reason}"
+                )));
+            }
+            owned += report.owned;
+        }
+        Ok(owned)
+    }
+
+    /// Feed a broker event of `account` to that account's router.
+    pub fn observe_event(&self, account: &str, event: &BrokerExecutionEvent) {
+        if let Some(entry) = self.accounts.get(account) {
+            entry.router.observe_event(event);
+        }
+    }
+
+    /// The account's own executor.
+    pub fn executor(&self, account: &str) -> Option<Arc<dyn BrokerExecutor>> {
+        self.accounts.get(account).map(|e| Arc::clone(&e.executor))
+    }
+
+    fn halted(&self) -> bool {
+        self.risk
+            .read(|e| matches!(e.global_state(), GlobalState::Halted { .. }))
+    }
+
+    /// The single account owning `order_id`: `Ok(None)` when none, error when ambiguous.
+    fn owner(&self, order_id: &str) -> Result<Option<&AccountEntry>, BrokerError> {
+        let mut owners = self
+            .accounts
+            .values()
+            .filter(|e| e.router.owns_order(order_id));
+        let first = owners.next();
+        if owners.next().is_some() {
+            return Err(BrokerError::InvalidRequest(format!(
+                "order id {order_id} is ambiguous: owned by more than one account"
+            )));
+        }
+        Ok(first)
+    }
+}
+
+#[async_trait]
+impl BrokerExecutor for AccountRouter {
+    fn name(&self) -> &str {
+        "live-accounts"
+    }
+
+    async fn place_order(&self, req: OrderRequest) -> Result<OrderAck, BrokerError> {
+        let Some(account) = req.client_id.clone() else {
+            return Err(BrokerError::InvalidRequest(
+                "order has no client_id (account)".into(),
+            ));
+        };
+        let Some(entry) = self.accounts.get(&account) else {
+            return Err(BrokerError::InvalidRequest(format!(
+                "unknown account: {account}"
+            )));
+        };
+        if self.halted() {
+            return Err(BrokerError::InvalidRequest("trading is halted".into()));
+        }
+        let routed = entry
+            .router
+            .route_order(req, entry.product, (self.clock)())
+            .await?;
+        Ok(routed.ack)
+    }
+
+    async fn cancel_order(&self, order_id: &str) -> Result<(), BrokerError> {
+        match self.owner(order_id)? {
+            Some(entry) => entry.router.route_cancel(order_id, (self.clock)()).await,
+            None => Err(BrokerError::OrderNotFound(order_id.to_string())),
+        }
+    }
+
+    async fn modify_order(
+        &self,
+        order_id: &str,
+        new_price: Option<Price>,
+        new_quantity: Option<Quantity>,
+    ) -> Result<OrderAck, BrokerError> {
+        let entry = self
+            .owner(order_id)?
+            .ok_or_else(|| BrokerError::OrderNotFound(order_id.to_string()))?;
+        if self.halted() {
+            return Err(BrokerError::InvalidRequest("trading is halted".into()));
+        }
+        entry
+            .router
+            .route_modify(order_id, new_price, new_quantity, (self.clock)())
+            .await
+    }
+
+    async fn get_order_status(
+        &self,
+        order_id: &str,
+    ) -> Result<tantra_core::OrderStatus, BrokerError> {
+        if let Some(entry) = self.owner(order_id)? {
+            return entry.executor.get_order_status(order_id).await;
+        }
+        if self.accounts.len() == 1
+            && let Some(entry) = self.accounts.values().next()
+        {
+            return entry.executor.get_order_status(order_id).await;
+        }
+        Err(BrokerError::OrderNotFound(order_id.to_string()))
+    }
+
+    async fn fetch_order_book(&self) -> Result<Vec<OrderSnapshot>, BrokerError> {
+        let mut all = Vec::new();
+        for entry in self.accounts.values() {
+            all.extend(entry.executor.fetch_order_book().await?);
+        }
+        Ok(all)
+    }
+
+    async fn find_by_client_order_id(
+        &self,
+        client_order_id: Uuid,
+    ) -> Result<Option<OrderSnapshot>, BrokerError> {
+        let mut first_error = None;
+        for (name, entry) in &self.accounts {
+            match entry
+                .executor
+                .find_by_client_order_id(client_order_id)
+                .await
+            {
+                Ok(Some(snapshot)) => {
+                    if !entry.router.owns_order(&snapshot.order_id) {
+                        let report = entry.router.rehydrate().await;
+                        if let Some((_, reason)) = report.failed.first() {
+                            tracing::warn!(account = %name, %reason, "rehydrate after reconcile failed");
+                        }
+                    }
+                    return Ok(Some(snapshot));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
+    }
+}

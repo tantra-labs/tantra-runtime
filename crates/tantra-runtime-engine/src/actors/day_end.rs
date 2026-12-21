@@ -3,12 +3,13 @@
 //! [`run_day_end`] drives both actors over their channels; a failure of one part
 //! never stops the other. [`DayEndRolloverJob`] schedules it at 00:05 IST.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info};
 
+use crate::actors::account_router::LiveClock;
 use crate::actors::messages::{ExecutionMsg, PortfolioMsg};
 use crate::jobs::{CronSchedule, CronScheduleError, Job, JobError, JobSpec};
 
@@ -19,31 +20,36 @@ pub const DEFAULT_ORDER_RETENTION: TimeDelta = TimeDelta::hours(24);
 /// Outcome of one day-end run: archived counts or failure texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayEndReport {
-    /// Journal transactions archived.
-    pub journal: Result<usize, String>,
+    /// Journal transactions archived, per portfolio account.
+    pub journals: BTreeMap<String, Result<usize, String>>,
     /// Terminal orders archived.
     pub orders: Result<usize, String>,
 }
 
-/// Roll over the portfolio journal and archive terminal orders older than
-/// `as_of - order_retention`. Closed channels and dropped replies become `Err`.
+/// Roll over every account's portfolio journal and archive terminal orders older
+/// than `as_of - order_retention`. Closed channels and dropped replies become
+/// `Err`; one failure never stops the others.
 pub async fn run_day_end(
-    portfolio: &mpsc::Sender<PortfolioMsg>,
+    portfolios: &BTreeMap<String, mpsc::Sender<PortfolioMsg>>,
     execution: &mpsc::Sender<ExecutionMsg>,
     as_of: DateTime<Utc>,
     order_retention: TimeDelta,
 ) -> DayEndReport {
-    let journal = async {
-        let (reply_to, rx) = oneshot::channel();
-        portfolio
-            .send(PortfolioMsg::RolloverJournal { as_of, reply_to })
-            .await
-            .map_err(|_| "portfolio channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "portfolio reply dropped".to_string())?
-            .map_err(|e| e.to_string())
+    let mut journals = BTreeMap::new();
+    for (account, portfolio) in portfolios {
+        let result = async {
+            let (reply_to, rx) = oneshot::channel();
+            portfolio
+                .send(PortfolioMsg::RolloverJournal { as_of, reply_to })
+                .await
+                .map_err(|_| "portfolio channel closed".to_string())?;
+            rx.await
+                .map_err(|_| "portfolio reply dropped".to_string())?
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        journals.insert(account.clone(), result);
     }
-    .await;
     let orders = async {
         let (reply_to, rx) = oneshot::channel();
         execution
@@ -59,18 +65,15 @@ pub async fn run_day_end(
             .map_err(|e| e.to_string())
     }
     .await;
-    DayEndReport { journal, orders }
+    DayEndReport { journals, orders }
 }
-
-/// Injected clock for the job.
-type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// Scheduled job running [`run_day_end`] at 00:05 IST.
 pub struct DayEndRolloverJob {
-    portfolio: mpsc::Sender<PortfolioMsg>,
+    portfolios: BTreeMap<String, mpsc::Sender<PortfolioMsg>>,
     execution: mpsc::Sender<ExecutionMsg>,
     retention: TimeDelta,
-    clock: Clock,
+    clock: LiveClock,
     spec: JobSpec,
 }
 
@@ -86,14 +89,14 @@ impl std::fmt::Debug for DayEndRolloverJob {
 impl DayEndRolloverJob {
     /// Create the job with [`DEFAULT_ORDER_RETENTION`].
     pub fn new(
-        portfolio: mpsc::Sender<PortfolioMsg>,
+        portfolios: BTreeMap<String, mpsc::Sender<PortfolioMsg>>,
         execution: mpsc::Sender<ExecutionMsg>,
-        clock: Clock,
+        clock: LiveClock,
     ) -> Result<Self, CronScheduleError> {
         let spec = JobSpec::new("day_end_rollover", CronSchedule::new("5 0 * * *")?)
-            .with_description("Archive the portfolio journal and terminal orders");
+            .with_description("Archive the portfolio journals and terminal orders");
         Ok(Self {
-            portfolio,
+            portfolios,
             execution,
             retention: DEFAULT_ORDER_RETENTION,
             clock,
@@ -116,11 +119,13 @@ impl Job for DayEndRolloverJob {
 
     async fn execute(&self) -> Result<(), JobError> {
         let as_of = (self.clock)();
-        let report = run_day_end(&self.portfolio, &self.execution, as_of, self.retention).await;
-        info!(journal = ?report.journal, orders = ?report.orders, "day-end rollover finished");
+        let report = run_day_end(&self.portfolios, &self.execution, as_of, self.retention).await;
+        info!(journals = ?report.journals, orders = ?report.orders, "day-end rollover finished");
         let mut failed = Vec::new();
-        if let Err(e) = &report.journal {
-            failed.push(format!("journal: {e}"));
+        for (account, result) in &report.journals {
+            if let Err(e) = result {
+                failed.push(format!("journal {account}: {e}"));
+            }
         }
         if let Err(e) = &report.orders {
             failed.push(format!("orders: {e}"));

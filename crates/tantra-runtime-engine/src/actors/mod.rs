@@ -13,6 +13,7 @@
 //! - [`MetricsCollector`]: Prometheus real-time metrics exporter for OTR, latencies, PnL, turnover, mailbox depths, and refusals.
 //! - Tracing spans: OpenTelemetry structured tracing spans for distributed order lifecycle and mailbox turnaround.
 
+pub mod account_router;
 pub mod broker_events;
 pub mod day_end;
 pub mod execution;
@@ -28,9 +29,10 @@ pub mod strategy;
 pub mod supervisor;
 pub mod tracing_spans;
 
+pub use account_router::{AccountRouter, LiveClock, RoutedAccount};
 pub use broker_events::{
-    BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY, seed_stream,
-    spawn_execution_pump,
+    BoxedStream, BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY, pump_events,
+    seed_stream, spawn_execution_pump,
 };
 pub use day_end::{DEFAULT_ORDER_RETENTION, DayEndReport, DayEndRolloverJob, run_day_end};
 pub use execution::ExecutionActor;
@@ -45,7 +47,7 @@ pub use risk::{DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, RiskActor};
 pub use sizing::PositionSizingActor;
 pub use strategy::{Strategy, StrategyActor};
 pub use supervisor::{
-    RestartStrategy, ShutdownError, SupervisionPolicy, Supervisor, SupervisorConfig,
-    SupervisorError,
+    ExecutionRestore, RestartStrategy, ShutdownError, SupervisionPolicy, Supervisor,
+    SupervisorConfig, SupervisorError,
 };
 pub use tracing_spans::*;

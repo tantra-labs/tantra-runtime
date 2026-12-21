@@ -20,6 +20,7 @@ tantra-market-compute.workspace = true
 tantra-market-store.workspace = true
 tantra-market-core.workspace = true
 tantra-exec-core.workspace = true
+tantra-exec-router.workspace = true
 tantra-exec-paper.workspace = true
 tantra-runtime-api.workspace = true
 tantra-agent-core.workspace = true

@@ -631,7 +631,7 @@ impl PortfolioActor {
     /// Run the portfolio actor event loop.
     pub async fn run(mut self) -> ActorStatus {
         info!("PortfolioActor starting");
-        if self.events.is_some() {
+        if self.events.is_some() && self.stale {
             if let Err(e) = self.rebuild().await {
                 error!(error = %e, "portfolio rebuild from the event log failed");
                 self.status = ActorStatus::Errored(e.to_string());

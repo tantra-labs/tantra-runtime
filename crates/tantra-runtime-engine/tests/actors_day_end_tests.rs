@@ -1,5 +1,6 @@
 //! Gap 0058(d): day-end archiving of terminal orders and the rollover job.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -175,13 +176,13 @@ async fn run_day_end_with_closed_portfolio_still_archives_orders() {
     let (ptx, prx) = mpsc::channel::<PortfolioMsg>(1);
     drop(prx);
     let report = run_day_end(
-        &ptx,
+        &BTreeMap::from([("acct".to_string(), ptx)]),
         &etx,
         Utc::now() + Duration::days(2),
         DEFAULT_ORDER_RETENTION,
     )
     .await;
-    assert!(report.journal.is_err());
+    assert!(report.journals["acct"].is_err());
     assert_eq!(report.orders, Ok(1));
     etx.send(ExecutionMsg::Shutdown).await.unwrap();
     task.await.unwrap();
@@ -196,14 +197,19 @@ async fn job_reports_a_failed_part_and_has_the_ist_schedule() {
     let ptask = tokio::spawn(PortfolioActor::new(Money::inr(Decimal::from(1000)), prx).run());
     let clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync> =
         Arc::new(|| Utc::now() + Duration::days(2));
-    let job = DayEndRolloverJob::new(ptx.clone(), etx.clone(), clock).unwrap();
+    let job = DayEndRolloverJob::new(
+        BTreeMap::from([("acct".to_string(), ptx.clone())]),
+        etx.clone(),
+        clock,
+    )
+    .unwrap();
     assert_eq!(job.name(), "day_end_rollover");
     job.execute().await.unwrap();
     ptx.send(PortfolioMsg::Shutdown).await.unwrap();
     ptask.await.unwrap();
     // Portfolio gone: the job must fail naming the journal part.
     let err = job.execute().await.unwrap_err();
-    assert!(err.to_string().contains("journal"), "{err}");
+    assert!(err.to_string().contains("journal acct"), "{err}");
     let next = job
         .spec()
         .schedule
@@ -246,7 +252,12 @@ async fn job_archives_a_real_journal_and_order_that_load_back() {
     r.await.unwrap().unwrap();
 
     let as_of = Utc::now() + Duration::days(2);
-    let job = DayEndRolloverJob::new(ptx.clone(), etx.clone(), Arc::new(move || as_of)).unwrap();
+    let job = DayEndRolloverJob::new(
+        BTreeMap::from([("acct".to_string(), ptx.clone())]),
+        etx.clone(),
+        Arc::new(move || as_of),
+    )
+    .unwrap();
     job.execute().await.unwrap();
 
     let journal: LedgerSnapshot = st
@@ -267,5 +278,42 @@ async fn job_archives_a_real_journal_and_order_that_load_back() {
     ptx.send(PortfolioMsg::Shutdown).await.unwrap();
     etx.send(ExecutionMsg::Shutdown).await.unwrap();
     ptask.await.unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn one_failed_account_does_not_stop_the_others_or_the_orders() {
+    let st = store().await;
+    let (etx, task) = spawn_exec(Some(st));
+    place(&etx, 1, 99).await;
+    let (good_tx, good_rx) = mpsc::channel(4);
+    let good = tokio::spawn(PortfolioActor::new(Money::inr(Decimal::from(1000)), good_rx).run());
+    let (bad_tx, bad_rx) = mpsc::channel::<PortfolioMsg>(1);
+    drop(bad_rx);
+    let portfolios = BTreeMap::from([
+        ("a-bad".to_string(), bad_tx),
+        ("b-good".to_string(), good_tx.clone()),
+    ]);
+    let report = run_day_end(
+        &portfolios,
+        &etx,
+        Utc::now() + Duration::days(2),
+        DEFAULT_ORDER_RETENTION,
+    )
+    .await;
+    assert!(report.journals["a-bad"].is_err());
+    assert_eq!(report.journals["b-good"], Ok(0));
+    assert_eq!(report.orders, Ok(1));
+
+    let clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync> =
+        Arc::new(|| Utc::now() + Duration::days(2));
+    let job = DayEndRolloverJob::new(portfolios, etx.clone(), clock).unwrap();
+    let err = job.execute().await.unwrap_err().to_string();
+    assert!(err.contains("journal a-bad"), "{err}");
+    assert!(!err.contains("b-good"), "{err}");
+
+    good_tx.send(PortfolioMsg::Shutdown).await.unwrap();
+    etx.send(ExecutionMsg::Shutdown).await.unwrap();
+    good.await.unwrap();
     task.await.unwrap();
 }

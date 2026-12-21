@@ -9,10 +9,11 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use tantra_core::*;
+use tantra_exec_core::{BrokerExecutionEvent, EventSource};
 use tantra_risk::{GlobalState, RiskEngine, SharedRiskEngine};
 use tantra_runtime_engine::actors::{
-    RestartStrategy, RiskMsg, ShutdownError, StrategyMsg, SupervisionPolicy, Supervisor,
-    SupervisorConfig, SupervisorError,
+    BrokerEventOutcome, ExecutionMsg, ExecutionRestore, RestartStrategy, RiskMsg, ShutdownError,
+    StrategyMsg, SupervisionPolicy, Supervisor, SupervisorConfig, SupervisorError,
 };
 use tantra_runtime_engine::testing::MockBrokerExecutor;
 
@@ -251,4 +252,170 @@ async fn recovery_does_not_clear_an_operator_halt_layered_on_ours() {
     sup.shutdown_gracefully(Duration::from_secs(2))
         .await
         .expect("clean shutdown");
+}
+
+const ACCOUNT: &str = "kite:main";
+
+async fn restore_db() -> tantra_runtime_persistence::Database {
+    let db = tantra_runtime_persistence::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    tantra_runtime_persistence::migrate(&db).await.unwrap();
+    db
+}
+
+fn restoring(db: &tantra_runtime_persistence::Database) -> (Supervisor, SharedRiskEngine) {
+    let engine = SharedRiskEngine::new(RiskEngine::default());
+    let mut cfg = SupervisorConfig::new(32, RestartStrategy::OneForOne);
+    cfg.policy = fast_policy(5);
+    cfg.execution_restore = Some(ExecutionRestore {
+        db: db.clone(),
+        terminal_lookback: chrono::TimeDelta::days(1),
+        max_orders: 1024,
+        archive_scope: "acct".into(),
+        fill_notifiers: Default::default(),
+        clock: Arc::new(Utc::now),
+    });
+    let sup = Supervisor::spawn(
+        || Some(Idle),
+        engine.clone(),
+        Arc::new(MockBrokerExecutor::accept_all()),
+        cfg,
+    );
+    (sup, engine)
+}
+
+fn limit_order(n: u128) -> OrderRequest {
+    OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(n),
+        InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        OrderSide::Buy,
+        OrderType::Limit(Price::from_rupees("100.00").unwrap()),
+        Quantity::from_u64(10),
+        "algo-idle",
+    )
+    .with_client_id(ACCOUNT)
+}
+
+async fn get_order(
+    sup: &Supervisor,
+    cid: ClientOrderId,
+) -> Option<Option<tantra_ledger::oms::OrderEntry>> {
+    let (reply_to, rx) = oneshot::channel();
+    sup.execution_sender()
+        .send(ExecutionMsg::GetOrder {
+            client_order_id: cid,
+            reply_to,
+        })
+        .await
+        .ok()?;
+    tokio::time::timeout(Duration::from_millis(300), rx)
+        .await
+        .ok()?
+        .ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restored_execution_actor_keeps_orders_and_dedupes_replayed_fills() {
+    let db = restore_db().await;
+    let (sup, _engine) = restoring(&db);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let uuid = tantra_core::uuid::Uuid::from_u128(53);
+    let cid = ClientOrderId::from_uuid(uuid);
+
+    let (reply_to, rx) = oneshot::channel();
+    sup.execution_sender()
+        .send(ExecutionMsg::ExecuteOrder {
+            request: limit_order(53),
+            reply_to,
+        })
+        .await
+        .unwrap();
+    let ack = rx.await.unwrap().expect("accepted");
+    let fill = FillReport::new(
+        "F1",
+        ack.order_id.clone(),
+        uuid,
+        InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        OrderSide::Buy,
+        Price::from_rupees("100.00").unwrap(),
+        Quantity::from_u64(4),
+        "algo-idle",
+        Utc::now(),
+        ACCOUNT,
+    );
+    let send_fill = |sup: &Supervisor| {
+        let tx = sup.execution_sender().clone();
+        let fill = fill.clone();
+        async move {
+            let (reply_to, rx) = oneshot::channel();
+            tx.send(ExecutionMsg::BrokerEvent {
+                account: ACCOUNT.to_string(),
+                event: Box::new(BrokerExecutionEvent::Fill(fill)),
+                source: EventSource::Stream,
+                reply_to: Some(reply_to),
+            })
+            .await
+            .unwrap();
+            rx.await.unwrap()
+        }
+    };
+    assert!(matches!(
+        send_fill(&sup).await,
+        BrokerEventOutcome::FillApplied { .. }
+    ));
+
+    sup.kill_actor("execution").await.expect("running");
+    wait_for("restart", || sup.restart_count("execution") == 1).await;
+
+    let mut entry = None;
+    for _ in 0..50 {
+        if let Some(Some(e)) = get_order(&sup, cid).await {
+            entry = Some(e);
+            break;
+        }
+    }
+    let entry = entry.expect("order restored after restart");
+    assert_eq!(entry.filled_quantity(), Quantity::from_u64(4));
+    assert_eq!(entry.state(), OrderStatus::PartiallyFilled);
+    assert!(matches!(
+        send_fill(&sup).await,
+        BrokerEventOutcome::FillDuplicate { .. }
+    ));
+    sup.shutdown_gracefully(Duration::from_secs(2))
+        .await
+        .expect("clean shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_order_row_keeps_execution_down_and_trading_halted() {
+    let db = restore_db().await;
+    let (sup, engine) = restoring(&db);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (reply_to, rx) = oneshot::channel();
+    sup.execution_sender()
+        .send(ExecutionMsg::ExecuteOrder {
+            request: limit_order(54),
+            reply_to,
+        })
+        .await
+        .unwrap();
+    rx.await.unwrap().expect("accepted");
+    let tantra_runtime_persistence::Database::Sqlite(pool) = &db else {
+        panic!("sqlite expected");
+    };
+    sqlx::query("UPDATE orders SET quantity = 'junk'")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    sup.kill_actor("execution").await.expect("running");
+    wait_for("restart attempted", || sup.restart_count("execution") >= 1).await;
+    assert!(halted(&engine), "trading must stay halted");
+    let cid = ClientOrderId::from_uuid(tantra_core::uuid::Uuid::from_u128(54));
+    assert!(
+        !matches!(get_order(&sup, cid).await, Some(Some(_))),
+        "execution actor must not serve with unrestorable state"
+    );
+    let _ = sup.shutdown_gracefully(Duration::from_secs(2)).await;
 }

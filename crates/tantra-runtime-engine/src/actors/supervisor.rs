@@ -16,7 +16,7 @@
 //! globally the moment the risk or execution actor crashes (resumed only after
 //! both are alive again; given up for good when the intensity is exceeded).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,8 +29,9 @@ use tantra_core::Tick;
 use tantra_core::uuid::Uuid;
 use tantra_exec_core::BrokerExecutor;
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_persistence::SqliteAuditLedger;
+use tantra_runtime_persistence::{Database, DayEndArchiveStore, SqliteAuditLedger, restore_oms};
 
+use crate::actors::account_router::LiveClock;
 use crate::actors::execution::ExecutionActor;
 use crate::actors::market_data::MarketDataActor;
 use crate::actors::messages::{
@@ -147,7 +148,7 @@ pub enum ShutdownError {
 // Mailbox: stable front sender + relay into the current actor's channel.
 // ---------------------------------------------------------------------------
 
-struct Mailbox<M: Send + 'static> {
+pub(crate) struct Mailbox<M: Send + 'static> {
     front: mpsc::Sender<M>,
     target: watch::Sender<Option<mpsc::Sender<M>>>,
     relay: JoinHandle<()>,
@@ -155,7 +156,7 @@ struct Mailbox<M: Send + 'static> {
 }
 
 impl<M: Send + 'static> Mailbox<M> {
-    fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         let (front, front_rx) = mpsc::channel(capacity);
         let (target, target_rx) = watch::channel(None);
@@ -168,19 +169,19 @@ impl<M: Send + 'static> Mailbox<M> {
         }
     }
 
-    fn sender(&self) -> mpsc::Sender<M> {
+    pub(crate) fn sender(&self) -> mpsc::Sender<M> {
         self.front.clone()
     }
 
     /// Fresh private channel for a (re)started actor; the relay retargets to it.
-    fn attach(&self) -> mpsc::Receiver<M> {
+    pub(crate) fn attach(&self) -> mpsc::Receiver<M> {
         let (tx, rx) = mpsc::channel(self.capacity);
         self.target.send_replace(Some(tx));
         rx
     }
 
     /// Park the relay: new messages queue in the front channel.
-    fn detach(&self) {
+    pub(crate) fn detach(&self) {
         self.target.send_replace(None);
     }
 }
@@ -713,6 +714,25 @@ pub struct SupervisorConfig {
     pub metrics: Option<Arc<MetricsCollector>>,
     /// Audit ledger for the risk and execution actors.
     pub audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    /// Restore the execution actor from the database on every (re)start.
+    pub execution_restore: Option<ExecutionRestore>,
+}
+
+/// How the execution actor is rebuilt from the database on each (re)start.
+#[derive(Clone)]
+pub struct ExecutionRestore {
+    /// Database holding orders and fills.
+    pub db: Database,
+    /// Terminal orders newer than `now - terminal_lookback` are restored too.
+    pub terminal_lookback: chrono::TimeDelta,
+    /// Upper bound on restored orders.
+    pub max_orders: usize,
+    /// Archive scope for day-end order archives.
+    pub archive_scope: String,
+    /// Per-account notifiers signalled after each durable fill.
+    pub fill_notifiers: HashMap<String, Arc<tokio::sync::Notify>>,
+    /// Clock for the restore cutoff.
+    pub clock: LiveClock,
 }
 
 impl SupervisorConfig {
@@ -725,6 +745,7 @@ impl SupervisorConfig {
             sizing_portfolio: None,
             metrics: None,
             audit_ledger: None,
+            execution_restore: None,
         }
     }
 }
@@ -941,6 +962,7 @@ impl Supervisor {
             let strat_tx = strat_tx.clone();
             let metrics = metrics.clone();
             let audit = audit.clone();
+            let restore = config.execution_restore.clone();
             slots.push(Box::new(Slot {
                 kind: ActorKind::Execution,
                 mailbox: exec_box,
@@ -957,7 +979,27 @@ impl Supervisor {
                     if let Some(a) = &audit {
                         actor = actor.with_audit_ledger(Arc::clone(a));
                     }
-                    Some(tokio::spawn(async move { actor.run().await }))
+                    let Some(r) = restore.clone() else {
+                        return Some(tokio::spawn(async move { actor.run().await }));
+                    };
+                    Some(tokio::spawn(async move {
+                        let since = (r.clock)() - r.terminal_lookback;
+                        let restored = match restore_oms(&r.db, since, r.max_orders).await {
+                            Ok(restored) => restored,
+                            Err(e) => {
+                                error!(error = %e, "execution restore failed; actor not started");
+                                return ActorStatus::Errored(e.to_string());
+                            }
+                        };
+                        actor
+                            .with_restored(restored.oms, &restored.seeds)
+                            .with_unresolved(restored.unacknowledged)
+                            .with_order_persistence(&r.db)
+                            .with_order_archive(DayEndArchiveStore::new(&r.db), r.archive_scope)
+                            .with_fill_notifier(r.fill_notifiers)
+                            .run()
+                            .await
+                    }))
                 }),
                 shutdown_msg: || ExecutionMsg::Shutdown,
             }));
