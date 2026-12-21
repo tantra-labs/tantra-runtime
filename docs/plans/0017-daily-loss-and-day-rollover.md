@@ -33,10 +33,12 @@ A configured `max_daily_loss` must stop trading when it is reached, start fresh 
 
 ## 2. Component Specifications & Phases
 
-- [ ] A. `tantra-risk`: `roll_to`, `record_pnl(.., now)`, `restore_daily_loss`, halt causes in the snapshot, `scope_at`. Tests in `session_rollover_tests.rs` and `snapshot_restore_tests.rs`. Close gap 0009.
+- [x] A. `tantra-risk` (`eddfc31`): `roll_to`, `record_pnl(.., now)`, `restore_daily_loss`, halt causes in the snapshot, `scope_at`. Tests in `session_rollover_tests.rs` and `snapshot_restore_tests.rs`. Close gap 0009.
 - [ ] B. `tantra-runtime-engine`: `PortfolioActor::with_risk_gate(risk, clock)`, used at both places in `actors/live.rs`; today's losses on rebuild.
 - [ ] C. `tantra-runtime-server`: `scope_at` instead of `restore_scope`; the snapshot loop calls `roll_to`, so the status page is right after midnight without an order. **Found while planning**: `orders.rs` `check_risk` passes the quote's time as the gate's `now` (1970 without a quote). A quote dated tomorrow would then clear today's losses, so the route must pass the host's clock. Check every other caller for the same mistake.
-- [ ] A2. `tantra-risk`: decision 12.
+  - **Found while planning**: `orders.rs` `state_refusal` refuses every order while halted, before the gate is asked, so decision 12 would not reach the REST route. Under a `DailyLoss` halt it must let a reducing order through to the gate.
+  - **Found while planning**: `state.rs` `set_trading_state_with_reason` ignores a halt when trading is already halted. An operator who halts during a limit halt must turn it into an operator halt, or the new day lifts it.
+- [x] A2. `tantra-risk` (`eddfc31`): decision 12. `HaltCause::DailyLoss` tells the loss halt apart from the order-to-trade halt.
 - [ ] D. Position-checked exits for the callers of `check_order`: `actors/risk.rs`, `strategy/dispatch.rs`, `strategy/runner.rs` and `GatedExecutor` in `tantra-exec`. A partly filled or repeated exit must not turn the position around.
 
 **Verification**: a losing round trip halts the next order at the limit; the next IST day trades again; an operator halt and an operator reduce-only survive the day change; a restart keeps the loss even when the snapshot is older; a rebuild does not count twice; a fill dated in the future does not clear today's loss; after the limit trips a closing order passes and an opening one does not, and under an operator halt neither does. fmt, clippy, targeted tests, `make prod` in both repos.
