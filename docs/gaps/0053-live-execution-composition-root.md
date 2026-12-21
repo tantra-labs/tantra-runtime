@@ -22,7 +22,7 @@
 - A fill of an order the runtime cannot attribute is only logged and counted: it may be an order placed by hand on the same account. The portfolio then differs from the broker's holdings. Use a dedicated account until holdings are reconciled.
 - The order book is compared only when a stream opens or reconnects. An event that a healthy stream drops silently stays unnoticed until then; add a periodic comparison.
 - Fills recovered from the order book carry no fee or algo id, and a derived price (`tantra-exec` gap 0019).
-- Not run: the Postgres paths (migrations 017, 018, the outbox query) and any real broker.
+- Not run: any real broker. The PostgreSQL paths are gap 0060.
 
 ## How to close it
 

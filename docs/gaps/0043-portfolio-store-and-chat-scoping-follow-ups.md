@@ -10,4 +10,4 @@
 
 ## How to close it
 
-Exercise the Postgres path against a real server (manual verification), then decide whether stored lots/orders belong in `PortfolioDocument` (provider `tantra-ledger` types) or stay refused.
+The PostgreSQL run is gap 0060. Decide whether stored lots/orders belong in `PortfolioDocument` (provider `tantra-ledger` types) or stay refused.

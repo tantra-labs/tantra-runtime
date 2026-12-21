@@ -28,4 +28,4 @@
 
 - Plan [0006](../plans/0006-trade-manager-backtest-and-synthetic-brackets.md) (synthetic brackets) partially overlaps.
 - Root gap 0010 (idempotency and unknown-outcome handling); `tantra-exec` gap 0004.
-- [0028](0028-strategy-crate-concrete-executor-and-nested-runtime.md) (same crate, dispatch layer).
+- [0028](README.md#closed-gaps) (same crate, dispatch layer).

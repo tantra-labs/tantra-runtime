@@ -1,7 +1,7 @@
 # 0012 — tantra-runtime API design review (2026-11): tenant scoping, fail-closed serving, bounded work & one composition root
 
 **Status**: In Progress (`0020` closed 2026-11-25)
-**Scope**: `tantra-runtime` (`tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-client`) · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-runtime` (`tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-client`) · **Umbrella**: root plan 0027 (which replaced 0021)
 
 ## 0. Executive Summary & Objective
 

@@ -1,7 +1,7 @@
 # 0013 — tantra-runtime engine design review (2026-11): supervised actors, safe synthetic OCO, durable jobs & audit
 
 **Status**: Proposed (2026-11-23)
-**Scope**: `tantra-runtime` (`tantra-runtime-actors`, `-strategy`, `-jobs`, `-persistence`, `-backtest`, `-enhancer`, `-config`, `-testing`, facade) · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-runtime` (`tantra-runtime-actors`, `-strategy`, `-jobs`, `-persistence`, `-backtest`, `-enhancer`, `-config`, `-testing`, facade) · **Umbrella**: root plan 0027 (which replaced 0021)
 
 ## 0. Executive Summary & Objective
 

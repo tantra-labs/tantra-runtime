@@ -3,6 +3,7 @@
 **Status**: partially closed (2026-12-09)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0012](../plans/0012-api-design-review-2026-11.md)
+**Checked against the code 2026-12-21**: Direct `Utc::now()` calls left in `reports.rs`, `state.rs`, `portfolio.rs` (three), `risk_reference.rs`, `auth.rs` and `risk_persistence.rs`.
 
 ## What's stubbed or hardcoded
 

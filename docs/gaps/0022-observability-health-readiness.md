@@ -3,6 +3,7 @@
 **Status**: partially closed (2026-12-09)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: deployment · **Severity**: medium
 **Plan**: [0012](../plans/0012-api-design-review-2026-11.md)
+**Checked against the code 2026-12-21**: SIGTERM is handled in `bootstrap`. `metrics_router` exists in `tantra-runtime-server/src/lib.rs`, but no router mounts it, so `/metrics` is not served.
 
 ## What's stubbed or hardcoded
 
