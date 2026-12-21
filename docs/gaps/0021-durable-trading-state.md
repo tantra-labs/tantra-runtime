@@ -31,4 +31,4 @@
 ## Related
 
 - Extends root plan 0019 P2.7 (file stores / persistence wiring for portfolio, profile, run stores); see also root plan 0022.
-- Gap 0036 (portfolio actor bounded history).
+- Closed gap 0036 (portfolio event log, `portfolio_events`).

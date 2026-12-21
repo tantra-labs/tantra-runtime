@@ -13,7 +13,7 @@
 - (d, main part, 2026-12-21, `7a9cd9d`, `a6949b2`, `a4e6f09`) Bounded journals and day-end rollover:
   - `PortfolioActor` posts each fill to a capped `DoubleEntryLedger` under `{client_order_id}:{fill_id}` before the position book changes, so a refused fill (duplicate, cap) changes nothing. Holdings are kept at cost basis; realized PnL goes to income.
   - `day_end_archives` (migration 017) + `DayEndArchiveStore`; `PortfolioMsg::RolloverJournal` and `ExecutionMsg::ArchiveTerminalOrders` persist first and drop from memory only after the save. A full journal rolls over by itself when a store is attached. Archived fill ids stay known for up to two journal capacities.
-  - `DayEndRolloverJob` (00:05 IST, terminal orders kept 24 h) drives both. After a lost commit reply, entries can be archived twice: readers de-duplicate by transaction id / client order id.
+  - `DayEndRolloverJob` (00:05 IST, terminal orders kept 24 h) drives both; `LiveExecution` starts it (gap 0053). With the event log (gap 0036) the journal archive and its marker are one transaction, so only orders can be archived twice. After a lost commit reply, entries can be archived twice: readers de-duplicate by transaction id / client order id.
   - Per-caller performance journals are capped (`JOURNAL_LIMITS`); a full journal answers 409 `journal_capacity_exceeded`.
 
 ## What's stubbed or hardcoded
@@ -28,7 +28,7 @@
 
 ## How to close it
 
-2. (d) Close the remainder items above, each with its provider. Starting `DayEndRolloverJob` and the actors in a real binary is gap 0053.
+2. (d) Close the remainder items above, each with its provider.
 3. (f) Move to `tantra_core::Bar` (core 0009 remaining #2). Related runtime 0024 covers only `bar_pump` f64.
 
 ## Verify

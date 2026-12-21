@@ -3,18 +3,21 @@
 **Date**: 2026-12-21 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: gap 0058(d) bounded journals and day-end rollover, 2026-12-21
+## Latest Batch: gaps 0053, 0036, 0029, 2026-12-21
 
-- Code: `7a9cd9d`, `a6949b2`, `a4e6f09`. Design and remainder: `docs/gaps/0058-ledger-and-core-consumer-migration.md`.
-- `PortfolioActor` posts every fill to a capped double-entry journal before touching positions; `ExecutionActor` can archive terminal orders; both save to `day_end_archives` (migration 017) before dropping anything from memory. `DayEndRolloverJob` (00:05 IST) drives both. The REST performance journal is capped per caller (409 `journal_capacity_exceeded`).
-- **Not live**: no binary starts the actors or the job (gap 0053), so nothing is archived in a running server yet.
-- Not verified: migration 017 and `DayEndArchiveStore` against a real Postgres server.
+- **0036 closed** (`8edbab0`, `8734e7e`): portfolio event log (migration 018), written before each change; state and journal rebuilt from it.
+- **0053 built, no broker connected** (`3ea67c5`, `4ed1588`, `2ed072c`, `35ff2aa`, `ec8341c`, `09e1d67`): `LiveExecution` + `PreparedServer::with_live_execution`, off by default. Remainder in the gap doc: broker/credentials configuration, import of existing holdings, a watched trial.
+- **0029 closed**: the execution actor restores itself; the pump recovers events lost in a crash.
+- **`tantra serve` fix** (`ec8341c`): its serve loop never saved trading halts nor refreshed price bands. It now uses `serve_with_shutdown`.
+- Independent review done; all confirmed findings fixed except recovered-fill detail (`tantra-exec` gap 0019).
+- Fixed on the way: unknown-outcome orders were marked rejected, failed fill writes were not retried, `fills.executed_at` held the insert time (rows written before `3ea67c5` keep it).
+- Not verified: migrations 017/018 and the new queries on a real Postgres server; any real broker.
+- Building different `-p` sets changes feature unification and recompiles everything (6-9 min): keep the set fixed.
 
 ### Next step (this repo), in suggested order
 
-1. **0053** live-execution composition root: start the actors, restore, broker streams and `DayEndRolloverJob` in a binary. This is what makes 0058(d) take effect. Attach `with_journal_archive` and `with_order_archive` with one scope per account.
-2. **0036** persist the fill log and rebuild `PortfolioActor` on start, including the journal since the last rollover.
-3. **0058** remainder: (f) legacy f64 `Bar`; (d) demerger (needs ledger 0021 / core 0017) and a persistent performance journal.
+1. **0058** remainder, in this order: persistent performance journal (memory-only today, lost on restart); fee legs in the fill journal where the broker reports a breakdown (never book estimates as fact); (f) legacy f64 `Bar`, starting in `tantra-market-store::wire`. Demerger stays blocked on core `0017` + ledger `0021`; free allotments need a corporate-action path.
+2. **0053** remainder, once the operator has chosen a broker.
 
 ## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
 - A1 `bec0976` `/portfolio{,/accounts,/positions,/holdings}` valued (`portfolio_valuation::value_document`; live mids, unmarked at avg, non-base accounts excluded). A2 `f378abe` `PortfolioRepository`: `SqlxPortfolioStore` (with `TANTRA_DATABASE_URL`) or async `FilePortfolioStore`. A3a `ab97800` `/api/v2/portfolios` CRUD (50/caller). A3b `a41d234` `/portfolios/:id/{risk,impact}` + live-marked `/reports/concentration` (shorts gross: `tantra-ledger` gap 0025).

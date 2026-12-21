@@ -21,7 +21,7 @@ backing on the paper account of the authenticated caller:
    `tantra-strategies/docs/gaps/0009-live-context-parity.md`), and dropping `advisory` once host
    fills flow.
 2. Live-broker backing: these routes are backed by the paper exchange. Routing the same surface
-   to real broker accounts needs the live-execution composition root (gap 0053) and
+   to real broker accounts goes through `LiveExecution::risk_sender` (built, gap 0053; no account configured yet) and
    `Arc<dyn BrokerExecutor>` injection; never wire concrete brokers in strategy code.
 3. Order events are not persisted (restart-safe resync is `GET /orders` + the 0021 durable state).
 4. Resting stops (`submit_stop` / `replace`) are a separate host contract (strategies gap 0009).

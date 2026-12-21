@@ -14,14 +14,14 @@ Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors,
 | Gap | Title | Kind | Severity |
 |---|---|---|---|
 | 0028 | Strategy crate: concrete `ZerodhaExecutor`, nested runtime, secret `Debug` — **closed 2026-11-26** (see [gaps index](../gaps/README.md)) | design-flaw | high |
-| [0029](../gaps/0029-actor-supervision-restart.md) | Supervisor never supervises; restart cannot recover state | design-flaw | high |
+| 0029 (closed 2026-12-21) | Supervisor never supervises; restart cannot recover state | design-flaw | high |
 | 0030 (closed) | Risk actor blocks mailbox on broker ack | design-flaw | high |
 | [0031](../gaps/0031-synthetic-oco-trail-stop-safety.md) | Synthetic OCO `trail_stop` unprotected window and state corruption | design-flaw | high |
 | 0032 (closed, see gaps index) | Jobs registry single JSON file; UTC-only cron | deployment | high |
 | [0033](../gaps/0033-audit-ledger-unification.md) | Audit ledger SQLite-only, divergent schemas, not tamper-evident | design-flaw | high |
 | 0034 (closed 2026-12-09) | Execution actor discards OMS transitions and audit errors | design-flaw | medium |
 | 0035 (closed 2026-12-09) | Bar drops, ignored send errors, no panic isolation in `StrategyActor` | design-flaw | medium |
-| [0036](../gaps/0036-portfolio-actor-bounded-history.md) | `PortfolioActor` unbounded `fills_history` | design-flaw | medium |
+| 0036 (closed 2026-12-21) | `PortfolioActor` unbounded `fills_history` | design-flaw | medium |
 | 0037 (closed, see gaps index) | Backtest quantity truncation and NSE fees for all venues | design-flaw | medium |
 
 Plan-only items (no standalone gap doc):
