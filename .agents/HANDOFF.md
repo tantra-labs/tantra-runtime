@@ -1,7 +1,20 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-11-30 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-12-21 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
+
+## Latest Batch: gap 0058(d) bounded journals and day-end rollover, 2026-12-21
+
+- Code: `7a9cd9d`, `a6949b2`, `a4e6f09`. Design and remainder: `docs/gaps/0058-ledger-and-core-consumer-migration.md`.
+- `PortfolioActor` posts every fill to a capped double-entry journal before touching positions; `ExecutionActor` can archive terminal orders; both save to `day_end_archives` (migration 017) before dropping anything from memory. `DayEndRolloverJob` (00:05 IST) drives both. The REST performance journal is capped per caller (409 `journal_capacity_exceeded`).
+- **Not live**: no binary starts the actors or the job (gap 0053), so nothing is archived in a running server yet.
+- Not verified: migration 017 and `DayEndArchiveStore` against a real Postgres server.
+
+### Next step (this repo), in suggested order
+
+1. **0053** live-execution composition root: start the actors, restore, broker streams and `DayEndRolloverJob` in a binary. This is what makes 0058(d) take effect. Attach `with_journal_archive` and `with_order_archive` with one scope per account.
+2. **0036** persist the fill log and rebuild `PortfolioActor` on start, including the journal since the last rollover.
+3. **0058** remainder: (f) legacy f64 `Bar`; (d) demerger (needs ledger 0021 / core 0017) and a persistent performance journal.
 
 ## Plan 0014 Phase A complete (gap 0040 closed), 2026-11-29
 - A1 `bec0976` `/portfolio{,/accounts,/positions,/holdings}` valued (`portfolio_valuation::value_document`; live mids, unmarked at avg, non-base accounts excluded). A2 `f378abe` `PortfolioRepository`: `SqlxPortfolioStore` (with `TANTRA_DATABASE_URL`) or async `FilePortfolioStore`. A3a `ab97800` `/api/v2/portfolios` CRUD (50/caller). A3b `a41d234` `/portfolios/:id/{risk,impact}` + live-marked `/reports/concentration` (shorts gross: `tantra-ledger` gap 0025).
@@ -216,10 +229,6 @@ Date: 2026-11-16. T14.4 lifted the sync `BrokerAdapter` port into
   -p tantra-exec-core -p tantra-exec-paper --profile prod`, `cargo test
   -p tantra-runtime-strategy --profile prod`, clippy `-D warnings`, `make prod`.
 
-## Prior batch — T14 P1/P2 planned (docs only) — SUPERSEDED by the P1 COMPLETE entry above
-
-Date: 2026-11-15. Planning artifacts for plan 0005 (Proposed → now Implemented, D1–D5 done).
-
 ## Latest Batch — gap 0007 items 1–5, 11, 12 closed (upstream bridges landed)
 
 Date: 2026-11-14. Closed the non-depth/non-vendor gap 0007 items by landing the upstream bridges
@@ -318,19 +327,6 @@ Date: 2026-11-14. Implemented the runtime-side T7 items that were not upstream-b
   recorded in gap 0008 + `docs/design/code-strategy.md` §8.2; closes when option 2 lands.
 - **Docs/cleanup** — gaps 0004/0005 closed (index → Closed), plan 0004 → Implemented (doc
   removed), gap 0006/0007/0008 statuses updated.
-
-## Gate status — ✅ GREEN (2026-11-14, T7 track + T7-remaining batch)
-
-- `cargo fmt --check`: ✅
-- `cargo clippy --workspace --all-targets --profile prod -- -D warnings`: ✅
-- `cargo check --workspace --profile prod`: ✅
-- `cargo test --profile prod` for touched binaries: ✅ (chat_projection 30 incl. 4 new, full
-  `tantra-runtime-api` suite; prior batch counts: shared_ledger 6, chat_remaining_t7 3,
-  orders_exec 8, orders_gateway 2, trading_state 18, session_persistence 2).
-  ⚠ Known env limit: a blanket `cargo test -p tantra-runtime-api-rest` (all ~45 binaries)
-  hits the pre-existing prod-LTO link SIGKILL on unrelated heavy binaries; targeted binaries
-  link and pass.
-- `make prod` (§11 end-of-turn rebuild): ✅ (run at batch close)
 
 ## Phase / Slice Status
 
@@ -432,7 +428,7 @@ Date: 2026-11-14. Implemented the runtime-side T7 items that were not upstream-b
   `docs/plans/README.md`; market-reference sample stores pending the `tantra-data` → Rust FFI
   bridge (`tantra-data` gaps 0001+0002 supply the real data).
 
-## Immediate Next Step
+## Older follow-ups (T7 track, 2026-11-14; not re-verified since)
 
 T7 track + the runtime-side T7-remaining items shipped 2026-11-14 (block/bulk deals, news,
 oi_buildup, options_chain, corporate-actions-in-chat, profile schema, OpenAPI, session
