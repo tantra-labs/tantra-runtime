@@ -17,6 +17,7 @@ pub mod account_router;
 pub mod broker_events;
 pub mod day_end;
 pub mod execution;
+mod halt;
 pub mod live;
 pub mod market_data;
 pub mod messages;

@@ -7,8 +7,10 @@ use std::time::Instant;
 use tantra_core::ClientOrderId;
 use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, RateLimitedBroker, RiskGatedExecutor,
+    UnmatchedReason,
 };
 use tantra_ledger::oms::{FillOutcome, OrderEntry, OrderStateMachine, OrderStatus};
+use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::{
     Database, FillStore, FillStoreError, KnownOrderSeed, OrderStore, SqliteAuditLedger,
 };
@@ -19,6 +21,7 @@ use uuid::Uuid;
 use crate::actors::broker_events::{
     BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY,
 };
+use crate::actors::halt::halt_until_operator;
 use crate::actors::messages::{ActorStatus, ExecutionMsg, OrderArchiveError, RiskMsg, StrategyMsg};
 use crate::actors::metrics::MetricsCollector;
 use crate::actors::tracing_spans::{
@@ -128,6 +131,8 @@ pub struct ExecutionActor {
     fill_retry: VecDeque<PendingFill>,
     /// Per-account signal raised after a fill is durably stored.
     fill_notifiers: HashMap<String, Arc<Notify>>,
+    /// Engine to halt when the books can no longer be trusted to match the broker.
+    halt: Option<SharedRiskEngine>,
 }
 
 fn is_terminal(status: OrderStatus) -> bool {
@@ -161,6 +166,25 @@ impl ExecutionActor {
             unresolved: BTreeMap::new(),
             fill_retry: VecDeque::new(),
             fill_notifiers: HashMap::new(),
+            halt: None,
+        }
+    }
+
+    /// Halt trading on this engine, until an operator resumes it, whenever a broker fill
+    /// cannot be recorded or an order can no longer be tracked: from then on the recorded
+    /// position may differ from the broker's. Attach before [`Self::with_unresolved`].
+    pub fn with_halt(mut self, risk: SharedRiskEngine) -> Self {
+        self.halt = Some(risk);
+        self
+    }
+
+    fn halt_untrusted(&self, what: std::fmt::Arguments<'_>) {
+        if let Some(risk) = &self.halt {
+            halt_until_operator(
+                risk,
+                format!("live execution: {what}; check the position at the broker"),
+                Utc::now(),
+            );
         }
     }
 
@@ -192,6 +216,9 @@ impl ExecutionActor {
         {
             error!(client_order_id = %cid, "unresolved order set full; order not tracked");
             self.record_error("order_outcome_unknown_overflow");
+            self.halt_untrusted(format_args!(
+                "order {cid} has an unknown outcome and cannot be tracked"
+            ));
             return;
         }
         self.unresolved.insert(cid, account);
@@ -345,6 +372,10 @@ impl ExecutionActor {
         if self.fill_retry.len() >= FILL_RETRY_CAPACITY {
             error!(fill_id = %entry.fill.fill_id, "fill retry queue full; fill dropped");
             self.record_error("fill_retry_overflow");
+            self.halt_untrusted(format_args!(
+                "fill {} could not be saved",
+                entry.fill.fill_id
+            ));
             return;
         }
         self.fill_retry.push_back(entry);
@@ -375,6 +406,10 @@ impl ExecutionActor {
             Err(e @ FillStoreError::TradeIdConflict { .. }) => {
                 error!(error = %e, "fill trade id conflict; fill dropped");
                 self.record_error("fill_trade_id_conflict");
+                self.halt_untrusted(format_args!(
+                    "fill {} could not be saved: its trade id belongs to another order",
+                    entry.fill.fill_id
+                ));
                 FillStored::Dropped
             }
             Err(e) => {
@@ -472,6 +507,10 @@ impl ExecutionActor {
                     && owner != cid
                 {
                     warn!(broker_order_id = %fill.order_id, %owner, fill_cid = %cid, "fill client id disagrees with broker order index");
+                    self.halt_untrusted(format_args!(
+                        "fill {} names another order than its broker order id",
+                        fill.fill_id
+                    ));
                     self.record_error("broker_event_unattributed");
                     return BrokerEventOutcome::Unattributed {
                         broker_order_id: Some(fill.order_id),
@@ -523,6 +562,10 @@ impl ExecutionActor {
                     Err(error) => {
                         warn!(%error, "OMS refused broker fill");
                         self.record_error("broker_fill_error");
+                        self.halt_untrusted(format_args!(
+                            "fill {} was refused: {error}",
+                            fill.fill_id
+                        ));
                         BrokerEventOutcome::Failed {
                             client_order_id: cid,
                             error,
@@ -576,7 +619,15 @@ impl ExecutionActor {
                 }
             },
             BrokerExecutionEvent::Unmatched(u) => {
-                warn!(order_id = %u.order_id, "unmatched broker order update");
+                warn!(order_id = %u.order_id, reason = ?u.reason, "unmatched broker order update");
+                // An unknown order may be one the user placed elsewhere on the same account;
+                // a fill of our own order without a price is a position we cannot record.
+                if u.reason == UnmatchedReason::MissingFillPrice {
+                    self.halt_untrusted(format_args!(
+                        "order {} filled at a price the broker does not report",
+                        u.order_id
+                    ));
+                }
                 self.record_error("broker_event_unattributed");
                 BrokerEventOutcome::Unattributed {
                     broker_order_id: Some(u.order_id),

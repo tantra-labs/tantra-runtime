@@ -412,6 +412,13 @@ async fn corrupt_order_row_keeps_execution_down_and_trading_halted() {
 
     sup.kill_actor("execution").await.expect("running");
     wait_for("restart attempted", || sup.restart_count("execution") >= 1).await;
+    // Every failed restore must leave the halt in place, not only the last one.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sup.restart_count("execution") < 3 && !sup.is_failed("execution") {
+        assert!(halted(&engine), "trading must stay halted");
+        assert!(tokio::time::Instant::now() < deadline, "restarts stopped");
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
     assert!(halted(&engine), "trading must stay halted");
     let cid = ClientOrderId::from_uuid(tantra_core::uuid::Uuid::from_u128(54));
     assert!(

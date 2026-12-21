@@ -616,6 +616,8 @@ async fn killed_execution_actor_still_delivers_fills_after_restart() {
     let live = r.start().await;
     submit(&live, 1, A, 10).await.expect("order accepted");
 
+    let streams = r.ha.calls();
+    r.ba.set_filled("A-1", 4);
     live.kill_actor("execution")
         .await
         .expect("execution running");
@@ -625,7 +627,14 @@ async fn killed_execution_actor_still_delivers_fills_after_restart() {
     })
     .await;
 
-    r.ha.send(fill(1, "A-1:10", "A-1", 10, A)).await;
+    // The restart replaces the stream; what neither stream delivered comes from the book.
+    let hub = &r.ha;
+    eventually("stream replaced", || async {
+        hub.calls() > streams && hub.sink().is_some()
+    })
+    .await;
+    wait_held(&live, A, 4).await;
+    r.ha.send(fill(1, "A-1:10", "A-1", 6, A)).await;
     wait_held(&live, A, 10).await;
     stop(live).await;
 }
@@ -758,4 +767,96 @@ async fn portfolio_that_cannot_record_fills_halts_trading() {
     let risk = r.risk.clone();
     eventually("trading halted", || async { halted(&risk) }).await;
     stop(live).await;
+}
+
+fn halt_reason(risk: &SharedRiskEngine) -> String {
+    risk.read(|e| match e.global_state() {
+        GlobalState::Halted { reason, .. } => reason.clone(),
+        _ => String::new(),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_failure_takes_over_a_halt_the_supervisor_would_lift() {
+    let r = Two::new().await;
+    r.ha.fail_after.store(1, Ordering::SeqCst);
+    let live = r.start().await;
+    // As raised by the supervisor while the execution actor restarts.
+    r.risk
+        .with(|e| e.halt_global("supervisor: execution actor failed", Utc::now()));
+    r.ha.close_streams();
+    let risk = r.risk.clone();
+    eventually("halt taken over", || async {
+        halt_reason(&risk).starts_with("live execution:")
+    })
+    .await;
+
+    // Any other halt keeps its own reason.
+    r.risk.with(|e| e.halt_global("operator: stop", Utc::now()));
+    let calls = r.ha.calls();
+    let hub = &r.ha;
+    eventually("more failures", || async { hub.calls() > calls + 2 }).await;
+    assert_eq!(halt_reason(&r.risk), "operator: stop");
+    stop(live).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fill_the_order_book_refuses_halts_trading() {
+    let r = Two::new().await;
+    let live = r.start().await;
+    submit(&live, 1, A, 10).await.expect("order accepted");
+    r.ha.send(fill(1, "A-1:15", "A-1", 15, A)).await;
+    let risk = r.risk.clone();
+    eventually("halted", || async { halt_reason(&risk).contains("A-1:15") }).await;
+    stop(live).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_fill_without_a_price_halts_but_a_foreign_order_does_not() {
+    let r = Two::new().await;
+    let live = r.start().await;
+    submit(&live, 1, A, 10).await.expect("order accepted");
+    {
+        // An order the user placed elsewhere on the same account, already filled.
+        let mut st = r.ba.state.lock().unwrap();
+        let mut foreign = st.book[0].clone();
+        foreign.order_id = "MANUAL-1".into();
+        foreign.client_order_id = None;
+        foreign.filled_quantity = foreign.quantity;
+        foreign.average_price = Some(price());
+        st.book.push(foreign);
+    }
+    let before = r.ha.calls();
+    r.ha.close_streams();
+    let hub = &r.ha;
+    eventually("stream reopened", || async {
+        hub.calls() > before && hub.sink().is_some()
+    })
+    .await;
+    // Delivered after the reconcile that reported the foreign order.
+    r.ha.send(fill(1, "A-1:4", "A-1", 4, A)).await;
+    wait_held(&live, A, 4).await;
+    assert!(!halted(&r.risk), "{}", halt_reason(&r.risk));
+
+    // Our order moves on in the book, but without an average price.
+    r.ba.set_filled("A-1", 10);
+    r.ba.state.lock().unwrap().book[0].average_price = None;
+    r.ha.close_streams();
+    let risk = r.risk.clone();
+    eventually("halted", || async { halt_reason(&risk).contains("A-1") }).await;
+    stop(live).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hanging_stream_factory_fails_the_start() {
+    let r = Two::new().await;
+    r.ha.fail_after.store(0, Ordering::SeqCst);
+    r.ha.hang.store(true, Ordering::SeqCst);
+    let started = tokio::time::timeout(Duration::from_secs(5), start(&r.db, r.accounts(), &r.risk))
+        .await
+        .expect("start gives up");
+    assert!(
+        matches!(&started, Err(LiveStartError::Broker { account: Some(a), .. }) if a == A),
+        "{started:?}"
+    );
 }

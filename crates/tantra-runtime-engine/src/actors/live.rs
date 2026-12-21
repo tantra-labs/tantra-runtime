@@ -24,7 +24,7 @@ use tantra_exec_core::{
     RateLimitedBroker, ReconcilingStream,
 };
 use tantra_exec_router::BrokerCostModel;
-use tantra_risk::{GlobalState, SharedRiskEngine};
+use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::{
     CorrelationStoreError, DEFAULT_MAX_RESTORED_ORDERS, Database, FillStore, OmsRestoreError,
     PortfolioEventStore, RestoredOms, SqliteAuditLedger, SqlxOrderCorrelationStore, migrate,
@@ -39,6 +39,7 @@ use tracing::{debug, error, info, warn};
 use crate::actors::account_router::{AccountRouter, LiveClock, RoutedAccount};
 use crate::actors::broker_events::{BoxedStream, pump_events, seed_stream};
 use crate::actors::day_end::DayEndRolloverJob;
+use crate::actors::halt::halt_until_operator;
 use crate::actors::messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PortfolioError, PortfolioMsg, RiskMsg,
 };
@@ -120,7 +121,8 @@ pub struct LiveExecutionConfig {
     pub resolve_interval: Duration,
     /// Longest wait of a fill feeder before it re-checks the database.
     pub feed_interval: Duration,
-    /// Longest a stream may take to open and re-seed before it counts as failed.
+    /// Longest a stream may take to open (and re-seed) before it counts as failed; at start
+    /// also the limit for reading every account's order book.
     pub stream_open_timeout: Duration,
     /// Metrics for every actor.
     pub metrics: Option<Arc<MetricsCollector>>,
@@ -373,7 +375,7 @@ async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
     }
 }
 
-/// Halt trading globally (unless already halted). Never lifted by this module.
+/// Halt trading globally until an operator resumes it.
 /// Callers repeat it on every failure past their limit, so a resume while the
 /// part is still broken is halted again.
 fn halt_trading(
@@ -384,13 +386,7 @@ fn halt_trading(
     detail: &str,
 ) {
     let reason = format!("live execution: {part} of account {account} failed repeatedly: {detail}");
-    let now = (clock)();
-    risk.with(|e| {
-        if !matches!(e.global_state(), GlobalState::Halted { .. }) {
-            error!(%account, %part, %detail, "halting trading");
-            e.halt_global(reason, now);
-        }
-    });
+    halt_until_operator(risk, reason, (clock)());
 }
 
 // ---------------------------------------------------------------------------
@@ -989,9 +985,13 @@ impl LiveExecution {
                 source,
             })?,
         );
-        router
-            .rehydrate()
+        tokio::time::timeout(stream_open_timeout, router.rehydrate())
             .await
+            .unwrap_or_else(|_| {
+                Err(BrokerError::Transport(
+                    "reading the order books timed out".into(),
+                ))
+            })
             .map_err(|source| LiveStartError::Broker {
                 account: None,
                 source,
@@ -1052,10 +1052,17 @@ impl LiveExecution {
             .map(|(name, factory, _)| (name.clone(), factory()))
             .collect();
         for (name, stream) in opening {
-            let stream = stream.await.map_err(|source| LiveStartError::Broker {
-                account: Some(name.clone()),
-                source,
-            })?;
+            let stream = tokio::time::timeout(stream_open_timeout, stream)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BrokerError::Transport(
+                        "opening the stream timed out".into(),
+                    ))
+                })
+                .map_err(|source| LiveStartError::Broker {
+                    account: Some(name.clone()),
+                    source,
+                })?;
             opened.push(stream);
         }
 

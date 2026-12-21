@@ -33,6 +33,7 @@ use tantra_runtime_persistence::{Database, DayEndArchiveStore, SqliteAuditLedger
 
 use crate::actors::account_router::LiveClock;
 use crate::actors::execution::ExecutionActor;
+use crate::actors::halt::SUPERVISOR_HALT_PREFIX;
 use crate::actors::market_data::MarketDataActor;
 use crate::actors::messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PositionSizingMsg, RiskMsg, StrategyMsg,
@@ -224,12 +225,29 @@ async fn relay_loop<M: Send + 'static>(
 // Type-erased slots.
 // ---------------------------------------------------------------------------
 
-type Spawner<M> = Box<dyn FnMut(mpsc::Receiver<M>) -> Option<JoinHandle<ActorStatus>> + Send>;
+type Spawner<M> = Box<dyn FnMut(mpsc::Receiver<M>) -> Option<Spawned> + Send>;
+
+/// A spawned actor task.
+struct Spawned {
+    handle: JoinHandle<ActorStatus>,
+    /// Fires once the actor can serve; `None` when it can from the start. Until then the actor
+    /// does not count as recovered, so a halt raised for it stays.
+    ready: Option<oneshot::Receiver<()>>,
+}
+
+impl From<JoinHandle<ActorStatus>> for Spawned {
+    fn from(handle: JoinHandle<ActorStatus>) -> Self {
+        Self {
+            handle,
+            ready: None,
+        }
+    }
+}
 
 trait ActorSlot: Send {
     fn kind(&self) -> ActorKind;
     /// Attach a fresh mailbox receiver and spawn the actor; `None` if it cannot be rebuilt.
-    fn spawn(&mut self) -> Option<JoinHandle<ActorStatus>>;
+    fn spawn(&mut self) -> Option<Spawned>;
     fn detach(&self);
     /// Future delivering the shutdown message through the stable front sender.
     fn shutdown_future(&self) -> futures::future::BoxFuture<'static, ()>;
@@ -247,7 +265,7 @@ impl<M: Send + 'static> ActorSlot for Slot<M> {
         self.kind
     }
 
-    fn spawn(&mut self) -> Option<JoinHandle<ActorStatus>> {
+    fn spawn(&mut self) -> Option<Spawned> {
         let rx = self.mailbox.attach();
         let handle = (self.spawner)(rx);
         if handle.is_none() {
@@ -293,12 +311,20 @@ enum Event {
     RestartDue {
         idx: usize,
     },
+    Ready {
+        idx: usize,
+        generation: u64,
+    },
+    /// The actor ended before it was ready; its `Exited` event tells the rest.
+    NeverReady,
 }
 
 struct SlotState {
     generation: u64,
     abort: Option<AbortHandle>,
     alive: bool,
+    /// Alive and able to serve.
+    ready: bool,
     restart_pending: bool,
     failed: bool,
     failures: VecDeque<Instant>,
@@ -342,6 +368,7 @@ impl Monitor {
                 generation: 0,
                 abort: None,
                 alive: false,
+                ready: false,
                 restart_pending: false,
                 failed: false,
                 failures: VecDeque::new(),
@@ -359,12 +386,22 @@ impl Monitor {
         }
     }
 
-    fn track(&mut self, idx: usize, handle: JoinHandle<ActorStatus>) {
+    fn track(&mut self, idx: usize, spawned: Spawned) {
+        let Spawned { handle, ready } = spawned;
         let st = &mut self.state[idx];
         st.generation += 1;
         st.abort = Some(handle.abort_handle());
         st.alive = true;
+        st.ready = ready.is_none();
         let generation = st.generation;
+        if let Some(ready) = ready {
+            self.join.spawn(async move {
+                match ready.await {
+                    Ok(()) => Event::Ready { idx, generation },
+                    Err(_) => Event::NeverReady,
+                }
+            });
+        }
         self.join.spawn(async move {
             Event::Exited {
                 idx,
@@ -477,6 +514,14 @@ impl Monitor {
                     }
                 }
             }
+            Event::Ready { idx, generation } => {
+                let st = &mut self.state[idx];
+                if st.generation == generation && st.alive {
+                    st.ready = true;
+                    self.maybe_resume();
+                }
+            }
+            Event::NeverReady => {}
             Event::RestartDue { idx } => {
                 self.state[idx].restart_pending = false;
                 if self.state[idx].alive || self.state[idx].failed {
@@ -573,7 +618,7 @@ impl Monitor {
     }
 
     fn halt(&mut self, kind: ActorKind) {
-        let reason = format!("supervisor: {} actor failed", kind.name());
+        let reason = format!("{SUPERVISOR_HALT_PREFIX}{} actor failed", kind.name());
         let now = chrono::Utc::now();
         let ours = self.risk.with(|e| {
             let halted = matches!(e.global_state(), tantra_risk::GlobalState::Halted { .. });
@@ -588,7 +633,7 @@ impl Monitor {
         }
     }
 
-    /// Clear a supervisor-owned halt once risk and execution are alive again.
+    /// Clear a supervisor-owned halt once risk and execution can serve again.
     ///
     /// The halt is cleared only if the engine is still in the very halt this
     /// supervisor imposed (same `halted_at`, operator-class cause); an operator
@@ -603,7 +648,7 @@ impl Monitor {
             .iter()
             .zip(&self.state)
             .filter(|(s, _)| s.kind().halts_on_crash())
-            .all(|(_, st)| st.alive && !st.failed);
+            .all(|(_, st)| st.alive && st.ready && !st.failed);
         let none_failed = self.state.iter().all(|s| !s.failed);
         if !(healthy && none_failed) {
             return;
@@ -890,7 +935,7 @@ impl Supervisor {
                     if let Some(m) = &metrics {
                         actor = actor.with_metrics(Arc::clone(m));
                     }
-                    Some(tokio::spawn(async move { actor.run().await }))
+                    Some(tokio::spawn(async move { actor.run().await }).into())
                 }),
                 shutdown_msg: || MarketDataMsg::Shutdown,
             }));
@@ -914,7 +959,7 @@ impl Supervisor {
                     if let Some(m) = &metrics {
                         actor = actor.with_metrics(Arc::clone(m));
                     }
-                    Some(tokio::spawn(async move { actor.run().await }))
+                    Some(tokio::spawn(async move { actor.run().await }).into())
                 }),
                 shutdown_msg: || StrategyMsg::Shutdown,
             }));
@@ -928,7 +973,7 @@ impl Supervisor {
                 mailbox,
                 spawner: Box::new(move |rx| {
                     let actor = PositionSizingActor::new(rx, risk_tx.clone(), portfolio.clone());
-                    Some(tokio::spawn(async move { actor.run().await }))
+                    Some(tokio::spawn(async move { actor.run().await }).into())
                 }),
                 shutdown_msg: || PositionSizingMsg::Shutdown,
             }));
@@ -954,7 +999,7 @@ impl Supervisor {
                     if let Some(a) = &audit {
                         actor = actor.with_audit_ledger(Arc::clone(a));
                     }
-                    Some(tokio::spawn(async move { actor.run().await }))
+                    Some(tokio::spawn(async move { actor.run().await }).into())
                 }),
                 shutdown_msg: || RiskMsg::Shutdown,
             }));
@@ -967,6 +1012,7 @@ impl Supervisor {
             let metrics = metrics.clone();
             let audit = audit.clone();
             let restore = config.execution_restore.clone();
+            let halt_risk = risk_engine.clone();
             slots.push(Box::new(Slot {
                 kind: ActorKind::Execution,
                 mailbox: exec_box,
@@ -984,10 +1030,12 @@ impl Supervisor {
                         actor = actor.with_audit_ledger(Arc::clone(a));
                     }
                     let Some(r) = restore.clone() else {
-                        return Some(tokio::spawn(async move { actor.run().await }));
+                        return Some(tokio::spawn(async move { actor.run().await }).into());
                     };
+                    let risk = halt_risk.clone();
                     r.starts.send_modify(|n| *n += 1);
-                    Some(tokio::spawn(async move {
+                    let (ready_tx, ready) = oneshot::channel();
+                    let handle = tokio::spawn(async move {
                         let since = (r.clock)() - r.terminal_lookback;
                         let restored = match restore_oms(&r.db, since, r.max_orders).await {
                             Ok(restored) => restored,
@@ -996,15 +1044,20 @@ impl Supervisor {
                                 return ActorStatus::Errored(e.to_string());
                             }
                         };
-                        actor
+                        let actor = actor
+                            .with_halt(risk)
                             .with_restored(restored.oms, &restored.seeds)
                             .with_unresolved(restored.unacknowledged)
                             .with_order_persistence(&r.db)
                             .with_order_archive(DayEndArchiveStore::new(&r.db), r.archive_scope)
-                            .with_fill_notifier(r.fill_notifiers)
-                            .run()
-                            .await
-                    }))
+                            .with_fill_notifier(r.fill_notifiers);
+                        let _ = ready_tx.send(());
+                        actor.run().await
+                    });
+                    Some(Spawned {
+                        handle,
+                        ready: Some(ready),
+                    })
                 }),
                 shutdown_msg: || ExecutionMsg::Shutdown,
             }));

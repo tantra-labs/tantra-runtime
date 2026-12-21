@@ -647,8 +647,13 @@ impl PortfolioActor {
                     let _ = reply_to.send(result);
                 }
                 PortfolioMsg::GetSnapshot { reply_to } => {
-                    let snapshot = self.book.snapshot();
-                    let _ = reply_to.send(snapshot);
+                    // After an uncertain write the book may lack an event the log holds.
+                    let current = if self.events.is_some() && self.stale {
+                        self.rebuild().await.map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    let _ = reply_to.send(current.and_then(|()| self.book.snapshot()));
                 }
                 PortfolioMsg::GetTaxSummary {
                     period_start,

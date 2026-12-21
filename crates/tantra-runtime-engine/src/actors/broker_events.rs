@@ -168,8 +168,11 @@ pub async fn pump_events<S: ExecutionStream>(
                     source: sourced.source,
                     reply_to: None,
                 };
-                if tx.send(msg).await.is_err() {
-                    return Ok(());
+                // The mailbox may be parked while the actor restarts; never block a shutdown.
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Ok(()),
+                    sent = tx.send(msg) => if sent.is_err() { return Ok(()) },
                 }
             }
         }
