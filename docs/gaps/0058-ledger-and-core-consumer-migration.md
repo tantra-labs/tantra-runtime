@@ -18,7 +18,12 @@
 
 ## How to close it
 
-2. (d) Give `PortfolioActor` a bounded `DoubleEntryLedger` and post each fill to it. Configure `with_limits` / `with_max_transactions`; call the archive hooks from a day-end task with ledger rollover via snapshot (ledger 0022); demerger via `adjust_lot_for_demerger_with_policy` with price `CashInLieu` (ledger 0021).
+2. (d) Design (2026-12-21):
+   - **Portfolio journal**: `PortfolioActor` owns a `DoubleEntryLedger::with_max_transactions`. Each fill is posted under id `{client_order_id}:{fill_id}` before the position book changes, so a refused entry (duplicate, cap) changes nothing. Legs: cash at notional, holdings at cost basis (`notional + pnl` on a buy, `notional - pnl` on a sell), the difference to `Income:RealizedPnL`. Holdings therefore equal signed quantity x entry price, also for shorts and flips. Fee legs stay out (the actor does not charge fees to cash either).
+   - **Rollover**: new table `day_end_archives` (migration 017) and `DayEndArchiveStore`. `PortfolioMsg::RolloverJournal` and `ExecutionMsg::ArchiveTerminalOrders` persist first and drop from memory only after the write succeeds; without a store they refuse. A full journal rolls over by itself when a store is attached. Ids of the last archived journal stay known, so a fill replayed after midnight is still a duplicate.
+   - **Driver**: `DayEndRolloverJob` (`Job`, 00:05 IST daily) sends both messages; terminal orders are kept 24 h for late fills. Linking it into a binary is gap 0053.
+   - **Performance journal**: `JournalStore::with_limits` per caller, capacity errors reported as such. The `archive_closed_trades_before` / `archive_notes_before` hooks are NOT called: this store is memory-only and read directly by the metrics endpoints, so archiving would remove trades from the user's own statistics. Needs a persistent journal store first.
+   - **Demerger**: stays open. No runtime code adjusts lots (`PortfolioActor` uses corporate actions for the tax summary only), and it needs ledger 0021 / core 0017 plus a price source for `CashInLieu`.
 3. (f) Move to `tantra_core::Bar` (core 0009 remaining #2). Related runtime 0024 covers only `bar_pump` f64.
 
 ## Verify
