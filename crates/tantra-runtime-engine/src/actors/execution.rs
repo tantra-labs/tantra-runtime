@@ -19,12 +19,14 @@ use uuid::Uuid;
 use crate::actors::broker_events::{
     BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY,
 };
-use crate::actors::messages::{ActorStatus, ExecutionMsg, RiskMsg, StrategyMsg};
+use crate::actors::messages::{ActorStatus, ExecutionMsg, OrderArchiveError, RiskMsg, StrategyMsg};
 use crate::actors::metrics::MetricsCollector;
 use crate::actors::tracing_spans::{
     span_actor_process_message, span_broker_acked, span_broker_submitted, span_cancelled,
     span_execution_dispatch_wire,
 };
+use tantra_ledger::oms::OMS_SNAPSHOT_SCHEMA_VERSION;
+use tantra_runtime_persistence::{ArchiveKind, DayEndArchiveStore};
 
 /// Bound on audit writes awaiting retry after a post-dispatch audit failure.
 pub const AUDIT_RETRY_CAPACITY: usize = 1024;
@@ -98,6 +100,8 @@ pub struct ExecutionActor {
     orders_db: Option<(OrderStore, FillStore)>,
     /// Failed post-dispatch audit writes awaiting retry (bounded by [`AUDIT_RETRY_CAPACITY`]).
     audit_retry: VecDeque<PendingAudit>,
+    /// Day-end archive for terminal orders (store, scope).
+    order_archive: Option<(DayEndArchiveStore, String)>,
 }
 
 fn is_terminal(status: OrderStatus) -> bool {
@@ -127,7 +131,18 @@ impl ExecutionActor {
             broker_index: BrokerOrderIndex::new(DEFAULT_BROKER_INDEX_CAPACITY),
             orders_db: None,
             audit_retry: VecDeque::new(),
+            order_archive: None,
         }
+    }
+
+    /// Attach the day-end archive that receives terminal orders.
+    pub fn with_order_archive(
+        mut self,
+        store: DayEndArchiveStore,
+        scope: impl Into<String>,
+    ) -> Self {
+        self.order_archive = Some((store, scope.into()));
+        self
     }
 
     /// Attach a restored OMS and index its broker order ids.
@@ -514,6 +529,42 @@ impl ExecutionActor {
         self.status
     }
 
+    /// Archive terminal orders last updated before `before`. The live OMS is
+    /// replaced only after the archive save succeeded. An order can appear in more
+    /// than one archive (lost commit reply, or reloaded by `restore_oms` after a
+    /// restart), so readers must de-duplicate by client order id.
+    async fn archive_terminal_orders(
+        &mut self,
+        before: chrono::DateTime<Utc>,
+        as_of: chrono::DateTime<Utc>,
+    ) -> Result<usize, OrderArchiveError> {
+        let Some(oms) = self.oms.as_ref() else {
+            return Err(OrderArchiveError::Unavailable("no OMS attached"));
+        };
+        let Some((store, scope)) = self.order_archive.as_ref() else {
+            return Err(OrderArchiveError::Unavailable("no archive store attached"));
+        };
+        let mut trimmed = oms.clone();
+        let entries = trimmed.archive_terminal(before);
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let count = entries.len();
+        store
+            .save(
+                ArchiveKind::OmsOrders,
+                scope,
+                as_of,
+                OMS_SNAPSHOT_SCHEMA_VERSION,
+                count as u64,
+                &entries,
+            )
+            .await
+            .map_err(|e| OrderArchiveError::Store(e.to_string()))?;
+        self.oms = Some(trimmed);
+        Ok(count)
+    }
+
     async fn process_msg(&mut self, msg: ExecutionMsg) {
         let start = Instant::now();
         self.flush_audit_retries().await;
@@ -524,6 +575,7 @@ impl ExecutionActor {
             ExecutionMsg::RiskBreachEvent(_) => "risk_breach_event",
             ExecutionMsg::BrokerEvent { .. } => "broker_event",
             ExecutionMsg::GetOrder { .. } => "get_order",
+            ExecutionMsg::ArchiveTerminalOrders { .. } => "archive_terminal_orders",
             ExecutionMsg::Shutdown => "shutdown",
         };
         let proc_span = span_actor_process_message("execution", msg_kind, None);
@@ -755,6 +807,18 @@ impl ExecutionActor {
                     .as_ref()
                     .and_then(|o| o.entry(&client_order_id).cloned());
                 let _ = reply_to.send(entry);
+            }
+
+            ExecutionMsg::ArchiveTerminalOrders {
+                before,
+                as_of,
+                reply_to,
+            } => {
+                let result = self.archive_terminal_orders(before, as_of).await;
+                if result.is_err() {
+                    self.record_error("order_archive_error");
+                }
+                let _ = reply_to.send(result);
             }
 
             ExecutionMsg::Shutdown => {}

@@ -14,6 +14,7 @@
 //! - Tracing spans: OpenTelemetry structured tracing spans for distributed order lifecycle and mailbox turnaround.
 
 pub mod broker_events;
+pub mod day_end;
 pub mod execution;
 pub mod market_data;
 pub mod messages;
@@ -31,6 +32,7 @@ pub use broker_events::{
     BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY, seed_stream,
     spawn_execution_pump,
 };
+pub use day_end::{DEFAULT_ORDER_RETENTION, DayEndReport, DayEndRolloverJob, run_day_end};
 pub use execution::ExecutionActor;
 pub use market_data::{BackpressurePolicy, MarketDataActor, SharedSubscriptions};
 pub use messages::{

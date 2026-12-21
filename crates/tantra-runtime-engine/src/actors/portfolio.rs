@@ -1,18 +1,25 @@
 //! Portfolio actor managing position tracking, FIFO tax-lot accounting, MTM valuation,
-//! and integration with the double-entry ledger.
+//! and a bounded double-entry journal of fills.
+//!
+//! Each fill posts a balanced transaction (cash, holdings, realized PnL) to the
+//! current-period journal. The journal is rolled over into the day-end archive
+//! on request or when full; balances are per period (movements only).
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
-use tantra_ledger::journal::Transaction;
+use tantra_ledger::journal::{
+    AccountCode, DoubleEntryLedger, LedgerError, ProductType, Transaction,
+};
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
     PositionSide as PortfolioPositionSide, TaxSummary,
 };
-use tantra_runtime_persistence::SqliteAuditLedger;
+use tantra_runtime_persistence::{ArchiveKind, DayEndArchiveStore, SqliteAuditLedger};
 use tokio::sync::mpsc;
-use tracing::info;
+use tracing::{error, info};
 
 use crate::actors::messages::{
     ActorStatus, FeeBreakdown, PortfolioError, PortfolioMsg, PortfolioSettleResult,
@@ -21,6 +28,13 @@ use crate::actors::messages::{
 
 /// Default bound on retained per-fill history entries.
 pub const DEFAULT_HISTORY_CAPACITY: usize = 100_000;
+
+/// Default bound on the current-period journal's transactions.
+pub const DEFAULT_JOURNAL_CAPACITY: usize = 100_000;
+
+fn new_journal(capacity: usize) -> DoubleEntryLedger {
+    DoubleEntryLedger::with_max_transactions(capacity)
+}
 
 /// Portfolio actor managing position tracking and tax-lot accounting.
 pub struct PortfolioActor {
@@ -50,7 +64,18 @@ pub struct PortfolioActor {
     realized_total: Money,
     /// Corporate actions to apply
     corporate_actions: Vec<CorporateAction>,
-    /// Connected ledger for double-entry accounting
+    /// Double-entry journal of the current period (bounded; see [`Self::rollover_journal`]).
+    journal: DoubleEntryLedger,
+    /// Configured journal capacity.
+    journal_capacity: usize,
+    /// Recently archived transaction ids (replay protection across rollovers), bounded to
+    /// twice the journal capacity so the last full journal is always covered.
+    rolled_ids: BTreeSet<String>,
+    /// `rolled_ids` in archive order, oldest first.
+    rolled_order: VecDeque<String>,
+    /// Day-end archive (store, scope) receiving rolled-over journals.
+    archive: Option<(DayEndArchiveStore, String)>,
+    /// Connected SEBI audit ledger
     audit_ledger: Option<Arc<SqliteAuditLedger>>,
     /// Actor status
     status: ActorStatus,
@@ -79,6 +104,11 @@ impl PortfolioActor {
             evicted_fills: 0,
             realized_total: Money::zero(initial_cash.currency()),
             corporate_actions: Vec::new(),
+            journal: new_journal(DEFAULT_JOURNAL_CAPACITY),
+            journal_capacity: DEFAULT_JOURNAL_CAPACITY,
+            rolled_ids: BTreeSet::new(),
+            rolled_order: VecDeque::new(),
+            archive: None,
             audit_ledger: None,
             status: ActorStatus::Starting,
             rx,
@@ -98,6 +128,28 @@ impl PortfolioActor {
         self
     }
 
+    /// Bound the journal of the current period (minimum 1).
+    pub fn with_journal_capacity(mut self, capacity: usize) -> Self {
+        self.journal_capacity = capacity.max(1);
+        self.journal = new_journal(self.journal_capacity);
+        self
+    }
+
+    /// Attach the day-end archive that receives rolled-over journals.
+    pub fn with_journal_archive(
+        mut self,
+        store: DayEndArchiveStore,
+        scope: impl Into<String>,
+    ) -> Self {
+        self.archive = Some((store, scope.into()));
+        self
+    }
+
+    /// The journal of the current period.
+    pub fn journal(&self) -> &DoubleEntryLedger {
+        &self.journal
+    }
+
     /// Number of fills evicted from the bounded history so far.
     pub fn evicted_fills(&self) -> u64 {
         self.evicted_fills
@@ -111,6 +163,11 @@ impl PortfolioActor {
         while let Some(msg) = self.rx.recv().await {
             match msg {
                 PortfolioMsg::ProcessFill { fill, reply_to } => {
+                    if self.journal_full() && self.archive.is_some() {
+                        if let Err(e) = self.rollover_journal(fill.timestamp).await {
+                            error!(error = %e, "journal rollover at capacity failed");
+                        }
+                    }
                     let result = self.process_fill(&fill);
                     let _ = reply_to.send(result);
                 }
@@ -137,6 +194,10 @@ impl PortfolioActor {
                     let result = self.settle_trades(current_date);
                     let _ = reply_to.send(result);
                 }
+                PortfolioMsg::RolloverJournal { as_of, reply_to } => {
+                    let result = self.rollover_journal(as_of).await;
+                    let _ = reply_to.send(result);
+                }
                 PortfolioMsg::Shutdown => {
                     info!("PortfolioActor received shutdown signal");
                     self.status = ActorStatus::Draining;
@@ -156,8 +217,10 @@ impl PortfolioActor {
     }
 
     /// Process a fill from the execution layer.
+    ///
+    /// Every fallible step (position math, realized-PnL total, journal posting)
+    /// happens before any state is mutated, so a refused fill changes nothing.
     pub fn process_fill(&mut self, fill: &FillReport) -> Result<PortfolioUpdate, PortfolioError> {
-        // Convert FillReport to portfolio types
         let instrument = fill.instrument.clone();
         let side = match fill.side {
             OrderSide::Buy => PortfolioPositionSide::Long,
@@ -167,36 +230,56 @@ impl PortfolioActor {
         let price = fill.price;
         let fill_date = fill.timestamp.date_naive();
 
+        // Realized PnL on a scratch account holding only this instrument's position.
+        let held: Vec<HeldPosition> = self
+            .portfolio
+            .accounts
+            .get("default")
+            .and_then(|a| a.positions.iter().find(|p| p.instrument == instrument))
+            .cloned()
+            .into_iter()
+            .collect();
+        let mut scratch = AccountState::new(self.base_currency, held);
+        let realized_pnl = scratch
+            .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
+            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
+
+        let new_realized_total = self
+            .realized_total
+            .checked_add(realized_pnl)
+            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
+
+        // Calculate fees using the ledger's tax calculator
+        let is_delivery = true; // TODO: determine from product type
+        let fees = self.calculate_fees(fill, is_delivery);
+
+        // Journal the fill (fill ids are unique only per order).
+        let tx = self.build_fill_transaction(fill, realized_pnl.amount())?;
+        let tx_id = tx.id().to_string();
+        self.journal.post(tx).map_err(|e| match e {
+            LedgerError::DuplicateEntry(_) => PortfolioError::DuplicateFill(tx_id.clone()),
+            LedgerError::CapacityExceeded { limit } => PortfolioError::JournalFull { limit },
+            other => PortfolioError::LedgerError(other.to_string()),
+        })?;
+
+        // Only now mutate the position book (same deterministic math as the scratch run).
         let default_currency = self.base_currency;
         let account = self
             .portfolio
             .accounts
             .entry("default".to_string())
             .or_insert_with(|| AccountState::new(default_currency, vec![]));
-
-        // Apply fill to the position book (FIFO tax-lot matching). On error
-        // the account is left untouched.
-        let realized_pnl = account
+        account
             .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
-            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
+            .map_err(|e| PortfolioError::Internal(e.to_string()))?;
         let position_after = account
             .positions
             .iter()
             .find(|p| p.instrument == instrument)
             .cloned();
-
-        // Calculate fees using the ledger's tax calculator
-        let is_delivery = true; // TODO: determine from product type
-        let fees = self.calculate_fees(fill, is_delivery);
-
-        // Record in double-entry ledger
-        self.record_fill_ledger(fill, &fees, &realized_pnl)?;
+        self.realized_total = new_realized_total;
 
         // Add to fills history for tax summary / realized PnL.
-        self.realized_total = self
-            .realized_total
-            .checked_add(realized_pnl)
-            .map_err(|e| PortfolioError::InvalidFill(e.to_string()))?;
         if self.fills_history.len() >= self.history_capacity {
             self.fills_history.pop_front();
             self.evicted_fills += 1;
@@ -292,33 +375,111 @@ impl PortfolioActor {
         }
     }
 
-    /// Validate the fill's principal journal entry. The entry is not retained:
-    /// this actor owns no `DoubleEntryLedger` to post it to.
-    fn record_fill_ledger(
-        &mut self,
+    /// Build the balanced double-entry transaction for a fill.
+    ///
+    /// Buy: credit cash `notional`, debit holdings `notional + pnl`. Sell: debit
+    /// cash `notional`, credit holdings `notional - pnl`. Realized PnL (rounded to
+    /// 8 dp so both sides stay exactly equal) goes to `INCOME_REALIZED_PNL`.
+    /// Invariant: the holdings net debit balance equals the sum over instruments
+    /// of signed quantity x entry price (up to 8 dp rounding).
+    fn build_fill_transaction(
+        &self,
         fill: &FillReport,
-        _fees: &FeeBreakdown,
-        _realized_pnl: &Money,
-    ) -> Result<(), PortfolioError> {
-        use tantra_ledger::journal::AccountCode;
-        // Principal leg only: holdings against broker cash, in the fill's currency
-        // (statutory fee legs are future ledger-integration work).
-        let notional = fill.price.value() * fill.quantity.value();
-        let holdings = AccountCode::new("Assets:Holdings:EquityDelivery");
+        realized: Decimal,
+    ) -> Result<Transaction, PortfolioError> {
+        // Holdings stay Delivery until the product type is known (see is_delivery TODO).
+        let holdings = AccountCode::holdings_for(ProductType::Delivery);
         let cash = AccountCode::new(AccountCode::CASH_AT_BROKER);
-        let (debit, credit) = match fill.side {
-            OrderSide::Buy => (holdings, cash),
-            OrderSide::Sell => (cash, holdings),
-        };
+        let income = AccountCode::new(AccountCode::INCOME_REALIZED_PNL);
+        let notional = fill.price.value() * fill.quantity.value();
+        let pnl = realized.round_dp(8);
+        let mut debits: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
+        let mut credits: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
+        match fill.side {
+            OrderSide::Buy => {
+                credits.insert(cash, notional);
+                debits.insert(holdings, notional + pnl);
+            }
+            OrderSide::Sell => {
+                debits.insert(cash, notional);
+                credits.insert(holdings, notional - pnl);
+            }
+        }
+        if pnl > Decimal::ZERO {
+            credits.insert(income, pnl);
+        } else {
+            debits.insert(income, -pnl);
+        }
+        // The ledger refuses zero legs: a position closed at price zero moves no cash, and one
+        // with zero basis relieves no holdings. Both are still real fills.
+        debits.retain(|_, amount| !amount.is_zero());
+        credits.retain(|_, amount| !amount.is_zero());
+        let id = format!("{}:{}", fill.client_order_id, fill.fill_id);
+        if self.rolled_ids.contains(&id) {
+            return Err(PortfolioError::DuplicateFill(id));
+        }
         Transaction::try_new(
-            fill.fill_id.clone(),
+            id,
             fill.timestamp,
-            BTreeMap::from([(debit, notional)]),
-            BTreeMap::from([(credit, notional)]),
+            debits,
+            credits,
             format!("Fill {:?} {} {}", fill.side, fill.quantity, fill.instrument),
         )
-        .map(|_| ())
         .map_err(|e| PortfolioError::LedgerError(e.to_string()))
+    }
+
+    /// Archive the journal and start a fresh one for the next period.
+    ///
+    /// Balances are per journal period (movements only, no opening entry); the
+    /// full-history balance of an account is the sum over all archives plus the
+    /// live journal. Positions, realized PnL and fill history are untouched.
+    /// An empty journal returns `Ok(0)` without writing. On any archive failure
+    /// the journal is left as it was. If the database committed but the reply was
+    /// lost, the next rollover archives the same entries again, so readers must
+    /// de-duplicate archived transactions by id.
+    pub async fn rollover_journal(
+        &mut self,
+        as_of: DateTime<Utc>,
+    ) -> Result<usize, PortfolioError> {
+        let count = self.journal.transactions().len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let Some((store, scope)) = self.archive.as_ref() else {
+            return Err(PortfolioError::ArchiveUnavailable);
+        };
+        let snapshot = self.journal.to_snapshot();
+        store
+            .save(
+                ArchiveKind::PortfolioJournal,
+                scope,
+                as_of,
+                snapshot.schema_version,
+                count as u64,
+                &snapshot,
+            )
+            .await
+            .map_err(|e| PortfolioError::Archive(e.to_string()))?;
+        for tx in &snapshot.transactions {
+            let id = tx.id().to_string();
+            if self.rolled_ids.insert(id.clone()) {
+                self.rolled_order.push_back(id);
+            }
+        }
+        while self.rolled_order.len() > self.journal_capacity.saturating_mul(2) {
+            if let Some(oldest) = self.rolled_order.pop_front() {
+                self.rolled_ids.remove(&oldest);
+            }
+        }
+        self.journal = new_journal(self.journal_capacity);
+        Ok(count)
+    }
+
+    /// True when the journal is at its configured capacity.
+    fn journal_full(&self) -> bool {
+        self.journal
+            .max_transactions()
+            .is_some_and(|cap| self.journal.transactions().len() >= cap)
     }
 
     /// Get current portfolio snapshot.

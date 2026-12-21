@@ -194,6 +194,15 @@ pub enum ExecutionMsg {
         /// Reply channel.
         reply_to: oneshot::Sender<Option<tantra_ledger::oms::OrderEntry>>,
     },
+    /// Move terminal orders older than `before` out of the live OMS into the day-end archive.
+    ArchiveTerminalOrders {
+        /// Only terminal orders last updated before this instant are archived.
+        before: DateTime<Utc>,
+        /// Archive key timestamp (the day-end instant).
+        as_of: DateTime<Utc>,
+        /// Number of orders archived, or the failure.
+        reply_to: oneshot::Sender<Result<usize, OrderArchiveError>>,
+    },
     /// Request actor shutdown.
     Shutdown,
 }
@@ -225,6 +234,13 @@ pub enum PortfolioMsg {
     SettleTrades {
         current_date: chrono::NaiveDate,
         reply_to: oneshot::Sender<PortfolioSettleResult>,
+    },
+    /// Archive the journal of the closing period and start a fresh one.
+    RolloverJournal {
+        /// Archive key timestamp (the day-end instant).
+        as_of: DateTime<Utc>,
+        /// Number of journal transactions archived, or the failure.
+        reply_to: oneshot::Sender<Result<usize, PortfolioError>>,
     },
     /// Request actor shutdown.
     Shutdown,
@@ -305,6 +321,32 @@ pub enum PortfolioError {
     /// Money arithmetic across currencies (or overflow) while aggregating.
     #[error("Money error: {0}")]
     Money(#[from] tantra_core::CoreError),
+    /// The fill was already journaled (same client order id and fill id).
+    #[error("duplicate fill: {0}")]
+    DuplicateFill(String),
+    /// The journal is at capacity and could not be rolled over.
+    #[error("journal full: capacity {limit} reached")]
+    JournalFull {
+        /// Configured journal capacity.
+        limit: usize,
+    },
+    /// Rollover requested but no archive store is attached.
+    #[error("journal archive unavailable: no archive store attached")]
+    ArchiveUnavailable,
+    /// The archive store refused or failed the save; the journal is unchanged.
+    #[error("journal archive failed: {0}")]
+    Archive(String),
+}
+
+/// Errors from archiving terminal orders.
+#[derive(Debug, thiserror::Error)]
+pub enum OrderArchiveError {
+    /// No OMS or no archive store is attached.
+    #[error("order archive unavailable: {0}")]
+    Unavailable(&'static str),
+    /// The archive store failed; the live OMS is unchanged.
+    #[error("order archive store error: {0}")]
+    Store(String),
 }
 
 /// Settlement result for portfolio.
