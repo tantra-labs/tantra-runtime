@@ -1,15 +1,15 @@
 //! Durable approval queue: restart round-trip, bounds, single decision, expiry, retention.
 
+mod support;
+
 use chrono::{Duration, TimeZone, Utc};
 use tantra_runtime_persistence::{
     ApprovalStatus, ApprovalStore, ApprovalStoreError, Database, migrate,
 };
 
 async fn file_db() -> (Database, String, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tantra-approvals-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}", dir.join("t.db").display());
-    let db = Database::connect(&url).await.unwrap();
+    let (db, url) = support::shared_test_db().await;
+    let dir = std::path::PathBuf::new();
     migrate(&db).await.unwrap();
     (db, url, dir)
 }

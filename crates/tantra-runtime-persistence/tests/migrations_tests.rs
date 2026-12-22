@@ -1,3 +1,6 @@
+//! Migration runner tests. These are inherently SQLite-only (file URLs, legacy SQLite schema);
+//! the PostgreSQL migration lifecycle is covered by `postgres_tests.rs`.
+
 use tantra_runtime_persistence::migrations::{MigrationOutcome, connect_and_migrate};
 
 #[tokio::test]

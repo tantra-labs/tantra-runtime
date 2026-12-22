@@ -1,15 +1,14 @@
 //! Trading-state event log: append, ordered paging, latest id, retention, state CHECK.
 
+mod support;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use tantra_runtime_persistence::{
-    Database, SqlxTradingStateEventStore, TradingStateEventRepository, migrate,
+    SqlxTradingStateEventStore, TradingStateEventRepository, migrate,
 };
 
 async fn store() -> SqlxTradingStateEventStore {
-    let dir = std::env::temp_dir().join(format!("tantra-tse-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.join("t.db").display());
-    let db = Database::connect(&url).await.unwrap();
+    let (db, _url) = support::shared_test_db().await;
     migrate(&db).await.unwrap();
     SqlxTradingStateEventStore::new(&db)
 }

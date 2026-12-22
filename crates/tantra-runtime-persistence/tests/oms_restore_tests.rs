@@ -2,6 +2,8 @@
 //! and the `ReconcilingStream::seed_known` seeds from the order and fill
 //! tables (SQLite in-memory).
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_core::uuid::Uuid;
@@ -17,7 +19,7 @@ use tantra_runtime_persistence::{
 const ACCOUNT: &str = "zerodha:main";
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     db
 }

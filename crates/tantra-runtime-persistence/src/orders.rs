@@ -35,7 +35,7 @@ pub enum OrderStoreError {
 /// Canonical SELECT projecting DECIMAL columns as TEXT so decoding is
 /// identical on PostgreSQL (`CAST(numeric AS TEXT)`) and SQLite (no-op).
 pub(crate) const SELECT_ORDERS: &str = "SELECT id, client_order_id, broker_order_id, instrument, side, \
-     order_type, tif, quantity, status, algo_id, client_id, \
+     order_type, tif, CAST(quantity AS TEXT) AS quantity, status, algo_id, client_id, \
      CAST(filled_quantity AS TEXT) AS filled_quantity, \
      CAST(avg_fill_price AS TEXT) AS avg_fill_price, \
      created_at, updated_at \
@@ -331,7 +331,7 @@ impl OrderStore {
                      quantity, status, algo_id, client_id, filled_quantity, avg_fill_price,
                      created_at, updated_at
                  ) VALUES (
-                     $1, NULL, $2, $3, $4, $5, $6, 'pending_new', $7, $8, '0', NULL, $9, $10
+                     $1, NULL, $2, $3, $4, $5, CAST($6 AS NUMERIC), 'pending_new', $7, $8, '0', NULL, $9, $10
                  )
                  ON CONFLICT (client_order_id) DO NOTHING",
             )
@@ -452,7 +452,7 @@ impl OrderStore {
         let row = with_executor!(&self.db, |ex| {
             sqlx::query(
                 "SELECT id, client_order_id, broker_order_id, instrument, side, \
-                     order_type, tif, quantity, status, algo_id, client_id, \
+                     order_type, tif, CAST(quantity AS TEXT) AS quantity, status, algo_id, client_id, \
                      CAST(filled_quantity AS TEXT) AS filled_quantity, \
                      CAST(avg_fill_price AS TEXT) AS avg_fill_price, \
                      created_at, updated_at \

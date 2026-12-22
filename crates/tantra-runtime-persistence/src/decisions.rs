@@ -146,7 +146,7 @@ impl DecisionStore {
                 "INSERT INTO decisions (
                      decision_id, algo_id, prompt_sha256, model_name, seed,
                      temperature, decision_kind, spec_json, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 ) VALUES ($1, $2, $3, $4, $5, CAST($6 AS NUMERIC), $7, $8, $9)
                  ON CONFLICT (decision_id) DO NOTHING",
             )
             .bind(decision_id)

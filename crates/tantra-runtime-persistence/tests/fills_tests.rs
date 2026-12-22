@@ -2,6 +2,8 @@
 //! promotion to `filled`, idempotent inserts on `trade_id`, and the
 //! `fills_for_order` hook — SQLite in-memory via `Database::connect` + `migrate`.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_core::{
@@ -14,11 +16,9 @@ use tantra_runtime_persistence::{
 };
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("connect sqlite::memory:");
+    let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=18).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
     db
 }
 

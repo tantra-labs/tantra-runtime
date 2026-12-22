@@ -248,7 +248,7 @@ impl PositionStore {
                 sqlx::query(
                     "INSERT INTO position_lots \
                          (client_id, exchange, symbol, side, open_quantity, entry_price, opened_at)
-                     VALUES ($1, $2, $3, 'buy', $4, $5, $6)",
+                     VALUES ($1, $2, $3, 'buy', CAST($4 AS NUMERIC), CAST($5 AS NUMERIC), $6)",
                 )
                 .bind(client_id)
                 .bind(&exchange)
@@ -303,7 +303,7 @@ impl PositionStore {
                             .execute(&mut *tx)
                             .await?;
                     } else {
-                        sqlx::query("UPDATE position_lots SET open_quantity = $1 WHERE id = $2")
+                        sqlx::query("UPDATE position_lots SET open_quantity = CAST($1 AS NUMERIC) WHERE id = $2")
                             .bind((lot_open - matched).to_string())
                             .bind(lot_id)
                             .execute(&mut *tx)
@@ -316,7 +316,7 @@ impl PositionStore {
                         instrument: inst,
                         client_id: client_id.to_string(),
                         requested: qty.to_string(),
-                        open: cur_open.to_string(),
+                        open: cur_open.normalize().to_string(),
                     });
                 }
                 realized
@@ -357,7 +357,8 @@ impl PositionStore {
             // Upsert the position row: update first, insert on miss.
             let affected = sqlx::query(
                 "UPDATE positions
-                 SET open_quantity = $1, weighted_average_cost = $2, realized_pnl = $3,
+                 SET open_quantity = CAST($1 AS NUMERIC), weighted_average_cost = CAST($2 AS NUMERIC),
+                     realized_pnl = CAST($3 AS NUMERIC),
                      last_updated = $4
                  WHERE client_id = $5 AND exchange = $6 AND symbol = $7",
             )
@@ -376,7 +377,7 @@ impl PositionStore {
                     "INSERT INTO positions \
                          (client_id, exchange, symbol, instrument, open_quantity, \
                           weighted_average_cost, realized_pnl, last_updated)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                     VALUES ($1, $2, $3, $4, CAST($5 AS NUMERIC), CAST($6 AS NUMERIC), CAST($7 AS NUMERIC), $8)",
                 )
                 .bind(client_id)
                 .bind(&exchange)

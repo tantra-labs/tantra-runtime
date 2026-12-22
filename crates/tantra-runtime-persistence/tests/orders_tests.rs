@@ -2,6 +2,8 @@
 //! transition matrix, illegal-transition rejection, and concurrent upsert
 //! races — all against SQLite in-memory via `Database::connect` + `migrate`.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use futures::future::join_all;
 use rust_decimal_macros::dec;
@@ -12,11 +14,9 @@ use tantra_runtime_persistence::orders::is_legal_transition;
 use tantra_runtime_persistence::{Database, OrderStore, OrderStoreError, PersistedOrder, migrate};
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("connect sqlite::memory:");
+    let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=18).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
     db
 }
 
@@ -280,7 +280,7 @@ async fn concurrent_upserts_return_existing_row_without_duplicates() {
 async fn prune_terminal_before_removes_only_old_terminal_orders() {
     use chrono::{Duration, Utc};
     use tantra_core::OrderStatus;
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     tantra_runtime_persistence::migrate(&db).await.unwrap();
     let store = OrderStore::new(&db);
     let ts = Utc::now() - Duration::days(10);

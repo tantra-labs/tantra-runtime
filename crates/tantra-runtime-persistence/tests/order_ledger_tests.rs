@@ -1,5 +1,7 @@
 //! Durable order ledger: claim, save, restart round-trip, load window, retention.
 
+mod support;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use tantra_runtime_persistence::{
     Database, OrderLedgerRepository, OrderLedgerStoreError, SqlxOrderLedgerStore, StoredLedgerRow,
@@ -7,10 +9,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn file_db() -> (Database, String) {
-    let dir = std::env::temp_dir().join(format!("tantra-order-ledger-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}", dir.join("t.db").display());
-    let db = Database::connect(&url).await.unwrap();
+    let (db, url) = support::shared_test_db().await;
     migrate(&db).await.unwrap();
     (db, url)
 }

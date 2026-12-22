@@ -190,7 +190,7 @@ impl FillStore {
                      trade_id, client_order_id, broker_order_id, instrument, side,
                      quantity, price, fee_breakdown_json, algo_id, client_id,
                      executed_at, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 ) VALUES ($1, $2, $3, $4, $5, CAST($6 AS NUMERIC), CAST($7 AS NUMERIC), $8, $9, $10, $11, $12)
                  ON CONFLICT (trade_id) DO NOTHING",
             )
             .bind(&fill.fill_id)
@@ -245,7 +245,7 @@ impl FillStore {
                 None
             };
 
-            let ord = sqlx::query("SELECT quantity, status FROM orders WHERE client_order_id = $1")
+            let ord = sqlx::query("SELECT CAST(quantity AS TEXT) AS quantity, status FROM orders WHERE client_order_id = $1")
                 .bind(&cid)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -261,7 +261,7 @@ impl FillStore {
                 let new_status: &str = if promote { "filled" } else { &status };
                 sqlx::query(
                     "UPDATE orders
-                     SET filled_quantity = $1, avg_fill_price = $2, status = $3, updated_at = $4
+                     SET filled_quantity = CAST($1 AS NUMERIC), avg_fill_price = CAST($2 AS NUMERIC), status = $3, updated_at = $4
                      WHERE client_order_id = $5",
                 )
                 .bind(total_qty.to_string())

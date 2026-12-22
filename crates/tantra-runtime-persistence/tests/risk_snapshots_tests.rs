@@ -1,3 +1,4 @@
+mod support;
 use chrono::{Duration, TimeZone, Utc};
 use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
@@ -5,7 +6,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn store() -> (Database, RiskSnapshotStore) {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     let s = RiskSnapshotStore::new(&db);
     (db, s)
@@ -60,18 +61,30 @@ async fn gate_ids_are_independent() {
 #[tokio::test]
 async fn corrupted_row_yields_json_error() {
     let (db, s) = store().await;
-    let Database::Sqlite(pool) = &db else {
-        panic!("expected sqlite");
-    };
-    sqlx::query(
-        "INSERT INTO risk_snapshots (gate_id, version, taken_at, snapshot_json) \
-         VALUES (?, 1, '2026-12-03T09:15:00Z', ?)",
-    )
-    .bind("bad")
-    .bind("{\"bogus\":1}")
-    .execute(pool)
-    .await
-    .expect("insert");
+    match &db {
+        Database::Sqlite(pool) => {
+            sqlx::query(
+                "INSERT INTO risk_snapshots (gate_id, version, taken_at, snapshot_json) \
+                 VALUES (?, 1, '2026-12-03T09:15:00Z', ?)",
+            )
+            .bind("bad")
+            .bind("{\"bogus\":1}")
+            .execute(pool)
+            .await
+            .expect("insert");
+        }
+        Database::Postgres(pool) => {
+            sqlx::query(
+                "INSERT INTO risk_snapshots (gate_id, version, taken_at, snapshot_json) \
+                 VALUES ($1, 1, '2026-12-03T09:15:00Z', $2)",
+            )
+            .bind("bad")
+            .bind("{\"bogus\":1}")
+            .execute(pool)
+            .await
+            .expect("insert");
+        }
+    }
     let err = s.load("bad").await.unwrap_err();
     assert!(matches!(err, RiskSnapshotStoreError::Json(_)));
 }

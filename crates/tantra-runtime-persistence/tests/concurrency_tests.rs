@@ -1,3 +1,4 @@
+mod support;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -11,9 +12,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn setup_db() -> Arc<Database> {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("in-memory db");
+    let db = support::test_db().await;
     // Verify migration idempotency
     migrate(&db).await.expect("initial migrate");
     migrate(&db).await.expect("idempotent second migrate");

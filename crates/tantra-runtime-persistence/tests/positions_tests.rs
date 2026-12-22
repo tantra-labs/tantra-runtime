@@ -2,6 +2,8 @@
 //! `rust_decimal` WAC / realized PnL, oversell rollback, and per-client
 //! isolation — SQLite in-memory via `Database::connect` + `migrate`.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -9,11 +11,9 @@ use tantra_core::{Exchange, InstrumentId, OrderSide};
 use tantra_runtime_persistence::{Database, PositionStore, PositionStoreError, migrate};
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("connect sqlite::memory:");
+    let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=18).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
     db
 }
 
