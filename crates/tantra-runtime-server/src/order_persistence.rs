@@ -2,7 +2,8 @@
 //!
 //! Rows are keyed by client order id and carry the order and its refusal as JSON. Boot restores
 //! them into the per-caller ledgers (a failure fails boot); a writer then saves every later row
-//! change. Claiming before submit is phase B2, so a save of an unclaimed row is `NotFound`.
+//! change. A placement claims its key in the store before it is submitted (phase B2), so a save
+//! of an unclaimed row (a refusal that was not recorded) is `NotFound`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -10,14 +11,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::http::StatusCode;
+use axum::response::Response;
 use chrono::{DateTime, Utc};
-use tantra_runtime_api::ErrorDetail;
+use serde_json::json;
+use tantra_runtime_api::{ErrorCode, ErrorDetail};
 use tantra_runtime_engine::exec::order_ledger::{ORDER_EVENT_CAPACITY, Order, OrderStatus};
 use tantra_runtime_persistence::{OrderLedgerStoreError, StoredLedgerRow};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::AppState;
+use crate::market::{failure, success};
+use crate::orders::order_json;
 
 /// How long terminal rows stay restorable. Phase D makes it configurable.
 pub const ORDER_LEDGER_RETENTION: chrono::Duration = chrono::Duration::days(30);
@@ -45,6 +51,144 @@ pub(crate) fn stored_row(
         created_at,
         updated_at: now,
     })
+}
+
+/// What claiming an idempotency key in the store came to.
+pub(crate) enum ClaimOutcome {
+    /// The key is ours (or there is no store): place the order.
+    Claimed,
+    /// The same caller already holds the key: answer with the first answer.
+    Replay(Response),
+    /// Another caller holds the key: 409.
+    Conflict(Response),
+    /// The store failed: 503, nothing may be placed.
+    Unavailable(Response),
+}
+
+fn unavailable() -> ClaimOutcome {
+    ClaimOutcome::Unavailable(failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorDetail::new(
+            ErrorCode::ServiceUnavailable,
+            "order ledger store is unavailable",
+        )
+        .with_context(json!({"reason": "order_ledger_unavailable"})),
+    ))
+}
+
+/// Writes `order`'s key to the store before it reaches the venue (a refused order carries its
+/// `refusal`). On a key that is already stored, the first answer is loaded into the caller's
+/// memory ledger and replayed, so a retry after a crash or on another replica never places a
+/// second order. Without a store it is always `Claimed`.
+pub(crate) async fn claim_key(
+    state: &AppState,
+    owner: &str,
+    order: &Order,
+    refusal: Option<&ErrorDetail>,
+) -> ClaimOutcome {
+    let Some(store) = state.order_ledger_store.as_ref() else {
+        return ClaimOutcome::Claimed;
+    };
+    let order = match refusal {
+        Some(_) => order.clone().with_status(OrderStatus::Rejected),
+        None => order.clone(),
+    };
+    let now = state.clock.now();
+    let row = match stored_row(owner, &order, refusal, order.created_at(), now) {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::error!(error = %err, ledger_id = %order.order_id(), "serializing an order ledger row failed");
+            return unavailable();
+        }
+    };
+    match store.claim(&row).await {
+        Ok(()) => ClaimOutcome::Claimed,
+        Err(OrderLedgerStoreError::Duplicate(_)) => replay(state, owner, &row.ledger_id).await,
+        Err(err) => {
+            tracing::error!(error = %err, ledger_id = %row.ledger_id, "claiming an order key failed");
+            unavailable()
+        }
+    }
+}
+
+async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ClaimOutcome {
+    let Some(store) = state.order_ledger_store.as_ref() else {
+        return ClaimOutcome::Claimed;
+    };
+    let stored = match store.get(ledger_id).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            tracing::error!(%ledger_id, "a duplicate order key vanished from the store");
+            return unavailable();
+        }
+        Err(err) => {
+            tracing::error!(error = %err, %ledger_id, "reading a duplicate order key failed");
+            return unavailable();
+        }
+    };
+    if stored.owner != owner {
+        return ClaimOutcome::Conflict(failure(
+            StatusCode::CONFLICT,
+            ErrorDetail::new(ErrorCode::Conflict, "client_order_id is already in use")
+                .with_context(json!({"reason": "client_order_id_in_use"})),
+        ));
+    }
+    let parsed = Order::from_stored_json(&stored.order_json).and_then(|order| {
+        let refusal = stored
+            .refusal_json
+            .as_deref()
+            .map(serde_json::from_str::<ErrorDetail>)
+            .transpose()?;
+        Ok((order, refusal))
+    });
+    let (order, refusal) = match parsed {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            tracing::error!(error = %err, %ledger_id, "a stored order row is corrupt");
+            return unavailable();
+        }
+    };
+    let account = match state.paper_accounts.for_caller(owner) {
+        Ok(account) => account,
+        Err(detail) => return ClaimOutcome::Replay(crate::market::error(detail)),
+    };
+    if let Err(detail) = state.paper_accounts.claim_client_order_id(ledger_id, owner) {
+        return ClaimOutcome::Conflict(failure(StatusCode::CONFLICT, detail));
+    }
+    match refusal {
+        Some(detail) => {
+            account.orders.record_refusal(order, detail.clone());
+            ClaimOutcome::Replay(failure(StatusCode::UNPROCESSABLE_ENTITY, detail))
+        }
+        None => {
+            let answer = success(order_json(&order));
+            account.orders.record(order);
+            ClaimOutcome::Replay(answer)
+        }
+    }
+}
+
+/// Best-effort save of `order`'s state after it was submitted. The claim already holds the
+/// answer and the writer retries later status changes, so a failure only logs.
+pub(crate) async fn save_outcome(
+    state: &AppState,
+    owner: &str,
+    order: &Order,
+    refusal: Option<&ErrorDetail>,
+) {
+    let Some(store) = state.order_ledger_store.as_ref() else {
+        return;
+    };
+    let row = match stored_row(owner, order, refusal, order.created_at(), state.clock.now()) {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::warn!(error = %err, ledger_id = %order.order_id(), "serializing an order outcome failed");
+            return;
+        }
+    };
+    if let Err(err) = store.save(&row).await {
+        tracing::warn!(error = %err, ledger_id = %row.ledger_id, "saving an order outcome failed");
+    }
 }
 
 /// Loads the stored rows into the per-caller ledgers and returns how many were restored.

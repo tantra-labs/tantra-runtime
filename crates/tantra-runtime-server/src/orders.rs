@@ -73,6 +73,7 @@ use tantra_runtime_api::{
 
 use crate::caller::Caller;
 use crate::market::{ApiQuery, error, failure, success};
+use crate::order_persistence::{ClaimOutcome, claim_key, save_outcome};
 use crate::state::AppState;
 pub use tantra_runtime_engine::exec::order_ledger::*;
 
@@ -662,12 +663,9 @@ pub(crate) async fn post_orders(
     order_id: OrderId,
     owner: &str,
 ) -> Response {
-    let (instrument_id, side, order_type, quantity, price) = match parse_order(&req) {
-        Ok(v) => v,
-        Err(detail) => {
-            return failure(StatusCode::UNPROCESSABLE_ENTITY, detail);
-        }
-    };
+    if let Err(detail) = parse_order(&req) {
+        return failure(StatusCode::UNPROCESSABLE_ENTITY, detail);
+    }
 
     let account = match state.paper_accounts.for_caller(owner) {
         Ok(acct) => acct,
@@ -717,80 +715,20 @@ pub(crate) async fn post_orders(
         });
     }
 
-    // No approval queue: proceed directly to the risk stage. The guard keeps a second order of
-    // this account out until this one is recorded and submitted.
-    let _submission = account.orders.submission_guard().await;
-    // The same key may have been placed while this request waited for the guard.
-    match first_answer(&account.orders, ledger_id.as_str()) {
-        Some(Ok(existing)) => return success(order_json(&existing)),
-        Some(Err(refused)) => return refused,
-        None => {}
-    }
-    match check_risk(
+    // No approval queue: the same gate as approvals and closes. Its submission guard keeps a
+    // second order of this account out until this one is recorded and submitted.
+    match gate_and_record(
         &state,
-        &account.orders,
-        &instrument_id,
-        side,
-        quantity,
-        price,
+        &account,
+        &req,
+        ledger_id,
+        req.client_order_id.is_some(),
         false,
     )
     .await
     {
-        Ok(()) => {
-            if let Err(detail) = state
-                .paper_accounts
-                .claim_client_order_id(ledger_id.as_str(), owner)
-            {
-                return failure(StatusCode::CONFLICT, detail);
-            }
-            let order = Order::new(
-                ledger_id,
-                instrument_id,
-                side,
-                order_type,
-                quantity,
-                price,
-                TimeInForce::Day,
-                Utc::now(),
-            )
-            .with_status(OrderStatus::Submitted);
-            let account_id = account.shared_account_id();
-            account.orders.record(order.clone());
-            record_into_shared(&state, &account_id, &order);
-            prime_market_order(&state, &account, &order).await;
-            account.exec.submit(
-                &account.orders,
-                &account_id,
-                &state.shared_ledger,
-                order.clone(),
-            );
-            success(order_json(
-                &account.orders.get(order.order_id()).unwrap_or(order),
-            ))
-        }
-        Err(detail) => {
-            if req.client_order_id.is_some()
-                && let Err(conflict) = state
-                    .paper_accounts
-                    .claim_client_order_id(ledger_id.as_str(), owner)
-            {
-                return failure(StatusCode::CONFLICT, conflict);
-            }
-            let record = req.client_order_id.as_ref().map(|_| {
-                Order::new(
-                    ledger_id,
-                    instrument_id,
-                    side,
-                    order_type,
-                    quantity,
-                    price,
-                    TimeInForce::Day,
-                    Utc::now(),
-                )
-            });
-            refuse(&account.orders, record, &detail)
-        }
+        Ok(order) => success(order_json(&order)),
+        Err(response) => response,
     }
 }
 
@@ -804,7 +742,7 @@ fn first_answer(ledger: &OrderLedger, order_id: &str) -> Option<Result<Order, Re
     })
 }
 
-fn order_json(order: &Order) -> serde_json::Value {
+pub(crate) fn order_json(order: &Order) -> serde_json::Value {
     serde_json::to_value(order).unwrap_or(serde_json::Value::Null)
 }
 
@@ -1119,6 +1057,13 @@ async fn gate_and_record(
                 Utc::now(),
             )
             .with_status(OrderStatus::Submitted);
+            // The key is stored before the order reaches the venue (plan 0018 B2).
+            match claim_key(state, &account.owner, &order, None).await {
+                ClaimOutcome::Claimed => {}
+                ClaimOutcome::Replay(r)
+                | ClaimOutcome::Conflict(r)
+                | ClaimOutcome::Unavailable(r) => return Err(r),
+            }
             let account_id = account.shared_account_id();
             account.orders.record(order.clone());
             record_into_shared(state, &account_id, &order);
@@ -1129,7 +1074,9 @@ async fn gate_and_record(
                 &state.shared_ledger,
                 order.clone(),
             );
-            Ok(account.orders.get(order.order_id()).unwrap_or(order))
+            let placed = account.orders.get(order.order_id()).unwrap_or(order);
+            save_outcome(state, &account.owner, &placed, None).await;
+            Ok(placed)
         }
         Err(detail) => {
             if record_refusal
@@ -1151,6 +1098,17 @@ async fn gate_and_record(
                     Utc::now(),
                 )
             });
+            if let Some(order) = &record {
+                match claim_key(state, &account.owner, order, Some(&detail)).await {
+                    ClaimOutcome::Claimed => {}
+                    ClaimOutcome::Replay(r) | ClaimOutcome::Conflict(r) => return Err(r),
+                    // Nothing was placed, so the refusal is safe to send; leaving it out of
+                    // memory lets a retry re-evaluate.
+                    ClaimOutcome::Unavailable(_) => {
+                        return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, detail));
+                    }
+                }
+            }
             Err(refuse(&account.orders, record, &detail))
         }
     }

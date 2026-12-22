@@ -936,10 +936,6 @@ impl PreparedServer {
         if let Some(snapshotter) = snapshotter {
             snapshotter.stop().await;
         }
-        // Final pass saves what the last requests and live shutdown changed.
-        if let Some(writer) = order_writer {
-            writer.stop().await;
-        }
         state.stop_bar_ingest();
         let pumped = match pump {
             Some(pump) => Some(pump.await),
@@ -948,6 +944,10 @@ impl PreparedServer {
         // After the bar pump, whose bars can still fill paper orders, and even if it panicked.
         if let Some(writer) = &state.trade_journal_writer {
             writer.shutdown(TRADE_JOURNAL_SHUTDOWN_TIMEOUT).await;
+        }
+        // Last, so its final pass also saves the fills the bar pump applied while draining.
+        if let Some(writer) = order_writer {
+            writer.stop().await;
         }
         let bar_report = pumped
             .transpose()
