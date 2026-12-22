@@ -12,6 +12,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use tantra_core::uuid::Uuid;
 use tantra_core::{FillReport, InstrumentId, OrderRequest, OrderSide, Price, Quantity, Tick};
+use tantra_exec_core::sim::SimOpenOrder;
 use tantra_exec_core::{BrokerError, BrokerExecutor};
 use tantra_exec_paper::{FillCostFn, OrderState, PaperExchange};
 use tantra_market_compute::finance::india::costs::NseCashEquitySchedule;
@@ -20,7 +21,7 @@ use tantra_risk::{RiskRefusal, SharedRiskEngine};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::strategy::intent::{IntentError, OrderIntent};
-use crate::strategy::synthetic_oco::SyntheticOco;
+use crate::strategy::synthetic_oco::{OcoError, SyntheticOco};
 use tantra_exec_core::bracket::BracketOrderSpec;
 
 /// Re-export of the deterministic simulation execution port (exec-core
@@ -265,9 +266,11 @@ impl Dispatcher {
 
         let seed = spec.entry.client_order_id.as_uuid().as_u128();
         let mut oco = SyntheticOco::new(spec, self.broker.as_ref(), seed, now)
-            .map_err(DispatchError::Bracket)?;
-        oco.submit_entry(now)
-            .map_err(DispatchError::BrokerRejection)
+            .map_err(|e| DispatchError::Bracket(e.to_string()))?;
+        oco.submit_entry(now).map_err(|e| match e {
+            OcoError::Broker { message, .. } => DispatchError::BrokerRejection(message),
+            other => DispatchError::Bracket(other.to_string()),
+        })
     }
 }
 
@@ -452,6 +455,57 @@ fn venue_order_state(venue: &Mutex<PaperVenue>, broker_order_id: &str) -> Option
         .map(|o| o.state)
 }
 
+/// Lists the orders still resting on the paper venue (new, working, stop
+/// triggered or partially filled), ordered by broker id.
+fn open_on_venue(venue: &Mutex<PaperVenue>) -> Result<Vec<SimOpenOrder>, String> {
+    let guard = venue
+        .lock()
+        .map_err(|_| "paper venue lock poisoned".to_string())?;
+    let mut open: Vec<SimOpenOrder> = guard
+        .orders
+        .keys()
+        .filter_map(|id| guard.exchange.order(id).map(|o| (id, o)))
+        .filter(|(_, o)| {
+            matches!(
+                o.state,
+                OrderState::New
+                    | OrderState::Working
+                    | OrderState::StopTriggered
+                    | OrderState::PartiallyFilled
+            )
+        })
+        .map(|(id, o)| SimOpenOrder {
+            broker_order_id: id.clone(),
+            client_order_id: Some(o.client_order_id),
+            instrument: o.instrument.clone(),
+            side: o.side,
+            remaining: o.remaining_qty,
+        })
+        .collect();
+    open.sort_by(|a, b| a.broker_order_id.cmp(&b.broker_order_id));
+    Ok(open)
+}
+
+/// Lists the open orders of a live executor from its order book.
+fn open_on_executor(live: &LiveExecutor) -> Result<Vec<SimOpenOrder>, String> {
+    let book = block_on_executor(&live.handle, live.executor.fetch_order_book())?
+        .map_err(map_broker_error)?;
+    Ok(book
+        .into_iter()
+        .filter(|o| !o.status.is_terminal())
+        .map(|o| SimOpenOrder {
+            broker_order_id: o.order_id,
+            client_order_id: o.client_order_id,
+            instrument: o.instrument,
+            side: o.side,
+            remaining: Quantity::try_new(
+                (o.quantity.value() - o.filled_quantity.value()).max(Decimal::ZERO),
+            )
+            .unwrap_or(Quantity::ZERO),
+        })
+        .collect())
+}
+
 /// Computes current total portfolio equity (cash + mark-to-market positions).
 fn venue_equity(venue: &Mutex<PaperVenue>) -> Decimal {
     venue.lock().expect("poisoned lock").exchange.equity()
@@ -565,6 +619,10 @@ impl BrokerAdapter for PaperAdapter {
 
     fn cancel_order(&self, broker_order_id: &str, now: DateTime<Utc>) -> Result<(), String> {
         cancel_on_venue(&self.venue, broker_order_id, now)
+    }
+
+    fn open_orders(&self, _now: DateTime<Utc>) -> Result<Vec<SimOpenOrder>, String> {
+        open_on_venue(&self.venue)
     }
 }
 
@@ -707,6 +765,13 @@ impl BrokerAdapter for ZerodhaKiteAdapter {
         }
         cancel_on_venue(&self.venue, broker_order_id, now)
     }
+
+    fn open_orders(&self, _now: DateTime<Utc>) -> Result<Vec<SimOpenOrder>, String> {
+        if let Some(live) = &self.live {
+            return open_on_executor(live);
+        }
+        open_on_venue(&self.venue)
+    }
 }
 
 /// Concrete implementation for Angel One (SmartAPI) execution adapter.
@@ -846,6 +911,10 @@ impl BrokerAdapter for AngelOneSmartApiAdapter {
 
     fn cancel_order(&self, broker_order_id: &str, now: DateTime<Utc>) -> Result<(), String> {
         cancel_on_venue(&self.venue, broker_order_id, now)
+    }
+
+    fn open_orders(&self, _now: DateTime<Utc>) -> Result<Vec<SimOpenOrder>, String> {
+        open_on_venue(&self.venue)
     }
 }
 

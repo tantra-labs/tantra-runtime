@@ -59,6 +59,13 @@ pub enum OcoAction {
         /// Quantity filled by the stop.
         qty: Quantity,
     },
+    /// The bracket has no live stop at the broker: re-arming after a partial
+    /// target fill failed, or a missing stop could not be armed. The open
+    /// quantity is unprotected until a later bar, trail or reconcile arms one.
+    StopUnprotected {
+        /// Why no stop rests (the broker's message, or the queued cancel).
+        reason: String,
+    },
     /// A target ladder leg filled (partial exit).
     TargetFilled {
         /// Limit fill price of the leg.
@@ -68,6 +75,52 @@ pub enum OcoAction {
         /// Human-readable leg reason (`"target 1 at 1R"`, ...).
         reason: String,
     },
+}
+
+/// Failure of the synthetic-OCO driver outside the trail path.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OcoError {
+    /// The spec or the bracket state machine refused the operation.
+    #[error("{0}")]
+    Bracket(String),
+    /// The entry order was already submitted.
+    #[error("bracket entry already submitted")]
+    AlreadySubmitted,
+    /// A broker call failed at the named step.
+    #[error("{step} failed: {message}")]
+    Broker {
+        /// The step that failed (`"entry submission"`, `"stop child submission"`, ...).
+        step: &'static str,
+        /// The broker's message.
+        message: String,
+    },
+    /// The venue could not list its open orders, so nothing was reconciled.
+    #[error("open orders unavailable: {0}")]
+    OpenOrdersUnavailable(String),
+    /// The stop replacement counter would overflow.
+    #[error("stop version counter exhausted")]
+    VersionExhausted,
+    /// The current stop vanished from the venue (it may have filled); no new
+    /// stop is armed until [`SyntheticOco::resolve_missing_stop`] is called.
+    #[error("stop missing at the venue; resolve it first")]
+    StopMissing,
+    /// [`SyntheticOco::resolve_missing_stop`] was called with no missing stop.
+    #[error("no missing stop to resolve")]
+    NoMissingStop,
+}
+
+/// What [`SyntheticOco::reconcile`] changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReconcileReport {
+    /// Queued stale stop ids removed (gone from the venue, or cancelled now).
+    pub dropped_stale: usize,
+    /// Resting stops of this bracket, other than the current one, cancelled.
+    pub cancelled_orphans: usize,
+    /// A stop was armed or adopted (none rested although the bracket is open).
+    pub rearmed: bool,
+    /// The current stop vanished from the venue and may have filled; it was
+    /// not re-armed. Call [`SyntheticOco::resolve_missing_stop`].
+    pub stop_missing: bool,
 }
 
 /// Deterministic client correlation id for a bracket leg.
@@ -138,10 +191,10 @@ pub fn plan_client_order_id(plan: &TradePlan) -> Uuid {
 /// `plan.trail` (`TrailRule::Off` maps to `None`).
 ///
 /// # Errors
-/// Returns a `String` when the spec fails the bracket contract (a stop on the
-/// wrong side of the entry price, or a target ladder exceeding the entry
-/// quantity).
-pub fn plan_to_spec(plan: &TradePlan) -> Result<BracketOrderSpec, String> {
+/// Returns [`OcoError::Bracket`] when the spec fails the bracket contract (a
+/// stop on the wrong side of the entry price, or a target ladder exceeding the
+/// entry quantity).
+pub fn plan_to_spec(plan: &TradePlan) -> Result<BracketOrderSpec, OcoError> {
     plan_to_spec_with_id(plan, plan_client_order_id(plan))
 }
 
@@ -151,18 +204,18 @@ pub fn plan_to_spec(plan: &TradePlan) -> Result<BracketOrderSpec, String> {
 /// byte-identical across runs (journal replays, seeded backtests).
 ///
 /// # Errors
-/// Returns a `String` when the spec fails the bracket contract.
+/// Returns [`OcoError::Bracket`] when the spec fails the bracket contract.
 pub fn plan_to_spec_with_id(
     plan: &TradePlan,
     client_order_id: Uuid,
-) -> Result<BracketOrderSpec, String> {
+) -> Result<BracketOrderSpec, OcoError> {
     let entry = plan_to_entry_request(plan, client_order_id);
     let trail = match plan.trail.rule {
         tantra_research::TrailRule::Off => None,
         ref rule => Some(rule.clone()),
     };
     BracketOrderSpec::new(entry, plan.initial_stop, plan.targets.clone(), trail)
-        .map_err(|e| e.to_string())
+        .map_err(|e| OcoError::Bracket(e.to_string()))
 }
 
 /// A bracket's deterministic client order id for the `#stop` leg.
@@ -237,10 +290,18 @@ pub struct SyntheticBracket {
     /// Broker order ids of the target children, parallel to `spec.targets`
     /// (filled/cancelled legs become `None`).
     target_broker_ids: Vec<Option<String>>,
-    /// Trail generation of the resting stop (client id `#stop.{n}`; 0 = initial).
+    /// Last stop generation used (client id `#stop.{n}`; 0 = initial). A failed
+    /// submit uses its number up too, because the venue may hold that order.
     stop_version: u32,
-    /// Superseded stop orders whose cancel failed and must be retried.
-    stale_stop_ids: Vec<String>,
+    /// Generation of a stop whose submit failed while no other stop rested: the
+    /// venue may hold it although its ack was lost.
+    unconfirmed_stop: Option<u32>,
+    /// Superseded stops and dropped target legs whose cancel failed and must
+    /// be retried.
+    stale_order_ids: Vec<String>,
+    /// The current stop vanished from the venue and may have filled while the
+    /// process was down; nothing is armed until it is resolved.
+    stop_missing: bool,
     /// Cancel retries of superseded stops that failed (monotone counter).
     stale_cancel_failures: u64,
 }
@@ -267,8 +328,10 @@ impl SyntheticBracket {
             stop_broker_id: None,
             target_broker_ids,
             stop_version: 0,
-            stale_stop_ids: Vec::new(),
+            stale_order_ids: Vec::new(),
             stale_cancel_failures: 0,
+            unconfirmed_stop: None,
+            stop_missing: false,
         })
     }
 
@@ -317,9 +380,15 @@ impl SyntheticBracket {
         self.stale_cancel_failures
     }
 
-    /// Superseded stop order ids whose cancel is still queued for retry.
-    pub fn stale_stop_ids(&self) -> &[String] {
-        &self.stale_stop_ids
+    /// Superseded stops and dropped target legs whose cancel failed.
+    pub fn stale_order_ids(&self) -> &[String] {
+        &self.stale_order_ids
+    }
+
+    /// Whether the current stop vanished from the venue and awaits
+    /// [`SyntheticOco::resolve_missing_stop`].
+    pub fn stop_missing(&self) -> bool {
+        self.stop_missing
     }
 
     /// Trail generation of the resting stop (0 = initial stop).
@@ -384,16 +453,17 @@ impl<'a> SyntheticOco<'a> {
     /// byte-identical order stream.
     ///
     /// # Errors
-    /// Returns a `String` when the spec fails the bracket contract (propagated
-    /// from [`BracketTracker::new`]).
+    /// Returns [`OcoError::Bracket`] when the spec fails the bracket contract
+    /// (propagated from [`BracketTracker::new`]).
     pub fn new(
         spec: BracketOrderSpec,
         broker: &'a dyn BrokerAdapter,
         seed: u128,
         now: DateTime<Utc>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, OcoError> {
         let bracket_id = format!("BRK-{seed:032x}");
-        let bracket = SyntheticBracket::new(spec, bracket_id, now).map_err(|e| e.to_string())?;
+        let bracket = SyntheticBracket::new(spec, bracket_id, now)
+            .map_err(|e| OcoError::Bracket(e.to_string()))?;
         Ok(Self {
             bracket,
             broker,
@@ -459,13 +529,20 @@ impl<'a> SyntheticOco<'a> {
     /// later [`SyntheticOco::on_entry_fill`]).
     ///
     /// # Errors
-    /// Returns the broker rejection when the entry submission fails.
-    pub fn submit_entry(&mut self, now: DateTime<Utc>) -> Result<String, String> {
+    /// Returns [`OcoError::AlreadySubmitted`] on a second call, or
+    /// [`OcoError::Broker`] when the entry submission fails.
+    pub fn submit_entry(&mut self, now: DateTime<Utc>) -> Result<String, OcoError> {
         if self.bracket.entry_broker_id.is_some() {
-            return Err("bracket entry already submitted".to_string());
+            return Err(OcoError::AlreadySubmitted);
         }
         let entry = self.bracket.spec.entry.clone();
-        let broker_id = self.broker.submit_order(&entry, now)?;
+        let broker_id =
+            self.broker
+                .submit_order(&entry, now)
+                .map_err(|message| OcoError::Broker {
+                    step: "entry submission",
+                    message,
+                })?;
         self.bracket.entry_broker_id = Some(broker_id.clone());
         Ok(broker_id)
     }
@@ -482,25 +559,33 @@ impl<'a> SyntheticOco<'a> {
     /// - [`BracketError::InvalidSpec`] on an entry-fill quantity that does not
     ///   match the bracket entry quantity, or a fill on the wrong side of the
     ///   stop.
-    /// - The broker rejection when a child order submission fails.
+    /// - [`OcoError::Bracket`] wraps the two tracker errors above.
+    /// - [`OcoError::Broker`] when a child order submission fails.
     pub fn on_entry_fill(
         &mut self,
         fill_price: Price,
         fill_qty: Quantity,
         ts: DateTime<Utc>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OcoError> {
         self.bracket
             .tracker
             .on_entry_fill(fill_price, fill_qty, ts)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| OcoError::Bracket(e.to_string()))?;
         self.entry_fill = Some((fill_price, fill_qty));
 
         // Arm the resting stop child.
         let stop_req = self.stop_child_request();
-        let stop_id = self
-            .broker
-            .submit_order(&stop_req, ts)
-            .map_err(|e| format!("stop child submission failed: {e}"))?;
+        let stop_id = match self.broker.submit_order(&stop_req, ts) {
+            Ok(id) => id,
+            Err(message) => {
+                // The venue may hold the stop although its ack was lost.
+                self.bracket.unconfirmed_stop = Some(0);
+                return Err(OcoError::Broker {
+                    step: "stop child submission",
+                    message,
+                });
+            }
+        };
         self.bracket.stop_broker_id = Some(stop_id);
 
         // Arm every target leg as a limit child.
@@ -509,7 +594,10 @@ impl<'a> SyntheticOco<'a> {
             let id = self
                 .broker
                 .submit_order(&req, ts)
-                .map_err(|e| format!("target child {index} submission failed: {e}"))?;
+                .map_err(|message| OcoError::Broker {
+                    step: "target child submission",
+                    message: format!("leg {index}: {message}"),
+                })?;
             self.bracket.target_broker_ids[index] = Some(id);
         }
         Ok(())
@@ -532,12 +620,19 @@ impl<'a> SyntheticOco<'a> {
     /// signature; the pure trigger logic consumes only the bar's high/low.
     pub fn on_bar(&mut self, bar: &tantra_core::Bar, _snapshot: &TradeSnapshot) -> Vec<OcoAction> {
         let mut actions = Vec::new();
+        let ts = bar.timestamp;
+        self.flush_stale_stops(ts);
         if self.bracket.is_closed() || self.entry_fill.is_none() {
             return actions;
         }
         let side = self.bracket.spec.entry.side;
         let stop = self.bracket.resting_stop();
-        let ts = bar.timestamp;
+        let mut filled_target = false;
+        if let Err(e) = self.ensure_stop(ts) {
+            actions.push(OcoAction::StopUnprotected {
+                reason: e.to_string(),
+            });
+        }
 
         // 1. Stop-first.
         let stop_hit = match side {
@@ -545,6 +640,15 @@ impl<'a> SyntheticOco<'a> {
             OrderSide::Sell => bar.high >= stop,
         };
         if stop_hit {
+            if self.bracket.stop_broker_id.is_none() {
+                // Nothing rests at the venue, so the fill cannot be confirmed.
+                if !self.bracket.stop_missing {
+                    actions.push(OcoAction::StopUnprotected {
+                        reason: "stop price crossed with no stop at the venue".to_string(),
+                    });
+                }
+                return actions;
+            }
             let qty = self.bracket.open_qty();
             // The stop filled: its own broker order is done, and every
             // remaining target sibling is cancelled (OCO close).
@@ -586,9 +690,12 @@ impl<'a> SyntheticOco<'a> {
             if let Some(id) = self.bracket.target_broker_ids[index].take() {
                 let _ = self.broker.cancel_order(&id, ts);
             }
-            // OCO: a target fill cancels the resting stop sibling.
-            if let Some(stop_id) = self.bracket.stop_broker_id.take() {
-                let _ = self.broker.cancel_order(&stop_id, ts);
+            // OCO: a target fill cancels the resting stop sibling (it covers
+            // more than is still held); a new stop is armed below.
+            if let Some(stop_id) = self.bracket.stop_broker_id.take()
+                && self.broker.cancel_order(&stop_id, ts).is_err()
+            {
+                self.bracket.stale_order_ids.push(stop_id);
             }
             self.flush_stale_stops(ts);
             // Shrink any remaining target order that can no longer fill.
@@ -599,8 +706,158 @@ impl<'a> SyntheticOco<'a> {
                 qty: target_qty,
                 reason: target_reason,
             });
+            filled_target = true;
+        }
+        // Re-arm the stop for the runner; never while an old stop may still
+        // rest (two stops could turn the position short).
+        if filled_target && !self.bracket.is_closed() && self.bracket.open_qty() > Quantity::ZERO {
+            if !self.bracket.stale_order_ids.is_empty() {
+                actions.push(OcoAction::StopUnprotected {
+                    reason: "old stop cancel failed: the old, larger stop may still rest \
+                             at the venue; new stop not submitted"
+                        .to_string(),
+                });
+            } else if let Err(e) = self.ensure_stop(ts) {
+                actions.push(OcoAction::StopUnprotected {
+                    reason: e.to_string(),
+                });
+            }
         }
         actions
+    }
+
+    /// Arm a stop for the open quantity when the bracket is open and filled,
+    /// no stop rests and no superseded stop is still queued for cancel.
+    ///
+    /// Returns whether a stop was submitted or adopted.
+    ///
+    /// When a stop whose ack was lost may rest, the venue's open orders are
+    /// listed to adopt it. If the venue cannot list them, a stop is submitted
+    /// anyway: a venue that cannot list orders must not leave the position
+    /// unprotected for ever, and [`SyntheticOco::reconcile`] cancels a duplicate.
+    ///
+    /// # Errors
+    /// [`OcoError::StopMissing`] while a vanished stop is unresolved.
+    fn ensure_stop(&mut self, ts: DateTime<Utc>) -> Result<bool, OcoError> {
+        if self.bracket.is_closed()
+            || self.entry_fill.is_none()
+            || self.bracket.open_qty() <= Quantity::ZERO
+        {
+            return Ok(false);
+        }
+        if self.bracket.stop_missing {
+            return Err(OcoError::StopMissing);
+        }
+        if self.bracket.stop_broker_id.is_some() || !self.bracket.stale_order_ids.is_empty() {
+            return Ok(false);
+        }
+        // A stop whose ack was lost may rest: adopt it instead of adding a second.
+        if let Some(version) = self.bracket.unconfirmed_stop
+            && let Ok(open) = self.broker.open_orders(ts)
+        {
+            self.bracket.unconfirmed_stop = None;
+            let wanted = stop_leg_client_id_versioned(&self.bracket.bracket_id, version);
+            if let Some(found) = open.iter().find(|o| o.client_order_id == Some(wanted)) {
+                self.bracket.stop_broker_id = Some(found.broker_order_id.clone());
+                return Ok(true);
+            }
+        }
+        let next_version = self
+            .bracket
+            .stop_version
+            .checked_add(1)
+            .ok_or(OcoError::VersionExhausted)?;
+        let req = self.stop_child_request_versioned(next_version);
+        self.bracket.stop_version = next_version;
+        match self.broker.submit_order(&req, ts) {
+            Ok(id) => {
+                self.bracket.stop_broker_id = Some(id);
+                self.bracket.unconfirmed_stop = None;
+                Ok(true)
+            }
+            Err(message) => {
+                self.bracket.unconfirmed_stop = Some(next_version);
+                Err(OcoError::Broker {
+                    step: "stop submission",
+                    message,
+                })
+            }
+        }
+    }
+
+    /// Bring the bracket back in line with the venue's open orders.
+    ///
+    /// Call it after a restart or a broker outage. Queued stale stops the
+    /// venue no longer lists are dropped; those still listed get one cancel
+    /// retry (a failure keeps them queued). Any other resting stop of this
+    /// bracket (client ids `#stop.{0..=version}`; a failed submit uses its number
+    /// up, so a stop whose ack was lost is covered) is cancelled. If the current
+    /// stop is gone from the venue while the bracket is open and filled, it
+    /// may have filled: it is forgotten, `stop_missing` is set and nothing is
+    /// armed until [`SyntheticOco::resolve_missing_stop`] is called.
+    ///
+    /// # Errors
+    /// [`OcoError::OpenOrdersUnavailable`] when the venue cannot list its open
+    /// orders (nothing is changed); [`OcoError::Broker`] when arming a missing
+    /// stop fails (the rest of the report is then lost; the bracket stays
+    /// unprotected until a later bar, trail or reconcile).
+    pub fn reconcile(&mut self, ts: DateTime<Utc>) -> Result<ReconcileReport, OcoError> {
+        let open = self
+            .broker
+            .open_orders(ts)
+            .map_err(OcoError::OpenOrdersUnavailable)?;
+        let listed: std::collections::HashSet<&str> =
+            open.iter().map(|o| o.broker_order_id.as_str()).collect();
+        let mut report = ReconcileReport::default();
+
+        let mut handled: Vec<String> = Vec::new();
+        for id in std::mem::take(&mut self.bracket.stale_order_ids) {
+            if !listed.contains(id.as_str()) {
+                report.dropped_stale += 1;
+            } else if self.broker.cancel_order(&id, ts).is_ok() {
+                report.dropped_stale += 1;
+                handled.push(id);
+            } else {
+                self.bracket.stale_cancel_failures += 1;
+                handled.push(id.clone());
+                self.bracket.stale_order_ids.push(id);
+            }
+        }
+
+        let stop_ids: Vec<Uuid> = (0..=self.bracket.stop_version)
+            .map(|v| stop_leg_client_id_versioned(&self.bracket.bracket_id, v))
+            .collect();
+        for order in &open {
+            let is_stop = order.client_order_id.is_some_and(|c| stop_ids.contains(&c));
+            let id = order.broker_order_id.as_str();
+            if !is_stop
+                || self.bracket.stop_broker_id.as_deref() == Some(id)
+                || handled.iter().any(|h| h == id)
+            {
+                continue;
+            }
+            if self.broker.cancel_order(id, ts).is_ok() {
+                report.cancelled_orphans += 1;
+            } else {
+                self.bracket.stale_cancel_failures += 1;
+                self.bracket.stale_order_ids.push(id.to_string());
+            }
+        }
+
+        if let Some(current) = self.bracket.stop_broker_id.as_deref()
+            && !listed.contains(current)
+            && !self.bracket.is_closed()
+            && self.bracket.open_qty() > Quantity::ZERO
+        {
+            // It may have filled while the process was down: do not re-arm.
+            self.bracket.stop_broker_id = None;
+            self.bracket.stop_missing = true;
+        }
+        report.stop_missing = self.bracket.stop_missing;
+        if !self.bracket.stop_missing {
+            report.rearmed = self.ensure_stop(ts)?;
+        }
+        Ok(report)
     }
 
     /// Trail the resting stop to `new_stop` (a never-widening move) and push
@@ -612,12 +869,14 @@ impl<'a> SyntheticOco<'a> {
     /// exists at every instant. If the replacement is rejected the tracker is
     /// rolled back and the old stop is untouched. If only the old stop's cancel
     /// fails, the new stop rests, the tracker stays advanced, and the stale
-    /// order id is queued for retry ([`SyntheticBracket::stale_stop_ids`]).
+    /// order id is queued for retry ([`SyntheticBracket::stale_order_ids`]).
     ///
     /// # Errors
     /// See [`TrailError`].
     pub fn trail_stop(&mut self, new_stop: Price, ts: DateTime<Utc>) -> Result<(), TrailError> {
         self.flush_stale_stops(ts);
+        self.ensure_stop(ts)
+            .map_err(|e| TrailError::ReplacementRejected(e.to_string()))?;
         let qty = self.bracket.open_qty();
         let snapshot = self.bracket.tracker.clone();
         self.bracket
@@ -630,27 +889,85 @@ impl<'a> SyntheticOco<'a> {
             return Err(TrailError::VersionExhausted);
         };
         let req = self.stop_child_request_versioned(next_version);
+        // The number is used up even on failure: the venue may hold the order.
+        self.bracket.stop_version = next_version;
         let new_id = match self.broker.submit_order(&req, ts) {
             Ok(id) => id,
             Err(e) => {
-                self.bracket.tracker = snapshot;
-                return Err(TrailError::ReplacementRejected(e));
+                // The ack may be lost although the replacement rests: adopt it.
+                let wanted = stop_leg_client_id_versioned(&self.bracket.bracket_id, next_version);
+                let found = self.broker.open_orders(ts).ok().and_then(|open| {
+                    open.into_iter()
+                        .find(|o| o.client_order_id == Some(wanted))
+                        .map(|o| o.broker_order_id)
+                });
+                match found {
+                    Some(id) => id,
+                    None => {
+                        self.bracket.tracker = snapshot;
+                        return Err(TrailError::ReplacementRejected(e));
+                    }
+                }
             }
         };
         let old = self.bracket.stop_broker_id.replace(new_id);
-        self.bracket.stop_version = next_version;
         if let Some(old_id) = old
             && let Err(e) = self.broker.cancel_order(&old_id, ts)
         {
-            self.bracket.stale_stop_ids.push(old_id);
+            self.bracket.stale_order_ids.push(old_id);
             return Err(TrailError::StaleCancelPending(e));
         }
         Ok(())
     }
 
+    /// Resolve a stop that vanished from the venue (see [`ReconcileReport::stop_missing`]).
+    ///
+    /// `Some((price, qty))` means the stop filled: it is applied like a stop
+    /// trigger for `qty` (a full fill closes the bracket, a smaller one is a
+    /// partial exit), the remaining targets are cancelled and P&L accrues.
+    /// `None` means it was cancelled: a new stop is armed.
+    ///
+    /// # Errors
+    /// [`OcoError::NoMissingStop`] when no stop is missing;
+    /// [`OcoError::Bracket`] when the fill quantity is zero or above the open
+    /// quantity, or the tracker refuses it; [`OcoError::Broker`] when arming
+    /// the new stop fails (the missing flag is cleared; a later bar arms it).
+    pub fn resolve_missing_stop(
+        &mut self,
+        filled: Option<(Price, Quantity)>,
+        ts: DateTime<Utc>,
+    ) -> Result<(), OcoError> {
+        if !self.bracket.stop_missing {
+            return Err(OcoError::NoMissingStop);
+        }
+        let Some((price, qty)) = filled else {
+            self.bracket.stop_missing = false;
+            self.ensure_stop(ts)?;
+            return Ok(());
+        };
+        let open = self.bracket.open_qty();
+        if qty <= Quantity::ZERO || qty > open {
+            return Err(OcoError::Bracket(
+                "stop fill quantity must be positive and within the open quantity".to_string(),
+            ));
+        }
+        if qty == open {
+            self.bracket.tracker.on_stop_trigger(price, ts)
+        } else {
+            self.bracket
+                .tracker
+                .partial_exit(qty, price, "stop partial fill", ts)
+        }
+        .map_err(|e| OcoError::Bracket(e.to_string()))?;
+        self.cancel_remaining_targets(ts);
+        self.accrue_pnl(price, qty);
+        self.bracket.stop_missing = false;
+        Ok(())
+    }
+
     /// Retry cancelling superseded stops; failures stay queued.
     fn flush_stale_stops(&mut self, ts: DateTime<Utc>) {
-        let pending = std::mem::take(&mut self.bracket.stale_stop_ids);
+        let pending = std::mem::take(&mut self.bracket.stale_order_ids);
         for id in pending {
             if let Err(e) = self.broker.cancel_order(&id, ts) {
                 self.bracket.stale_cancel_failures += 1;
@@ -660,7 +977,7 @@ impl<'a> SyntheticOco<'a> {
                     error = %e,
                     "stale stop cancel retry failed; requeued (reconcile with broker)"
                 );
-                self.bracket.stale_stop_ids.push(id);
+                self.bracket.stale_order_ids.push(id);
             }
         }
     }
@@ -700,8 +1017,10 @@ impl<'a> SyntheticOco<'a> {
     /// OCO close). Tolerant of already-closed legs.
     fn cancel_remaining_targets(&mut self, ts: DateTime<Utc>) {
         for slot in &mut self.bracket.target_broker_ids {
-            if let Some(id) = slot.take() {
-                let _ = self.broker.cancel_order(&id, ts);
+            if let Some(id) = slot.take()
+                && self.broker.cancel_order(&id, ts).is_err()
+            {
+                self.bracket.stale_order_ids.push(id);
             }
         }
     }
@@ -715,10 +1034,11 @@ impl<'a> SyntheticOco<'a> {
             if self.bracket.target_broker_ids[index].is_none() {
                 continue;
             }
-            if self.bracket.spec.targets[index].qty > open {
-                if let Some(id) = self.bracket.target_broker_ids[index].take() {
-                    let _ = self.broker.cancel_order(&id, ts);
-                }
+            if self.bracket.spec.targets[index].qty > open
+                && let Some(id) = self.bracket.target_broker_ids[index].take()
+                && self.broker.cancel_order(&id, ts).is_err()
+            {
+                self.bracket.stale_order_ids.push(id);
             }
         }
     }

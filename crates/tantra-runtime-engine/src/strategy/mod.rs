@@ -68,7 +68,8 @@ pub use step::{
 };
 pub use strategy::{Strategy, StrategyAdapter};
 pub use synthetic_oco::{
-    ArcBrokerAdapter, OcoAction, SyntheticBracket, SyntheticOco, TrailError, child_client_id,
-    entry_client_id, plan_client_order_id, plan_to_entry_request, plan_to_spec,
-    plan_to_spec_with_id, stop_leg_client_id, stop_leg_client_id_versioned, target_leg_client_id,
+    ArcBrokerAdapter, OcoAction, OcoError, ReconcileReport, SyntheticBracket, SyntheticOco,
+    TrailError, child_client_id, entry_client_id, plan_client_order_id, plan_to_entry_request,
+    plan_to_spec, plan_to_spec_with_id, stop_leg_client_id, stop_leg_client_id_versioned,
+    target_leg_client_id,
 };
