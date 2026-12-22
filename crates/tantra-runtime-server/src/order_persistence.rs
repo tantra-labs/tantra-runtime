@@ -275,8 +275,15 @@ pub fn spawn_order_ledger_writer(state: AppState, interval: Duration) -> Option<
     let (stop, mut stopped) = watch::channel(false);
     let failures = Arc::new(AtomicU64::new(0));
     let task_failures = Arc::clone(&failures);
+    // Rows that exist now were restored from the store (or are not claimed yet): start after
+    // them, so a boot does not re-save every restored row and push its retention back.
+    let mut cursors: HashMap<String, u64> = state
+        .paper_accounts
+        .accounts()
+        .into_iter()
+        .map(|a| (a.owner.clone(), a.orders.last_event_seq()))
+        .collect();
     let task = tokio::spawn(async move {
-        let mut cursors: HashMap<String, u64> = HashMap::new();
         let mut ticker = tokio::time::interval(interval);
         loop {
             let finishing = tokio::select! {

@@ -138,7 +138,7 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         let affected = with_executor!(&self.db, |ex| {
             sqlx::query(
                 "UPDATE order_ledger SET order_json = $1, refusal_json = $2, terminal = $3, \
-                 updated_at = $4 WHERE ledger_id = $5 AND owner = $6",
+                 updated_at = $4 WHERE ledger_id = $5 AND owner = $6 AND terminal = FALSE",
             )
             .bind(&row.order_json)
             .bind(&row.refusal_json)
@@ -155,9 +155,14 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         }
         match self.get(&row.ledger_id).await? {
             None => Err(OrderLedgerStoreError::NotFound(row.ledger_id.clone())),
-            Some(_) => Err(OrderLedgerStoreError::OwnerMismatch {
-                ledger_id: row.ledger_id.clone(),
-            }),
+            Some(stored) if stored.owner != row.owner => {
+                Err(OrderLedgerStoreError::OwnerMismatch {
+                    ledger_id: row.ledger_id.clone(),
+                })
+            }
+            // A finished row is final: a late, staler snapshot (another writer or replica) is a
+            // no-op, never a reopening.
+            Some(_) => Ok(()),
         }
     }
 

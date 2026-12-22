@@ -209,3 +209,19 @@ async fn without_a_store_a_repeated_key_still_adds_nothing() {
     }
     assert_eq!(row_count(&state).await, 1);
 }
+
+#[tokio::test]
+async fn a_refusal_while_the_store_is_down_is_a_503_not_an_unrecorded_422() {
+    // A 422 that is neither stored nor remembered would let a later retry of the key place
+    // the order: the first answer must be one the server can repeat.
+    let state = base_state()
+        .with_order_ledger_store(Arc::new(DownStore))
+        .with_trading_state(TradingState::Halted);
+    let (status, body) = call(&state, Method::POST, "/orders", Some(placement("H", 25.0))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("order_ledger_unavailable")
+    );
+    assert_eq!(row_count(&state).await, 0);
+}

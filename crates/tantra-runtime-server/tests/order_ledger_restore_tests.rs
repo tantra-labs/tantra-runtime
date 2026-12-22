@@ -143,3 +143,22 @@ async fn corrupt_row_fails_restore() {
     store.claim(&bad).await.unwrap();
     assert!(restore_order_ledger(&state, true).await.is_err());
 }
+
+#[tokio::test]
+async fn the_writer_does_not_resave_restored_rows() {
+    // Re-saving at boot would stamp `updated_at = now` and push a finished row's retention back
+    // on every restart.
+    let (_dir, store, state) = fixture().await;
+    let mut done = order("old-1");
+    done = done.with_status(OrderStatus::Cancelled);
+    let mut stored = row("alice", &done, None);
+    let old = Utc::now() - chrono::Duration::days(3);
+    stored.created_at = old;
+    stored.updated_at = old;
+    store.claim(&stored).await.unwrap();
+    restore_order_ledger(&state, true).await.unwrap();
+    let writer = spawn_order_ledger_writer(state.clone(), Duration::from_secs(3600)).unwrap();
+    writer.stop().await;
+    let got = store.get("old-1").await.unwrap().unwrap();
+    assert_eq!(got.updated_at, old);
+}

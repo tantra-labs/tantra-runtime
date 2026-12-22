@@ -116,3 +116,27 @@ async fn prune_deletes_only_old_terminal_rows() {
     assert!(s.get("open").await.unwrap().is_some());
     assert!(s.get("new").await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn save_never_reopens_a_terminal_row() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("k9", "alice", false, t0())).await.unwrap();
+    let mut done = row("k9", "alice", true, t0());
+    done.order_json = "{\"o\":\"filled\"}".into();
+    done.updated_at = t0() + Duration::seconds(2);
+    s.save(&done).await.unwrap();
+    // A stale snapshot from another writer or replica lands late: a no-op, not an error.
+    let mut stale = row("k9", "alice", false, t0());
+    stale.updated_at = t0() + Duration::seconds(3);
+    s.save(&stale).await.unwrap();
+    let got = s.get("k9").await.unwrap().unwrap();
+    assert!(got.terminal);
+    assert_eq!(got.order_json, "{\"o\":\"filled\"}");
+    assert_eq!(got.updated_at, t0() + Duration::seconds(2));
+    // Owner and existence checks still hold for terminal rows.
+    assert!(matches!(
+        s.save(&row("k9", "bob", false, t0())).await,
+        Err(OrderLedgerStoreError::OwnerMismatch { .. })
+    ));
+}

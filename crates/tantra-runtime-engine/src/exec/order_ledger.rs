@@ -463,6 +463,14 @@ impl OrderLedger {
             .push(order.clone());
     }
 
+    /// The newest row-change event number issued so far (0 before the first change).
+    pub fn last_event_seq(&self) -> u64 {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_seq
+    }
+
     /// Row-change events with `seq > after`, at most `limit`, oldest first. A cursor older than
     /// the retained window reports `dropped`. A cursor beyond the newest issued `seq` is
     /// refused ([`OrderCursorAhead`]) so a client can never skip events not yet produced.

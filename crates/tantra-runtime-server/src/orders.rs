@@ -1102,11 +1102,9 @@ async fn gate_and_record(
                 match claim_key(state, &account.owner, order, Some(&detail)).await {
                     ClaimOutcome::Claimed => {}
                     ClaimOutcome::Replay(r) | ClaimOutcome::Conflict(r) => return Err(r),
-                    // Nothing was placed, so the refusal is safe to send; leaving it out of
-                    // memory lets a retry re-evaluate.
-                    ClaimOutcome::Unavailable(_) => {
-                        return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, detail));
-                    }
+                    // A refusal the server could not record is not a first answer it can
+                    // repeat: a later retry could place the order. Refuse with 503 instead.
+                    ClaimOutcome::Unavailable(r) => return Err(r),
                 }
             }
             Err(refuse(&account.orders, record, &detail))
