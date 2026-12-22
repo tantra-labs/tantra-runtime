@@ -17,6 +17,7 @@ pub mod account_router;
 pub mod broker_events;
 pub mod day_end;
 pub mod execution;
+pub mod exit_check;
 mod halt;
 pub mod live;
 pub mod loss_reporter;
@@ -39,6 +40,7 @@ pub use broker_events::{
 };
 pub use day_end::{DEFAULT_ORDER_RETENTION, DayEndReport, DayEndRolloverJob, run_day_end};
 pub use execution::ExecutionActor;
+pub use exit_check::ExitCheck;
 pub use live::{
     LiveAccount, LiveExecution, LiveExecutionConfig, LiveShutdownError, LiveStartError, Metering,
     StreamFactory,
@@ -51,7 +53,9 @@ pub use messages::{
 pub use metrics::MetricsCollector;
 pub use portfolio::PortfolioActor;
 pub use python::{PythonExecutionError, PythonStrategyActor, PythonStrategyEngine};
-pub use risk::{DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, RiskActor};
+pub use risk::{
+    DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, EXIT_CHECK_TIMEOUT, PendingExit, RiskActor,
+};
 pub use sizing::PositionSizingActor;
 pub use strategy::{Strategy, StrategyActor};
 pub use supervisor::{

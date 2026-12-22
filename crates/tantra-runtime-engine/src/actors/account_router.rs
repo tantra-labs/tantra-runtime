@@ -10,13 +10,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use tantra_core::{OrderAck, OrderRequest, Price, Quantity};
+use rust_decimal::Decimal;
+use tantra_core::{OrderAck, OrderRequest, OrderSide, Price, Quantity};
 use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, OrderCorrelationStore, OrderSnapshot,
-    Product,
+    PositionSide, Product,
 };
 use tantra_exec_router::{BrokerCostModel, ResilientRouter, SorConfig};
-use tantra_risk::{GlobalState, SharedRiskEngine};
+use tantra_risk::{GlobalState, HaltCause, SharedRiskEngine};
+
+use crate::actors::exit_check::ExitCheck;
 use uuid::Uuid;
 
 /// Injected clock for live routing.
@@ -143,6 +146,67 @@ impl AccountRouter {
             .read(|e| matches!(e.global_state(), GlobalState::Halted { .. }))
     }
 
+    /// Whether the gate is halted because of the daily-loss limit alone.
+    fn halted_by_daily_loss(&self) -> bool {
+        self.risk.read(|e| {
+            matches!(e.global_state(), GlobalState::Halted { .. })
+                && e.global_halt_cause == Some(HaltCause::DailyLoss)
+        })
+    }
+
+    /// The quantity `order` may close in its account right now.
+    ///
+    /// Held quantity (same instrument, the account's product, on the side the order
+    /// closes) less same-side orders still working at the broker. Never below zero.
+    ///
+    /// The order book is read before the positions: an exit that fills between the two
+    /// reads then counts as working and as no longer held, which errs on the safe side.
+    /// The other order could count it as held and not working, and let a second exit
+    /// sell the same shares. This assumes the broker updates positions no later than
+    /// its order book.
+    ///
+    /// # Errors
+    /// [`BrokerError::InvalidRequest`] for a missing or unknown account; any broker
+    /// error from reading positions or the order book (fail closed).
+    pub async fn closable(&self, order: &OrderRequest) -> Result<Decimal, BrokerError> {
+        let Some(account) = order.client_id.as_deref() else {
+            return Err(BrokerError::InvalidRequest(
+                "order has no client_id (account)".into(),
+            ));
+        };
+        let Some(entry) = self.accounts.get(account) else {
+            return Err(BrokerError::InvalidRequest(format!(
+                "unknown account: {account}"
+            )));
+        };
+        let closes = match order.side {
+            OrderSide::Sell => PositionSide::Long,
+            OrderSide::Buy => PositionSide::Short,
+        };
+        let working: Decimal = entry
+            .executor
+            .fetch_order_book()
+            .await?
+            .iter()
+            .filter(|o| {
+                o.instrument == order.instrument && o.side == order.side && !o.status.is_terminal()
+            })
+            .map(|o| o.quantity.as_decimal() - o.filled_quantity.as_decimal())
+            .filter(|rest| *rest > Decimal::ZERO)
+            .sum();
+        let held: Decimal = entry
+            .executor
+            .fetch_positions()
+            .await?
+            .iter()
+            .filter(|p| {
+                p.instrument == order.instrument && p.product == entry.product && p.side == closes
+            })
+            .map(|p| p.quantity.as_decimal())
+            .sum();
+        Ok((held - working).max(Decimal::ZERO))
+    }
+
     /// The single account owning `order_id`: `Ok(None)` when none, error when ambiguous.
     fn owner(&self, order_id: &str) -> Result<Option<&AccountEntry>, BrokerError> {
         let mut owners = self
@@ -177,7 +241,15 @@ impl BrokerExecutor for AccountRouter {
             )));
         };
         if self.halted() {
-            return Err(BrokerError::InvalidRequest("trading is halted".into()));
+            // After a daily-loss halt only an order that closes a held position passes.
+            let closing = self.halted_by_daily_loss()
+                && self
+                    .closable(&req)
+                    .await
+                    .is_ok_and(|room| req.quantity.as_decimal() <= room);
+            if !closing {
+                return Err(BrokerError::InvalidRequest("trading is halted".into()));
+            }
         }
         let routed = entry
             .router
@@ -266,5 +338,12 @@ impl BrokerExecutor for AccountRouter {
             Some(e) => Err(e),
             None => Ok(None),
         }
+    }
+}
+
+#[async_trait]
+impl ExitCheck for AccountRouter {
+    async fn closable(&self, order: &OrderRequest) -> Result<Decimal, BrokerError> {
+        AccountRouter::closable(self, order).await
     }
 }

@@ -10,7 +10,8 @@ use tantra_core::{
     Quantity,
 };
 use tantra_exec_core::{
-    BrokerError, BrokerExecutor, InMemoryOrderCorrelationStore, OrderSnapshot, Product,
+    BrokerError, BrokerExecutor, BrokerPosition, InMemoryOrderCorrelationStore, OrderSnapshot,
+    PositionSide, Product,
 };
 use tantra_exec_router::BrokerCostModel;
 use tantra_risk::{RiskEngine, SharedRiskEngine};
@@ -24,6 +25,7 @@ struct Scripted {
     calls: Mutex<Vec<String>>,
     place_error: Mutex<Option<String>>,
     book: Mutex<Result<Vec<OrderSnapshot>, String>>,
+    positions: Mutex<Result<Vec<BrokerPosition>, String>>,
 }
 
 impl Scripted {
@@ -34,6 +36,7 @@ impl Scripted {
             calls: Mutex::new(Vec::new()),
             place_error: Mutex::new(None),
             book: Mutex::new(Ok(Vec::new())),
+            positions: Mutex::new(Ok(Vec::new())),
         })
     }
     fn record(&self, what: &str) {
@@ -88,6 +91,14 @@ impl BrokerExecutor for Scripted {
     async fn get_order_status(&self, order_id: &str) -> Result<OrderStatus, BrokerError> {
         self.record(&format!("status:{order_id}"));
         Ok(OrderStatus::New)
+    }
+    async fn fetch_positions(&self) -> Result<Vec<BrokerPosition>, BrokerError> {
+        self.record("positions");
+        self.positions
+            .lock()
+            .unwrap()
+            .clone()
+            .map_err(BrokerError::Transport)
     }
     async fn fetch_order_book(&self) -> Result<Vec<OrderSnapshot>, BrokerError> {
         self.record("book");
@@ -350,4 +361,189 @@ async fn status_goes_to_the_owner_and_single_account_is_the_fallback() {
     let router = router_with(vec![acct("only", &solo)], &risk).unwrap();
     router.get_order_status("whatever").await.unwrap();
     assert_eq!(solo.count("status"), 1);
+}
+
+// ---- exit check: how much of an order can close a held position ----
+
+fn position(symbol: &str, product: Product, side: PositionSide, qty: u64) -> BrokerPosition {
+    BrokerPosition {
+        instrument: InstrumentId::try_new(Exchange::Nse, symbol).unwrap(),
+        product,
+        side,
+        quantity: Quantity::from_u64(qty),
+        average_price: Price::from_rupees("100.00").unwrap(),
+        realized_pnl: None,
+        last_price: None,
+    }
+}
+
+fn working(side: OrderSide, qty: u64, filled: u64, status: OrderStatus) -> OrderSnapshot {
+    let mut o = snapshot("W", Uuid::from_u128(99));
+    o.side = side;
+    o.quantity = Quantity::from_u64(qty);
+    o.filled_quantity = Quantity::from_u64(filled);
+    o.status = status;
+    o
+}
+
+fn sell(n: u128, qty: u64) -> OrderRequest {
+    let mut r = request(n, Some("acc-a"));
+    r.side = OrderSide::Sell;
+    r.quantity = Quantity::from_u64(qty);
+    r
+}
+
+fn dec(n: u64) -> rust_decimal::Decimal {
+    rust_decimal::Decimal::from(n)
+}
+
+#[tokio::test]
+async fn closable_is_the_long_position_for_a_sell() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![position(
+        "RELIANCE",
+        Product::Delivery,
+        PositionSide::Long,
+        25,
+    )]);
+    assert_eq!(r.router.closable(&sell(1, 5)).await.unwrap(), dec(25));
+}
+
+#[tokio::test]
+async fn closable_is_the_short_position_for_a_buy() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![
+        position("RELIANCE", Product::Delivery, PositionSide::Short, 7),
+        position("RELIANCE", Product::Delivery, PositionSide::Long, 40),
+    ]);
+    assert_eq!(
+        r.router.closable(&request(1, Some("acc-a"))).await.unwrap(),
+        dec(7)
+    );
+}
+
+#[tokio::test]
+async fn closable_ignores_other_product_and_other_instrument() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![
+        position("RELIANCE", Product::Intraday, PositionSide::Long, 30),
+        position("TCS", Product::Delivery, PositionSide::Long, 30),
+    ]);
+    assert_eq!(r.router.closable(&sell(1, 5)).await.unwrap(), dec(0));
+}
+
+#[tokio::test]
+async fn closable_subtracts_unfilled_part_of_working_same_side_orders() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![position(
+        "RELIANCE",
+        Product::Delivery,
+        PositionSide::Long,
+        25,
+    )]);
+    *r.a.book.lock().unwrap() = Ok(vec![
+        working(OrderSide::Sell, 10, 4, OrderStatus::PartiallyFilled),
+        working(OrderSide::Sell, 8, 0, OrderStatus::New),
+        working(OrderSide::Buy, 50, 0, OrderStatus::New),
+        working(OrderSide::Sell, 9, 0, OrderStatus::Cancelled),
+    ]);
+    assert_eq!(r.router.closable(&sell(1, 5)).await.unwrap(), dec(11));
+}
+
+/// The order book is read before the positions, so an exit filling between the reads errs
+/// on the safe side.
+#[tokio::test]
+async fn closable_reads_the_order_book_before_the_positions() {
+    let r = rig("A1", "B1");
+    r.router.closable(&sell(1, 5)).await.unwrap();
+    let reads: Vec<String> =
+        r.a.calls()
+            .into_iter()
+            .filter(|c| c == "book" || c == "positions")
+            .collect();
+    assert_eq!(reads, ["book", "positions"]);
+}
+
+#[tokio::test]
+async fn closable_never_goes_below_zero() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![position(
+        "RELIANCE",
+        Product::Delivery,
+        PositionSide::Long,
+        5,
+    )]);
+    *r.a.book.lock().unwrap() = Ok(vec![working(OrderSide::Sell, 20, 0, OrderStatus::New)]);
+    assert_eq!(r.router.closable(&sell(1, 5)).await.unwrap(), dec(0));
+}
+
+#[tokio::test]
+async fn closable_refuses_unknown_or_missing_account_and_propagates_fetch_errors() {
+    let r = rig("A1", "B1");
+    for req in [request(1, None), request(2, Some("nobody"))] {
+        let err = r.router.closable(&req).await.unwrap_err();
+        assert!(matches!(err, BrokerError::InvalidRequest(_)), "{err:?}");
+    }
+    *r.a.positions.lock().unwrap() = Err("down".into());
+    assert!(matches!(
+        r.router.closable(&sell(1, 1)).await,
+        Err(BrokerError::Transport(_))
+    ));
+    *r.a.positions.lock().unwrap() = Ok(Vec::new());
+    *r.a.book.lock().unwrap() = Err("down".into());
+    assert!(matches!(
+        r.router.closable(&sell(1, 1)).await,
+        Err(BrokerError::Transport(_))
+    ));
+}
+
+fn trip_daily_loss(r: &Rig) {
+    r.risk.with(|e| {
+        e.limits.max_daily_loss = Some(dec(1000));
+        e.register_algo("ALGO-1");
+        e.record_pnl("ALGO-1", -dec(1000), Utc::now());
+    });
+}
+
+#[tokio::test]
+async fn daily_loss_halt_lets_a_closing_order_through_but_not_more() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![position(
+        "RELIANCE",
+        Product::Delivery,
+        PositionSide::Long,
+        10,
+    )]);
+    trip_daily_loss(&r);
+    // Make the gate latch its halt.
+    r.risk
+        .with(|e| e.check_order(&sell(0, 1), Utc::now()).map_err(Box::new))
+        .ok();
+    assert!(r.risk.read(|e| e.global_halt_cause.is_some()));
+
+    assert!(r.router.place_order(sell(1, 10)).await.is_ok());
+    assert!(r.router.place_order(sell(2, 11)).await.is_err());
+    // An opening order (a buy with no short position) is refused.
+    assert!(
+        r.router
+            .place_order(request(3, Some("acc-a")))
+            .await
+            .is_err()
+    );
+    assert_eq!(r.a.count("place"), 1);
+}
+
+#[tokio::test]
+async fn operator_halt_refuses_even_a_closing_order() {
+    let r = rig("A1", "B1");
+    *r.a.positions.lock().unwrap() = Ok(vec![position(
+        "RELIANCE",
+        Product::Delivery,
+        PositionSide::Long,
+        10,
+    )]);
+    r.risk
+        .with(|e| e.halt_global("stop".to_string(), Utc::now()));
+    assert!(r.router.place_order(sell(1, 5)).await.is_err());
+    assert_eq!(r.a.count("place"), 0);
 }

@@ -1091,6 +1091,7 @@ impl LiveExecution {
             starts: Arc::clone(&starts),
             clock: Arc::clone(&clock),
         });
+        sup_cfg.exit_check = Some(router.clone());
         let broker: Arc<dyn BrokerExecutor> = router.clone();
         let supervisor = spawn(risk.clone(), broker, sup_cfg);
         let exec_tx = supervisor.execution_sender().clone();

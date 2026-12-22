@@ -33,13 +33,14 @@ use tantra_runtime_persistence::{Database, DayEndArchiveStore, SqliteAuditLedger
 
 use crate::actors::account_router::LiveClock;
 use crate::actors::execution::ExecutionActor;
+use crate::actors::exit_check::ExitCheck;
 use crate::actors::halt::SUPERVISOR_HALT_PREFIX;
 use crate::actors::market_data::MarketDataActor;
 use crate::actors::messages::{
     ActorStatus, ExecutionMsg, MarketDataMsg, PositionSizingMsg, RiskMsg, StrategyMsg,
 };
 use crate::actors::metrics::MetricsCollector;
-use crate::actors::risk::RiskActor;
+use crate::actors::risk::{PendingExit, RiskActor};
 use crate::actors::sizing::PositionSizingActor;
 use crate::actors::strategy::{Strategy, StrategyActor};
 
@@ -761,6 +762,9 @@ pub struct SupervisorConfig {
     pub audit_ledger: Option<Arc<SqliteAuditLedger>>,
     /// Restore the execution actor from the database on every (re)start.
     pub execution_restore: Option<ExecutionRestore>,
+    /// Lets the risk actor pass an order that closes a held position after a
+    /// daily-loss halt; without it every order is refused while halted.
+    pub exit_check: Option<Arc<dyn ExitCheck>>,
 }
 
 /// How the execution actor is rebuilt from the database on each (re)start.
@@ -795,6 +799,7 @@ impl SupervisorConfig {
             metrics: None,
             audit_ledger: None,
             execution_restore: None,
+            exit_check: None,
         }
     }
 }
@@ -984,6 +989,9 @@ impl Supervisor {
         {
             let in_flight: Arc<Mutex<HashSet<Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
             let exec_tx = exec_tx.clone();
+            let pending_exits: Arc<Mutex<HashMap<Uuid, PendingExit>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let exit_check = config.exit_check.clone();
             let engine = risk_engine.clone();
             let metrics = metrics.clone();
             let audit = audit.clone();
@@ -992,7 +1000,11 @@ impl Supervisor {
                 mailbox: risk_box,
                 spawner: Box::new(move |rx| {
                     let mut actor = RiskActor::new(engine.clone(), rx, exec_tx.clone())
-                        .with_in_flight(Arc::clone(&in_flight));
+                        .with_in_flight(Arc::clone(&in_flight))
+                        .with_pending_exits(Arc::clone(&pending_exits));
+                    if let Some(c) = &exit_check {
+                        actor = actor.with_exit_check(Arc::clone(c));
+                    }
                     if let Some(m) = &metrics {
                         actor = actor.with_metrics(Arc::clone(m));
                     }
