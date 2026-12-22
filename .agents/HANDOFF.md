@@ -3,11 +3,16 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: plan 0018 phases A and B (durable idempotency keys), 2026-12-22
+## Latest Batch: plan 0018 phase C (durable approvals), 2026-12-22
+
+- With `TANTRA_DATABASE_URL` and an approval queue, the `approval_queue` table is the only source of truth: pending approvals survive a restart and every replica lists, approves and rejects the same rows; only the caller that wins `decide` submits. Store failure is a 503 with nothing queued or submitted; basket staging is one transaction. Lazy expiry at `max(now - approval_ttl, IST day start)` (default 30 min; also in memory now). Commits: `bb093ef`, review fixes `d4e5ac0` (decided keys get 409 `already_decided`, decode before decide, safe TTL fallback, TTL validation). Known limits: plan 0018 §6.
+- Run: `approvals_tests` (4), `approvals_restart_tests` (7), `orders_basket` (11), `orders_risk` (41), `orders_exec`, `v2_canonical`; clippy on persistence and server; `make check`; `make prod`. Not run: Postgres (gap 0060).
+- Next: plan 0018 phase D (retention task incl. purging decided approvals, bounded gateway maps), then E (halts across replicas).
+
+## Prior batch: plan 0018 phases A and B (durable idempotency keys), 2026-12-22
 
 - With `TANTRA_DATABASE_URL`, each REST idempotency key is claimed in `order_ledger` (migration 020) before its order reaches the paper venue, and its outcome is saved before the reply. A retry after a restart, or on another replica, replays the first answer. A store failure is a 503 with nothing submitted. Rows are restored at boot (failure stops boot; open paper rows become `Cancelled`), and a 1 s writer saves later status changes. Commits: `18a6633`, `4b0dfc2`, `0cbde80`, `813eaef` (review fixes). Known limits: plan 0018 §6.
 - Run: `order_ledger_tests` (6), `migrations_tests` (4), `approvals_tests` (3), `orders_restart_tests` (6), `order_ledger_restore_tests` (6), `orders_risk` (41), `orders_basket` (10), `orders_exec` (7), `v2_canonical` (5), `trading_state` (19); clippy on engine, persistence and server; `make check`; `make prod`. Not run: the Postgres side of migration 020 (gap 0060).
-- Next: plan 0018 phase C (durable approval queue), then D (retention, bounded gateway maps) and E (halts across replicas).
 
 ## Prior batch: synthetic OCO stops (gap 0031 closed), 2026-12-22
 

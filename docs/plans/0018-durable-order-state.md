@@ -1,6 +1,6 @@
 # 0018 — Order idempotency, approvals and execution maps survive a restart
 
-**Status**: In Progress (2026-12-22): phases A and B done (§6); C next, root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
+**Status**: In Progress (2026-12-22): phases A, B and C done (§6); D next, root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
 **Scope**: `tantra-runtime-persistence`, `tantra-runtime-engine` (`exec/order_ledger.rs`, `exec/paper_exchange.rs`, `runtime/approval.rs`), `tantra-runtime-server` (`orders.rs`, `state.rs`, `bootstrap.rs`, `risk_persistence.rs`)
 
 ## 0. Executive Summary & Objective
@@ -156,6 +156,15 @@ Each phase is one subagent and one or more commits, and ends with the gates in �
 |---|---|---|
 | A | `18a6633` | Migration 020, `OrderLedgerRepository`, `SqlxOrderLedgerStore` |
 | B | `4b0dfc2` (restore, writer), `0cbde80` (claim before submit; `post_orders` now places through `gate_and_record`), `813eaef` (review fixes) | Stored orders use an exact-decimal shape (`Order::to_stored_json`), not the lossy REST `Serialize`. The REST path is always the paper venue, so restore always cancels open rows. The writer stops last at shutdown and starts after the rows present at spawn. The store never reopens a finished row. A refusal the store cannot record is a 503 |
+
+| C | `bb093ef`, review fixes `d4e5ac0` | Deviation from decision 6: with a database the store is the only source of truth (no in-memory mirror), so every replica lists, approves and rejects the same rows and nothing needs restoring; boot only checks that every pending row decodes. Port `ApprovalRepository` over `ApprovalStore` (plus `enqueue_all` in one transaction, `pending_count`, `get`). The request is stored as `{"request", "close_only"}`. Approve decodes first, then wins `decide`, then submits. Expiry is lazy (before enqueue, list, approve, reject) at `max(now - approval_ttl, IST day start)`; this also applies to the in-memory queue, which previously never expired. `approval_ttl` defaults to 30 minutes, validated to 1 minute..=24 hours. `GET /approvals` items gain `owner` |
+
+Known limits of C (review, 2026-12-22):
+
+- A key stays used until retention purges its decided row (phase D): re-queueing a rejected, approved or expired key is a 409 `already_decided`.
+- If the order is refused after the approval was decided (e.g. the order-ledger 503 from B), the approval is consumed; the operator queues it again.
+- `queue_position` falls back to 1 (or the batch size) if counting fails after the insert committed, and is approximate under concurrent enqueues.
+- `approval_ttl` has no CLI flag yet.
 
 Known limits of B (review, 2026-12-22):
 
