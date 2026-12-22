@@ -3,14 +3,19 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: daily-loss limit, plan 0017 (gap 0059 closed), 2026-12-22
+## Latest Batch: synthetic OCO stops (gap 0031 closed), 2026-12-22
+
+- `52724ac` (root plan 0027 step 2): after a partial target fill `SyntheticOco` cancels the old stop, then submits one for the runner (never two resting); a failed cancel or submit reports `OcoAction::StopUnprotected` and later bars and trails flush queued cancels (`stale_order_ids`) and arm the missing stop. `reconcile(ts)` uses `BrokerAdapter::open_orders` (paper venue; Zerodha live through `fetch_order_book`; provider `tantra-exec` `923eef9`): drops gone ids, cancels orphan stops, adopts a lost-ack stop, flags a vanished stop (`stop_missing`, `resolve_missing_stop`). Typed `OcoError`.
+- Run: `strategy_synthetic_oco_tests` (31), `strategy_dispatch_tests` (7), `strategy_zerodha_wire_tests` (8), `backtest_backtest_paper_parity_tests` (1); clippy engine+server; `make check`; `make prod`. `Dispatcher` has no production caller; no real broker exercised.
+- Next: root plan 0027 step 3 (`tantra-exec` 0019).
+
+## Prior batch: daily-loss limit, plan 0017 (gap 0059 closed), 2026-12-22
 
 - **Engine** (`7e44fe7`): one `LossReporter` shared by all live accounts reports each committed fill's realized result to the gate; a rebuild adds up today's (IST) losses from every account's event log and only ever raises the gate. After an uncertain write the portfolio actor rebuilds at once.
 - **Server** (`baa4aef`): the order route gives the gate the server clock; after a daily-loss halt an order that only closes filled, held quantity passes (`OrderLedger::closable`); one async lock per account covers check, record and submit; `/positions/close` orders are close-only, also through the approval queue; an operator halt over a limit halt becomes the operator's; the snapshotter rolls the day.
 - **Live exits** (`a8fa3d6`, `c5471d3`): after a daily-loss refusal the risk actor checks the order against the broker's order book and positions (`ExitCheck`, implemented by `AccountRouter`), less every order still awaiting its ack; the router lets an order through a daily-loss halt only when it fits. `tantra-exec` `RiskGatedExecutor` does the same (`3560a60`); nothing uses it in production.
 - Leftovers: gap 0062. Under an operator halt or an order-to-trade halt nothing but cancels passes.
 - Not run (changed paths are compiled by lint): server test binaries `orders_gateway`, `dispatch`, `route_registry`, `malformed_bodies`, `profile`, `bar_ingest`, `bootstrap`, `chat_remaining_t7_tests`, `live_execution_serve`.
-- Next: root plan 0027 step 2 (gap 0031).
 
 ## Prior batch: exact quotes and trades, 2026-12-21
 
