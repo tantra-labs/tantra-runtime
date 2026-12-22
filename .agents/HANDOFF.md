@@ -3,11 +3,16 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: plan 0018 phase C (durable approvals), 2026-12-22
+## Latest Batch: plan 0018 phase D (retention, bounded gateway maps), 2026-12-22
+
+- `c92b5a2`: `retention_pass` every 10 min expires approvals, purges decided approvals, prunes terminal `order_ledger` and live OMS rows older than 30 days, and drops finished unfilled rows (and their claimed keys) from memory; filled rows stay in memory (positions are summed from them). `ExecGateway` id maps and fill totals are dropped once an order is finished. Known limits: plan 0018 §6.
+- Run: `order_ledger_retention_tests` (2), `order_ledger_closable_tests` (10), `paper_account_owner_tests` (2), `retention_tests` (4), `approvals_restart_tests` (7), `orders_restart_tests` (6), `order_ledger_restore_tests` (6), `orders_gateway` (2), `orders_risk` (41), `orders_exec` (7), `approvals_tests` (4); clippy; `make check`; `make prod`.
+- Next: plan 0018 phase E (operator trading state across replicas).
+
+## Prior batch: plan 0018 phase C (durable approvals), 2026-12-22
 
 - With `TANTRA_DATABASE_URL` and an approval queue, the `approval_queue` table is the only source of truth: pending approvals survive a restart and every replica lists, approves and rejects the same rows; only the caller that wins `decide` submits. Store failure is a 503 with nothing queued or submitted; basket staging is one transaction. Lazy expiry at `max(now - approval_ttl, IST day start)` (default 30 min; also in memory now). Commits: `bb093ef`, review fixes `d4e5ac0` (decided keys get 409 `already_decided`, decode before decide, safe TTL fallback, TTL validation). Known limits: plan 0018 §6.
 - Run: `approvals_tests` (4), `approvals_restart_tests` (7), `orders_basket` (11), `orders_risk` (41), `orders_exec`, `v2_canonical`; clippy on persistence and server; `make check`; `make prod`. Not run: Postgres (gap 0060).
-- Next: plan 0018 phase D (retention task incl. purging decided approvals, bounded gateway maps), then E (halts across replicas).
 
 ## Prior batch: plan 0018 phases A and B (durable idempotency keys), 2026-12-22
 

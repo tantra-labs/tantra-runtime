@@ -1,6 +1,6 @@
 # 0018 — Order idempotency, approvals and execution maps survive a restart
 
-**Status**: In Progress (2026-12-22): phases A, B and C done (§6); D next, root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
+**Status**: In Progress (2026-12-22): phases A to D done (§6); E next, root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
 **Scope**: `tantra-runtime-persistence`, `tantra-runtime-engine` (`exec/order_ledger.rs`, `exec/paper_exchange.rs`, `runtime/approval.rs`), `tantra-runtime-server` (`orders.rs`, `state.rs`, `bootstrap.rs`, `risk_persistence.rs`)
 
 ## 0. Executive Summary & Objective
@@ -158,6 +158,15 @@ Each phase is one subagent and one or more commits, and ends with the gates in �
 | B | `4b0dfc2` (restore, writer), `0cbde80` (claim before submit; `post_orders` now places through `gate_and_record`), `813eaef` (review fixes) | Stored orders use an exact-decimal shape (`Order::to_stored_json`), not the lossy REST `Serialize`. The REST path is always the paper venue, so restore always cancels open rows. The writer stops last at shutdown and starts after the rows present at spawn. The store never reopens a finished row. A refusal the store cannot record is a 503 |
 
 | C | `bb093ef`, review fixes `d4e5ac0` | Deviation from decision 6: with a database the store is the only source of truth (no in-memory mirror), so every replica lists, approves and rejects the same rows and nothing needs restoring; boot only checks that every pending row decodes. Port `ApprovalRepository` over `ApprovalStore` (plus `enqueue_all` in one transaction, `pending_count`, `get`). The request is stored as `{"request", "close_only"}`. Approve decodes first, then wins `decide`, then submits. Expiry is lazy (before enqueue, list, approve, reject) at `max(now - approval_ttl, IST day start)`; this also applies to the in-memory queue, which previously never expired. `approval_ttl` defaults to 30 minutes, validated to 1 minute..=24 hours. `GET /approvals` items gain `owner` |
+
+| D | `c92b5a2` | `retention.rs`: `retention_pass` every 10 minutes (with or without a database) expires approvals, purges decided approvals, prunes terminal `order_ledger` rows and live OMS terminal orders older than `ORDER_LEDGER_RETENTION` (30 days, a constant; no `orders.retention` setting), and prunes memory. Deviation from decision 7: memory drops only finished rows with no fill (cancelled, rejected, expired), because `position()` and `closable()` are summed from filled rows. Approve and reject remove the item from the in-memory queue. `ExecGateway` keeps both id directions in one map and drops an order's ids and fill total once the exchange shows it finished |
+
+Known limits of D (review, 2026-12-22):
+
+- Rows with any fill stay in memory for the life of the process; a bounded position aggregate would be needed to drop them.
+- The store prunes filled rows after 30 days. Restore at boot already loads only the last 30 days (since B), so after a restart positions from older fills are gone from the REST ledger; the paper venue loses its own positions on restart anyway.
+- Memory prunes by `created_at` (the in-memory `Order` has no update time), the stores by `updated_at`, so a long-resting order can leave memory before the store.
+- `ExecGateway::cancel` drops the id mapping at once (as before D), so a fill still undrained for that order is skipped.
 
 Known limits of C (review, 2026-12-22):
 
