@@ -1,17 +1,19 @@
 //! Research dossier store tests (plan 0014 B1, gap 0041) on in-memory SQLite.
 //! The per-caller cap (`MAX_DOSSIERS_PER_USER`) is not tested: reaching it needs 500 inserts.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 use tantra_research::{DossierId, ResearchDossier, VerificationStatus};
 use tantra_runtime_persistence::{
-    Database, DossierError, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, ResearchDossierRepository,
+    DossierError, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, ResearchDossierRepository,
     SqlxDossierStore, StoredDossier, migrate,
 };
 use uuid::Uuid;
 
 async fn store() -> SqlxDossierStore {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     SqlxDossierStore::new(&db)
 }

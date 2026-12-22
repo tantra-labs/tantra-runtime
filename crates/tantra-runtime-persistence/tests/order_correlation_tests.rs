@@ -1,6 +1,8 @@
 //! Durable order-correlation store: restart survival, removal, overwrite,
 //! capacity guard and bounded-queue behaviour (SQLite in-memory).
 
+mod support;
+
 use chrono::Utc;
 use std::sync::Arc;
 use tantra_core::uuid::Uuid;
@@ -10,7 +12,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     db
 }

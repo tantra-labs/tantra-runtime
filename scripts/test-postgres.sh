@@ -6,7 +6,7 @@ set -euo pipefail
 NAME=tantra-pg-test
 PORT=55432
 PW=tantra_test_pw
-DEFAULT_BINS=(postgres migrations order_ledger approvals trading_state_events risk_snapshots orders fills oms_restore positions concurrency)
+DEFAULT_BINS=($(cd crates/tantra-runtime-persistence/tests && ls *_tests.rs | sed "s/_tests.rs$//"))
 
 cleanup() { podman rm -f "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT

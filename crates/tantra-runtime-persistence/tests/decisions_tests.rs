@@ -2,6 +2,8 @@
 //! idempotent insert, 64-hex validation, and newest-first algo listing —
 //! SQLite in-memory via `Database::connect` + `migrate`.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_runtime_persistence::{
@@ -9,9 +11,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn setup() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("connect sqlite::memory:");
+    let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
     assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
     db
@@ -63,7 +63,10 @@ async fn insert_get_roundtrip_and_idempotent_insert() {
     assert_eq!(first.model_name, "test-model-x");
     assert_eq!(first.seed, "42");
     assert_eq!(first.seed_u64(), Some(42));
-    assert_eq!(first.temperature, "0.7");
+    assert_eq!(
+        first.temperature.parse::<rust_decimal::Decimal>().unwrap(),
+        dec!(0.7)
+    );
     assert_eq!(first.temperature_decimal(), dec!(0.7));
     assert_eq!(first.decision_kind, "order_intent");
     assert_eq!(first.spec_json, spec);

@@ -1,3 +1,4 @@
+mod support;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -6,9 +7,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn setup_db() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("in-memory db");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     db
 }

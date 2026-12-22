@@ -1,3 +1,4 @@
+mod support;
 use chrono::Utc;
 use rust_decimal_macros::dec;
 
@@ -12,12 +13,12 @@ use tantra_ledger::repository::{
 use tantra_ledger::{AccountId, AlgoId, ClientOrderId, TaxLot, TransactionId};
 use tantra_runtime_persistence::migrations::migrate;
 use tantra_runtime_persistence::{
-    Database, SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore,
+    SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore,
 };
 
 #[tokio::test]
 async fn test_sqlx_order_repository_ddd() {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
     let mut store = SqlxOrderStore::new(&db);
@@ -61,7 +62,7 @@ async fn test_sqlx_order_repository_ddd() {
 
 #[tokio::test]
 async fn test_sqlx_position_repository_ddd() {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
     let mut store = SqlxPositionStore::new(&db);
@@ -112,7 +113,7 @@ async fn test_sqlx_position_repository_ddd() {
 
 #[tokio::test]
 async fn test_sqlx_account_repository_ddd() {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
     let mut store = SqlxAccountStore::new(&db);
@@ -140,7 +141,7 @@ async fn test_sqlx_account_repository_ddd() {
 
 #[tokio::test]
 async fn test_sqlx_ledger_repository_ddd() {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
     let mut store = SqlxLedgerStore::new(&db, Currency::Inr);

@@ -1,3 +1,4 @@
+mod support;
 use chrono::Utc;
 use tantra_agent_core::ports::{
     NewSession, PersistedMessage, RuntimeMode, SessionFilter, SessionId, SessionScope,
@@ -6,9 +7,7 @@ use tantra_agent_core::ports::{
 use tantra_runtime_persistence::{Database, SqlxSessionStore, migrate};
 
 async fn setup_db() -> Database {
-    let db = Database::connect("sqlite::memory:")
-        .await
-        .expect("connect sqlite::memory:");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     db
 }

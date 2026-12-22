@@ -1,14 +1,15 @@
+mod support;
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use tantra_ledger::AccountCode;
 use tantra_ledger::journal::{LEDGER_SNAPSHOT_SCHEMA_VERSION, LedgerSnapshot, Transaction};
 use tantra_runtime_persistence::{
-    ArchiveKind, ArchiveMeta, Database, DayEndArchiveError, DayEndArchiveStore, migrate,
+    ArchiveKind, ArchiveMeta, DayEndArchiveError, DayEndArchiveStore, migrate,
 };
 
 async fn store() -> DayEndArchiveStore {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     DayEndArchiveStore::new(&db)
 }

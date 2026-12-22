@@ -1,6 +1,8 @@
 //! Optimistic concurrency on the Sqlx domain stores: cache-level (`tantra-ledger` gap 0019) and
 //! durable, shared across store handles on one database file (runtime gap 0057).
 
+mod support;
+
 use chrono::{TimeZone, Utc};
 use tantra_core::{AccountId, Currency, Money};
 use tantra_ledger::repository::{
@@ -19,7 +21,7 @@ fn account(cash: &str) -> AccountRecord {
 }
 
 async fn db() -> Database {
-    Database::connect("sqlite::memory:").await.expect("connect")
+    support::test_db().await
 }
 
 #[tokio::test]
@@ -51,19 +53,16 @@ async fn order_store_has_zero_version_for_unknown_order() {
     let _: Option<OrderRecord> = store.get_order(&id).unwrap();
 }
 
-async fn shared_file_db() -> (Database, Database, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tantra-versions-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}", dir.join("t.db").display());
-    let a = Database::connect(&url).await.unwrap();
+async fn shared_file_db() -> (Database, Database, String) {
+    let (a, url) = support::shared_test_db().await;
     tantra_runtime_persistence::migrate(&a).await.unwrap();
     let b = Database::connect(&url).await.unwrap();
-    (a, b, dir)
+    (a, b, url)
 }
 
 #[tokio::test]
 async fn durable_account_versions_conflict_across_handles_and_survive_restart() {
-    let (a, b, dir) = shared_file_db().await;
+    let (a, b, url) = shared_file_db().await;
     let (s1, s2) = (SqlxAccountStore::new(&a), SqlxAccountStore::new(&b));
     let id = AccountId::new("A1");
     assert_eq!(s1.durable_account_version(&id).await.unwrap(), 0);
@@ -95,13 +94,8 @@ async fn durable_account_versions_conflict_across_handles_and_survive_restart() 
         .unwrap_err();
     assert!(matches!(err, DomainError::ConcurrencyConflict(_)));
     // A fresh handle (restart) reads the durable version, not 0.
-    let s3 = SqlxAccountStore::new(
-        &Database::connect(&format!("sqlite://{}", dir.join("t.db").display()))
-            .await
-            .unwrap(),
-    );
+    let s3 = SqlxAccountStore::new(&Database::connect(&url).await.unwrap());
     assert_eq!(s3.durable_account_version(&id).await.unwrap(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn order_record(status: tantra_core::OrderStatus) -> OrderRecord {
@@ -129,7 +123,7 @@ fn order_record(status: tantra_core::OrderStatus) -> OrderRecord {
 #[tokio::test]
 async fn durable_order_versions_reject_stale_writers() {
     use tantra_core::OrderStatus;
-    let (a, b, dir) = shared_file_db().await;
+    let (a, b, _url) = shared_file_db().await;
     let (s1, s2) = (SqlxOrderStore::new(&a), SqlxOrderStore::new(&b));
     let rec = order_record(OrderStatus::PendingNew);
     assert_eq!(s1.save_order_expecting_durable(&rec, 0).await.unwrap(), 1);
@@ -159,12 +153,11 @@ async fn durable_order_versions_reject_stale_writers() {
             .unwrap(),
         0
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn stale_zero_writer_cannot_clobber_existing_account() {
-    let (a, b, dir) = shared_file_db().await;
+    let (a, b, _url) = shared_file_db().await;
     let (s1, s2) = (SqlxAccountStore::new(&a), SqlxAccountStore::new(&b));
     assert_eq!(
         s1.save_account_expecting_durable(&account("10"), 0)
@@ -180,25 +173,20 @@ async fn stale_zero_writer_cannot_clobber_existing_account() {
         matches!(err, DomainError::ConcurrencyConflict(_)),
         "{err:?}"
     );
+    let sql = "SELECT CAST(capital AS TEXT) FROM traders WHERE client_id = 'A1'";
     let cap: String = match &a {
-        Database::Sqlite(p) => {
-            sqlx::query_scalar("SELECT capital FROM traders WHERE client_id = 'A1'")
-                .fetch_one(p)
-                .await
-                .unwrap()
-        }
-        _ => unreachable!(),
+        Database::Sqlite(p) => sqlx::query_scalar(sql).fetch_one(p).await.unwrap(),
+        Database::Postgres(p) => sqlx::query_scalar(sql).fetch_one(p).await.unwrap(),
     };
     assert_eq!(
         cap.parse::<rust_decimal::Decimal>().unwrap(),
         "10".parse().unwrap()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn order_without_algo_id_is_rejected_not_fabricated() {
-    let (a, _b, dir) = shared_file_db().await;
+    let (a, _b, _url) = shared_file_db().await;
     let s = SqlxOrderStore::new(&a);
     let mut rec = order_record(tantra_core::OrderStatus::PendingNew);
     rec.algo_id = None;
@@ -208,5 +196,4 @@ async fn order_without_algo_id_is_rejected_not_fabricated() {
         s.durable_order_version(&rec.client_order_id).await.unwrap(),
         0
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

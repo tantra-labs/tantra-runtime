@@ -246,7 +246,9 @@ impl SessionStore for SqlxSessionStore {
         let msgs = with_executor!(&self.db, |ex| {
             async {
                 let rows = sqlx::query(
-                    "SELECT seq, role, content, request_hash, input_tokens, output_tokens, created_at
+                    "SELECT seq, role, content, request_hash,
+                            CAST(input_tokens AS BIGINT) AS input_tokens,
+                            CAST(output_tokens AS BIGINT) AS output_tokens, created_at
                      FROM agent_chat_message
                      WHERE session_id = $1
                      ORDER BY seq ASC",

@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::Utc;
 use tantra_core::{
     Exchange, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderSide, OrderStatus,
@@ -7,9 +9,9 @@ use tantra_runtime_persistence::SqliteAuditLedger;
 
 #[tokio::test]
 async fn test_sqlite_sebi_audit_ledger_lifecycle() {
-    let ledger = SqliteAuditLedger::new_in_memory()
+    let ledger = SqliteAuditLedger::from_database(support::test_db().await)
         .await
-        .expect("in-memory audit ledger creation failed");
+        .expect("audit ledger creation failed");
 
     let algo_id = "algo-sebi-test-01";
     let client_id = "client-retail-99";
@@ -155,7 +157,9 @@ fn sample_request(n: u128) -> OrderRequest {
 }
 
 async fn seeded_ledger() -> SqliteAuditLedger {
-    let ledger = SqliteAuditLedger::new_in_memory().await.unwrap();
+    let ledger = SqliteAuditLedger::from_database(support::test_db().await)
+        .await
+        .unwrap();
     for n in 1..=3 {
         ledger
             .record_order_attempt(&sample_request(n))
@@ -163,13 +167,6 @@ async fn seeded_ledger() -> SqliteAuditLedger {
             .unwrap();
     }
     ledger
-}
-
-fn sqlite_pool(ledger: &SqliteAuditLedger) -> &sqlx::SqlitePool {
-    match ledger.database() {
-        Database::Sqlite(p) => p,
-        Database::Postgres(_) => panic!("expected sqlite"),
-    }
 }
 
 #[tokio::test]
@@ -182,34 +179,50 @@ async fn chain_links_rows_and_verifies() {
     assert_eq!(ledger.verify_chain().await.unwrap(), 3);
 }
 
+async fn exec(ledger: &SqliteAuditLedger, sql: &str) -> Result<(), String> {
+    match ledger.database() {
+        Database::Sqlite(p) => sqlx::query(sql).execute(p).await.map(|_| ()),
+        Database::Postgres(p) => sqlx::query(sql).execute(p).await.map(|_| ()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Drop the trigger guarding `op` ("update" or "delete"); PostgreSQL has one trigger for both.
+async fn drop_trigger(ledger: &SqliteAuditLedger, op: &str) {
+    let sql = match ledger.database() {
+        Database::Sqlite(_) => format!("DROP TRIGGER sebi_audit_ledger_no_{op}"),
+        Database::Postgres(_) => {
+            "DROP TRIGGER sebi_audit_ledger_no_mutation ON sebi_audit_ledger".to_string()
+        }
+    };
+    exec(ledger, &sql).await.unwrap();
+}
+
 #[tokio::test]
 async fn update_and_delete_are_rejected_by_triggers() {
     let ledger = seeded_ledger().await;
-    let pool = sqlite_pool(&ledger);
-    let upd = sqlx::query("UPDATE sebi_audit_ledger SET status = 'x' WHERE id = 1")
-        .execute(pool)
-        .await;
-    assert!(upd.unwrap_err().to_string().contains("append-only"));
-    let del = sqlx::query("DELETE FROM sebi_audit_ledger WHERE id = 1")
-        .execute(pool)
-        .await;
-    assert!(del.unwrap_err().to_string().contains("append-only"));
+    let upd = exec(
+        &ledger,
+        "UPDATE sebi_audit_ledger SET status = 'x' WHERE id = 1",
+    )
+    .await;
+    assert!(upd.unwrap_err().contains("append-only"));
+    let del = exec(&ledger, "DELETE FROM sebi_audit_ledger WHERE id = 1").await;
+    assert!(del.unwrap_err().contains("append-only"));
     assert_eq!(ledger.verify_chain().await.unwrap(), 3);
 }
 
 #[tokio::test]
 async fn tampered_row_is_detected() {
     let ledger = seeded_ledger().await;
-    let pool = sqlite_pool(&ledger);
     // A privileged attacker bypasses the trigger; the chain must still expose the edit.
-    sqlx::query("DROP TRIGGER sebi_audit_ledger_no_update")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE sebi_audit_ledger SET quantity = '999' WHERE id = 2")
-        .execute(pool)
-        .await
-        .unwrap();
+    drop_trigger(&ledger, "update").await;
+    exec(
+        &ledger,
+        "UPDATE sebi_audit_ledger SET quantity = '999' WHERE id = 2",
+    )
+    .await
+    .unwrap();
     match ledger.verify_chain().await.unwrap_err() {
         AuditError::ChainBroken { id, .. } => assert_eq!(id, 2),
         other => panic!("unexpected {other:?}"),
@@ -219,13 +232,8 @@ async fn tampered_row_is_detected() {
 #[tokio::test]
 async fn removed_row_is_detected() {
     let ledger = seeded_ledger().await;
-    let pool = sqlite_pool(&ledger);
-    sqlx::query("DROP TRIGGER sebi_audit_ledger_no_delete")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM sebi_audit_ledger WHERE id = 2")
-        .execute(pool)
+    drop_trigger(&ledger, "delete").await;
+    exec(&ledger, "DELETE FROM sebi_audit_ledger WHERE id = 2")
         .await
         .unwrap();
     match ledger.verify_chain().await.unwrap_err() {
