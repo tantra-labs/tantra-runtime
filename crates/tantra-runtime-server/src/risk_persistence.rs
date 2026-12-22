@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Utc};
 use tantra_risk::{RestoreScope, RiskSnapshot};
 use tantra_runtime_persistence::{DEFAULT_GATE_ID, RiskSnapshotStoreError};
 use tokio::sync::watch;
@@ -15,9 +15,6 @@ use crate::AppState;
 
 /// How often the snapshotter checks the gate for changes.
 pub const RISK_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
-
-/// Seconds east of UTC for IST (+05:30).
-const IST_OFFSET_SECS: i32 = 19_800;
 
 /// Failure restoring or persisting the risk gate snapshot.
 #[derive(Debug, thiserror::Error)]
@@ -30,24 +27,11 @@ pub enum RiskPersistenceError {
     Snapshot(#[from] tantra_risk::SnapshotError),
 }
 
-/// Picks the restore scope: everything when the snapshot was taken on the same IST calendar
-/// date as `now`, otherwise halts only (daily counters are stale).
-///
-/// Stand-in until trading-day rollover lands in the gate: tantra-risk/docs/gaps/0009.
-pub fn restore_scope(snapshot_taken_at: DateTime<Utc>, now: DateTime<Utc>) -> RestoreScope {
-    let Some(ist) = FixedOffset::east_opt(IST_OFFSET_SECS) else {
-        return RestoreScope::HaltsOnly;
-    };
-    if snapshot_taken_at.with_timezone(&ist).date_naive() == now.with_timezone(&ist).date_naive() {
-        RestoreScope::Full
-    } else {
-        RestoreScope::HaltsOnly
-    }
-}
-
 impl AppState {
     /// Restores the shared gate from the persisted snapshot. `Ok(None)` when no store is
-    /// configured or no snapshot exists; otherwise the scope applied.
+    /// configured or no snapshot exists; otherwise the scope applied: everything when the
+    /// snapshot's trading day (IST) is `now`'s or later, else halts only
+    /// ([`RiskSnapshot::scope_at`]).
     pub async fn restore_risk_snapshot(
         &self,
         now: DateTime<Utc>,
@@ -58,7 +42,7 @@ impl AppState {
         let Some(snapshot) = store.load(DEFAULT_GATE_ID).await? else {
             return Ok(None);
         };
-        let scope = restore_scope(snapshot.taken_at, now);
+        let scope = snapshot.scope_at(now);
         self.risk_engine
             .with(|e| e.restore_restrictive(&snapshot, scope))?;
         Ok(Some(scope))
@@ -104,6 +88,8 @@ fn normalized(mut snapshot: RiskSnapshot) -> RiskSnapshot {
 }
 
 /// Spawns the loop persisting the gate every `interval` when it changed, and once more on stop.
+/// Each round first rolls the gate to the trading day of the state's clock, so the status is
+/// right after midnight even when no order has arrived.
 pub fn spawn_risk_snapshotter(state: AppState, interval: Duration) -> RiskSnapshotter {
     let (stop, mut stopped) = watch::channel(false);
     let task = tokio::spawn(async move {
@@ -114,7 +100,9 @@ pub fn spawn_risk_snapshotter(state: AppState, interval: Duration) -> RiskSnapsh
                 _ = ticker.tick() => false,
                 _ = stopped.changed() => true,
             };
-            let now = Utc::now();
+            let now = state.clock.now();
+            // A new IST day clears the gate's day-scoped state with no order needed.
+            state.risk_engine.roll_to(now);
             let current = normalized(state.risk_engine.snapshot(now));
             if last.as_ref() != Some(&current) {
                 match state.persist_risk_snapshot(now).await {

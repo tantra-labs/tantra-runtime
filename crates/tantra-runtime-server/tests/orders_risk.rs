@@ -11,12 +11,14 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind, OrderSide, TimeInForce};
+use tantra_risk::HaltCause;
 use tantra_runtime_api::TradingState;
+use tantra_runtime_engine::runtime::clock::WallClock;
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, QuoteTick, UnixNanos,
 };
 use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
-use tantra_runtime_server::orders::{Order, OrderStatus, OrderType};
+use tantra_runtime_server::orders::{Order, OrderStatus, OrderType, REST_ALGO_ID};
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
@@ -414,23 +416,11 @@ async fn approval_queue_full_returns_429() {
     );
 }
 
-/// Seeds the write ledger with one working buy of 25 on `X.NSE`, then runs the
-/// app in the reduce-only state.
+/// Seeds the write ledger with one filled buy of 25 on `X.NSE`, then runs the app in the
+/// reduce-only state.
 fn reducing_state_with_long_25() -> AppState {
     let state = state();
-    state.orders.record(
-        Order::new(
-            "seed-1",
-            instrument_id(),
-            OrderSide::Buy,
-            OrderType::Market,
-            dec!(25.0),
-            None,
-            TimeInForce::Day,
-            chrono::Utc::now(),
-        )
-        .with_status(OrderStatus::Submitted),
-    );
+    seed(&state, "seed-1", OrderSide::Buy, 25.0);
     state.with_trading_state(TradingState::Reducing)
 }
 
@@ -482,8 +472,8 @@ async fn flat_ledger_refuses_everything_when_reducing() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-/// Seeds one submitted market order of `qty` on `X.NSE` with the given side.
-fn seed(state: &AppState, id: &str, side: OrderSide, qty: f64) {
+/// Seeds one working (submitted, unfilled) market order of `qty` on `X.NSE` with the given side.
+fn seed_working(state: &AppState, id: &str, side: OrderSide, qty: f64) {
     state.orders.record(
         Order::new(
             id,
@@ -496,6 +486,25 @@ fn seed(state: &AppState, id: &str, side: OrderSide, qty: f64) {
             chrono::Utc::now(),
         )
         .with_status(OrderStatus::Submitted),
+    );
+}
+
+/// Seeds one filled market order of `qty` on `X.NSE` with the given side: a held position.
+fn seed(state: &AppState, id: &str, side: OrderSide, qty: f64) {
+    let qty = Decimal::from_f64_retain(qty).unwrap_or(dec!(0));
+    state.orders.record(
+        Order::new(
+            id,
+            instrument_id(),
+            side,
+            OrderType::Market,
+            qty,
+            None,
+            TimeInForce::Day,
+            chrono::Utc::now(),
+        )
+        .with_status(OrderStatus::Filled)
+        .with_fill(qty, dec!(100)),
     );
 }
 
@@ -829,7 +838,7 @@ async fn a_refused_row_adds_no_exposure() {
 #[tokio::test]
 async fn close_covers_the_filled_part_of_a_cancelled_partial() {
     let st = state();
-    seed(&st, "seed-1", OrderSide::Buy, 75.0);
+    seed_working(&st, "seed-1", OrderSide::Buy, 75.0);
     assert!(st.orders.apply_fill(
         "seed-1",
         dec!(25.0),
@@ -852,6 +861,374 @@ async fn close_covers_the_filled_part_of_a_cancelled_partial() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].side(), OrderSide::Sell);
     assert_eq!(rows[0].quantity(), dec!(25.0));
+}
+
+// ---- closing orders under a daily-loss halt, the real clock, no interleaving ----
+
+/// A clock a test moves by hand.
+struct TestClock(std::sync::Mutex<chrono::DateTime<chrono::Utc>>);
+
+impl TestClock {
+    fn set(&self, to: chrono::DateTime<chrono::Utc>) {
+        *self.0.lock().unwrap() = to;
+    }
+}
+
+impl WallClock for TestClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// 10:00 UTC (15:30 IST) on 2026-12-`day`.
+fn at(day: u32) -> chrono::DateTime<chrono::Utc> {
+    use chrono::TimeZone;
+    chrono::Utc
+        .with_ymd_and_hms(2026, 12, day, 10, 0, 0)
+        .unwrap()
+}
+
+/// A state on a hand-set clock (day 3), holding a filled long of `held`, with market depth, and
+/// a daily loss at the limit.
+fn lossy_state(held: f64) -> (AppState, std::sync::Arc<TestClock>) {
+    let clock = std::sync::Arc::new(TestClock(std::sync::Mutex::new(at(3))));
+    let st = state().with_clock(clock.clone());
+    if held > 0.0 {
+        seed(&st, "seed-1", OrderSide::Buy, held);
+    }
+    st.advance_market(&[bar(1_000, 101.0)]).unwrap();
+    st.risk_engine.with(|e| {
+        e.limits.max_daily_loss = Some(dec!(100));
+        e.record_pnl(REST_ALGO_ID, dec!(-100), at(3));
+    });
+    (st, clock)
+}
+
+fn keyed(mut body: Value, key: &str) -> Value {
+    body["client_order_id"] = json!(key);
+    body
+}
+
+/// Trips the daily-loss halt with an opening order and checks it was refused.
+async fn trip_daily_loss(st: &AppState, app: &Router) {
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "buy", 25.0, None), "open-1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        st.risk_engine.read(|e| e.global_halt_cause),
+        Some(HaltCause::DailyLoss)
+    );
+}
+
+#[tokio::test]
+async fn daily_loss_halt_refuses_opening_but_lets_the_held_quantity_close() {
+    let (st, _) = lossy_state(25.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+
+    // Opening is refused with the gate's own reason, under the halt's code.
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "buy", 25.0, None), "open-2")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], json!("risk_trading_halted"));
+    assert_eq!(body["error"]["context"]["reason"], json!("global_halted"));
+    let why = body["error"]["context"]["details"]["reason"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("Daily loss"), "{why}");
+
+    // More than is held would open a short: refused.
+    let (status, _) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "sell", 50.0, None), "sell-big")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The held quantity closes.
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "sell", 25.0, None), "sell-ok")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(st.orders.position(&instrument_id()), dec!(0));
+}
+
+#[tokio::test]
+async fn a_second_closing_order_while_the_first_rests_is_refused() {
+    let (st, _) = lossy_state(25.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+
+    // A limit sell far above the market rests unfilled.
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(
+            order("X", "NSE", "sell", 25.0, Some(150.0)),
+            "sell-1",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["status"], json!("accepted"));
+    let (status, _) = call(
+        app,
+        Method::POST,
+        "/orders",
+        Some(keyed(
+            order("X", "NSE", "sell", 25.0, Some(150.0)),
+            "sell-2",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_sell_against_only_an_unfilled_resting_buy_is_refused_under_the_halt() {
+    let (st, _) = lossy_state(0.0);
+    seed_working(&st, "seed-1", OrderSide::Buy, 25.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+    let (status, _) = call(
+        app,
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "sell", 25.0, None), "sell-1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn close_positions_works_under_a_daily_loss_halt() {
+    let (st, _) = lossy_state(50.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+    let (status, body) = call(app, Method::POST, "/positions/close", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = close_orders(&st)
+        .into_iter()
+        .filter(|o| o.order_id().starts_with("close-"))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].side(), OrderSide::Sell);
+    assert_eq!(rows[0].quantity(), dec!(50));
+    assert_eq!(st.orders.position(&instrument_id()), dec!(0));
+}
+
+#[tokio::test]
+async fn nothing_passes_an_operator_halt_not_even_a_close() {
+    let (st, _) = lossy_state(25.0);
+    st.set_trading_state_with_reason(TradingState::Halted, Some("desk"));
+    let app = api_router_with(st.clone());
+    let (status, body) = call(
+        app.clone(),
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "sell", 25.0, None), "sell-1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], json!("risk_trading_halted"));
+    assert_eq!(
+        body["error"]["context"]["details"]["reason"],
+        json!("operator halted trading")
+    );
+    let (status, _) = call(app, Method::POST, "/positions/close", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(st.orders.position(&instrument_id()), dec!(25));
+}
+
+#[tokio::test]
+async fn an_operator_halt_over_a_daily_loss_halt_refuses_a_close() {
+    let (st, _) = lossy_state(25.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+    st.set_trading_state_with_reason(TradingState::Halted, Some("desk"));
+    let (status, _) = call(
+        app,
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "sell", 25.0, None), "sell-1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The gate's day follows the handlers' wall clock, never a quote's event time: a quote dated
+/// tomorrow must not clear today's loss.
+#[tokio::test]
+async fn a_quote_dated_tomorrow_does_not_clear_todays_loss() {
+    let (st, _) = lossy_state(0.0);
+    let live = st.live_quotes().expect("live store").clone();
+    live.put_bar(&bar(2, 100.0));
+    let tomorrow = UnixNanos::from_u64(at(4).timestamp_nanos_opt().unwrap() as u64);
+    live.put_quote(QuoteTick::new(
+        instrument_id(),
+        px(dec!(100.0)),
+        px(dec!(100.0)),
+        qty(dec!(0)),
+        qty(dec!(0)),
+        tomorrow,
+        tomorrow,
+    ));
+    let app = api_router_with(st.clone());
+    for key in ["a", "b"] {
+        let (status, _) = call(
+            app.clone(),
+            Method::POST,
+            "/orders",
+            Some(keyed(order("X", "NSE", "buy", 25.0, None), key)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(!st.risk_engine.status().accepting_orders);
+}
+
+#[tokio::test]
+async fn trading_resumes_by_itself_on_the_next_ist_day() {
+    let (st, clock) = lossy_state(0.0);
+    let app = api_router_with(st.clone());
+    trip_daily_loss(&st, &app).await;
+    clock.set(at(4));
+    let (status, body) = call(
+        app,
+        Method::POST,
+        "/orders",
+        Some(keyed(order("X", "NSE", "buy", 25.0, None), "next-day")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(st.risk_engine.status().accepting_orders);
+}
+
+/// Two closing orders of one account sent together for the whole held quantity: exactly one
+/// passes (the other finds nothing left to close).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_closing_orders_exactly_one_passes() {
+    for round in 0..8 {
+        let st = state().with_trading_state(TradingState::Reducing);
+        seed(&st, "seed-1", OrderSide::Buy, 25.0);
+        st.advance_market(&[bar(1_000, 101.0)]).unwrap();
+        let app = api_router_with(st.clone());
+        let send = |key: String| {
+            let app = app.clone();
+            async move {
+                call(
+                    app,
+                    Method::POST,
+                    "/orders",
+                    Some(keyed(
+                        order("X", "NSE", "sell", 25.0, Some(150.0)),
+                        key.as_str(),
+                    )),
+                )
+                .await
+                .0
+            }
+        };
+        let (a, b) = tokio::join!(
+            tokio::spawn(send(format!("a-{round}"))),
+            tokio::spawn(send(format!("b-{round}")))
+        );
+        let mut statuses = [a.unwrap(), b.unwrap()];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY],
+            "round {round}"
+        );
+    }
+}
+
+/// The same order sent twice at once: both requests wait for the account's submission lock, so
+/// both have already looked for the key and found nothing. It is placed once.
+#[tokio::test]
+async fn one_key_sent_twice_at_once_is_placed_once() {
+    let st = state();
+    st.advance_market(&[bar(1_000, 101.0)]).unwrap();
+    let app = api_router_with(st.clone());
+    let held = st.orders.submission_guard().await;
+    let send = || {
+        let body = keyed(order("X", "NSE", "sell", 25.0, Some(150.0)), "twice");
+        tokio::spawn(call(app.clone(), Method::POST, "/orders", Some(body)))
+    };
+    let (a, b) = (send(), send());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(st.orders.list().is_empty(), "both wait for the lock");
+    drop(held);
+    for sent in [a, b] {
+        let (status, body) = sent.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["order_id"], json!("twice"));
+    }
+    let placed = st
+        .orders
+        .events_after(0, 100)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|e| e.order.status() == OrderStatus::Submitted)
+        .count();
+    assert_eq!(placed, 1, "the order was recorded and submitted once");
+}
+
+/// A close waiting for approval, with the position sold meanwhile, must not open a short.
+#[tokio::test]
+async fn a_queued_close_is_refused_when_the_position_is_gone() {
+    let st = state().with_approval_queue(10);
+    seed(&st, "seed-1", OrderSide::Buy, 25.0);
+    st.advance_market(&[bar(1_000, 101.0)]).unwrap();
+    let app = api_router_with(st.clone());
+    let (status, _) = call(app.clone(), Method::POST, "/positions/close", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = call(app.clone(), Method::GET, "/approvals", None).await;
+    let id = list["data"]["queue"][0]["queue_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    seed(&st, "sold", OrderSide::Sell, 25.0);
+    let uri = format!("/approvals/{id}/approve");
+    let (status, body) = call(app, Method::POST, &uri, None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(st.orders.position(&instrument_id()), dec!(0));
+}
+
+/// The same without a queue: the position is sold while the close waits for the account lock.
+#[tokio::test]
+async fn a_waiting_close_is_refused_when_the_position_is_gone() {
+    let st = state();
+    seed(&st, "seed-1", OrderSide::Buy, 25.0);
+    st.advance_market(&[bar(1_000, 101.0)]).unwrap();
+    let app = api_router_with(st.clone());
+    let held = st.orders.submission_guard().await;
+    let close = tokio::spawn(call(app, Method::POST, "/positions/close", None));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    seed(&st, "sold", OrderSide::Sell, 25.0);
+    drop(held);
+    let (status, body) = close.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(st.orders.position(&instrument_id()), dec!(0));
 }
 
 fn v2(uri: &str) -> String {

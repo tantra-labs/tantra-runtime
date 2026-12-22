@@ -30,6 +30,19 @@ struct QueuedOrder {
     queued_at: Instant,
     status: QueueStatus,
     owner: String,
+    close_only: bool,
+}
+
+/// An order an operator approved, ready for the risk stage.
+#[derive(Clone, Debug)]
+pub struct ApprovedOrder {
+    /// The request as queued.
+    pub request: OrdersRequest,
+    /// The caller that placed it.
+    pub owner: String,
+    /// Whether it may only close a held position ([`ApprovalQueue::enqueue_close`]). The
+    /// position can change while the order waits, so the risk stage must check this again.
+    pub close_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -79,6 +92,26 @@ impl ApprovalQueue {
         request: OrdersRequest,
         owner: &str,
     ) -> Result<usize, ErrorDetail> {
+        self.push(order_id, request, owner, false)
+    }
+
+    /// [`ApprovalQueue::enqueue_owned`] for an order that may only close a held position.
+    pub fn enqueue_close(
+        &self,
+        order_id: OrderId,
+        request: OrdersRequest,
+        owner: &str,
+    ) -> Result<usize, ErrorDetail> {
+        self.push(order_id, request, owner, true)
+    }
+
+    fn push(
+        &self,
+        order_id: OrderId,
+        request: OrdersRequest,
+        owner: &str,
+        close_only: bool,
+    ) -> Result<usize, ErrorDetail> {
         let mut inner = self.lock();
         if inner.items.len() >= inner.max_size {
             return Err(
@@ -97,6 +130,7 @@ impl ApprovalQueue {
             queued_at: Instant::now(),
             status: QueueStatus::Pending,
             owner: owner.to_string(),
+            close_only,
         });
         Ok(position)
     }
@@ -142,6 +176,7 @@ impl ApprovalQueue {
                 queued_at: Instant::now(),
                 status: QueueStatus::Pending,
                 owner: owner.to_string(),
+                close_only: false,
             });
         }
         Ok(positions)
@@ -211,11 +246,12 @@ impl ApprovalQueue {
 
     /// Approve a specific order by queue_id.
     pub fn approve(&self, queue_id: &OrderId) -> Option<OrdersRequest> {
-        self.approve_owned(queue_id).map(|(req, _)| req)
+        self.approve_owned(queue_id).map(|a| a.request)
     }
 
-    /// [`ApprovalQueue::approve`], also returning the owning caller.
-    pub fn approve_owned(&self, queue_id: &OrderId) -> Option<(OrdersRequest, String)> {
+    /// [`ApprovalQueue::approve`], also returning the owning caller and whether the order may
+    /// only close a position.
+    pub fn approve_owned(&self, queue_id: &OrderId) -> Option<ApprovedOrder> {
         let mut inner = self.lock();
         inner
             .items
@@ -223,7 +259,11 @@ impl ApprovalQueue {
             .find(|q| q.id == *queue_id && q.status == QueueStatus::Pending)
             .map(|q| {
                 q.status = QueueStatus::Approved;
-                (q.request.clone(), q.owner.clone())
+                ApprovedOrder {
+                    request: q.request.clone(),
+                    owner: q.owner.clone(),
+                    close_only: q.close_only,
+                }
             })
     }
 

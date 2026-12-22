@@ -1,7 +1,8 @@
 //! `GET` / `PUT /trading-state`: read and change the operator trading state at runtime
 //! (ADR 0018 decision 7). The state is the shared risk gate's global state (ADR 0008 §3.5), so the order gate and
 //! `POST /positions/close` see a change on the next request. Every transition is allowed; a
-//! `PUT` of the current state is a no-op that answers `previous == state`.
+//! `PUT` of the current state is a no-op that answers `previous == state`, except that a halt
+//! on top of the gate's own limit halt is recorded as the operator's (it survives a new day).
 //!
 //! A change is logged through `tracing` and, when [`AppState::with_operator_journal`] set a
 //! path, appended to that NDJSON journal ([`tantra_runtime_engine::runtime::operator_journal`]); the auth audit log
@@ -33,9 +34,8 @@ pub(crate) async fn put_trading_state(
     token: Option<Extension<TokenInfo>>,
     ApiJson(request): ApiJson<TradingStateRequest>,
 ) -> Response {
-    let previous = state.set_trading_state_with_reason(request.state, request.reason.as_deref());
+    let (previous, changed) = state.apply_trading_state(request.state, request.reason.as_deref());
     let reason = request.reason.as_deref().unwrap_or("");
-    let changed = previous != request.state;
     if changed {
         // The halt is already in force in memory; a failed write must not fail the request.
         let at = state.clock.now();

@@ -636,23 +636,43 @@ impl AppState {
         state: TradingState,
         reason: Option<&str>,
     ) -> TradingState {
+        self.apply_trading_state(state, reason).0
+    }
+
+    /// Applies the operator trading state and returns the previous one and whether anything
+    /// changed. A halt requested while the gate holds a limit halt (daily loss or another
+    /// limit) is recorded as the operator's, so a new trading day does not lift it; that counts
+    /// as a change although the state stays `Halted`. A halt requested while already under an
+    /// operator halt changes nothing.
+    pub fn apply_trading_state(
+        &self,
+        state: TradingState,
+        reason: Option<&str>,
+    ) -> (TradingState, bool) {
+        let now = self.clock.now();
         self.risk_engine.with(|e| {
             let previous = match e.global_state {
                 GlobalState::Active => TradingState::Active,
                 GlobalState::ReduceOnly => TradingState::Reducing,
                 GlobalState::Halted { .. } => TradingState::Halted,
             };
-            if previous != state {
+            let mut changed = previous != state;
+            if changed {
                 match state {
-                    TradingState::Halted => e.halt_global(
-                        reason.unwrap_or("operator halted trading"),
-                        chrono::Utc::now(),
-                    ),
+                    TradingState::Halted => {
+                        e.halt_global(reason.unwrap_or("operator halted trading"), now)
+                    }
                     TradingState::Reducing => e.set_reduce_only(),
                     TradingState::Active => e.resume_global(),
                 }
+            } else if state == TradingState::Halted
+                && e.global_halt_cause
+                    .is_some_and(tantra_risk::HaltCause::is_limit)
+            {
+                e.halt_global(reason.unwrap_or("operator halted trading"), now);
+                changed = true;
             }
-            previous
+            (previous, changed)
         })
     }
 

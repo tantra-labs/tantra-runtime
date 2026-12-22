@@ -4,8 +4,9 @@
 //! The handler parses the request body, confirms the instrument exists, then runs the risk
 //! gate: the operator's [`AppState::trading_state`] (default `Active`; seeded via
 //! `AppState::with_trading_state` and changed at runtime by `PUT /trading-state`, read afresh
-//! for every request) is checked first (`Halted` refuses every placement, `Reducing` only those
-//! that reduce the ledger's existing opposite position), then `tantra-mon`'s [`RiskEngine`] runs
+//! for every request) is checked first (`Halted` refuses every placement except, after a
+//! daily-loss halt, one that closes held quantity; `Reducing` only those that close what the
+//! ledger holds filled), then `tantra-mon`'s [`RiskEngine`] runs
 //! its own structural/SEBI/limit checks ([`check_risk`]). Approved orders are recorded in the
 //! write ledger ([`OrderLedger`]) and submitted to the shared paper exchange ([`tantra_runtime_engine::exec::paper_exchange`]);
 //! fills arrive when the market advances ([`AppState::advance_market`]) and move the ledger row
@@ -25,11 +26,11 @@
 //! is not written yet.
 //!
 //! `DELETE /orders/{id}` cannot add exposure, so it is never risk-checked and is allowed in
-//! every state. `POST /positions/close` takes no body: for every instrument with a non-zero
-//! ledger position it generates one market order on the opposite side for the full net quantity
-//! (it can only reduce the position, so it passes the reduce-only state). Those orders take the
-//! same path as `POST /orders` (approval queue when enabled, else the risk stage, then the
-//! ledger), so a halted engine still refuses them.
+//! every state. `POST /positions/close` takes no body: for every instrument it generates one
+//! market order on the opposite side for the filled quantity not already being closed (it can
+//! only reduce the position, so it passes the reduce-only state and the daily-loss halt). Those
+//! orders take the same path as `POST /orders` (approval queue when enabled, else the risk
+//! stage, then the ledger), so an operator halt still refuses them.
 //!
 //! # Rebuilt on this migration, not a rename
 //!
@@ -55,7 +56,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tantra_core::rust_decimal::Decimal;
@@ -65,7 +66,7 @@ use tantra_core::{
 };
 use tantra_ledger::AccountRecord as LedgerAccountRecord;
 use tantra_ledger::OrderRecord as LedgerOrderRecord;
-use tantra_risk::RiskRefusal;
+use tantra_risk::{GlobalState, HaltCause, RiskRefusal};
 use tantra_runtime_api::{
     ErrorCode, ErrorDetail, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
 };
@@ -75,34 +76,45 @@ use crate::market::{ApiQuery, error, failure, success};
 use crate::state::AppState;
 pub use tantra_runtime_engine::exec::order_ledger::*;
 
-/// Whether an order for `side`/`quantity` only reduces `position` (ADR 0018's reduce-only rule
-/// for `TradingState::Reducing`): a flat or same-direction order never reduces; an
-/// opposite-direction order reduces only up to the held size.
-fn reduces_position(position: Decimal, side: OrderSide, quantity: Decimal) -> bool {
-    match side {
-        OrderSide::Buy => position < Decimal::ZERO && quantity <= -position,
-        OrderSide::Sell => position > Decimal::ZERO && quantity <= position,
-    }
+/// Whether an order for `quantity` only closes what is held: positive and no more than the
+/// `closable` quantity on its side ([`OrderLedger::closable`]). Resting orders that have not
+/// filled hold nothing, so they never make an order closing.
+fn is_closing(quantity: Decimal, closable: Decimal) -> bool {
+    quantity > Decimal::ZERO && quantity <= closable
+}
+
+/// What the shared gate says about its own global halt, read together with its state.
+struct GateHalt {
+    /// Why the gate halted, when it is halted.
+    reason: Option<String>,
+    /// What halted it (an operator, or a limit).
+    cause: Option<HaltCause>,
 }
 
 /// The operator trading-state refusal (ADR 0018 rules 1-2), checked before the instrument and
-/// `RiskEngine` rules, or `None` when the order may proceed to them.
+/// `RiskEngine` rules, or `None` when the order may proceed to them. A closing order goes on
+/// under reduce-only, and under a halt the daily-loss limit caused (the gate then decides it
+/// again); no order passes an operator's halt. A limit halt is refused with the gate's own
+/// reason.
 fn state_refusal(
     state: tantra_runtime_api::TradingState,
-    side: OrderSide,
-    quantity: Decimal,
-    position: Decimal,
+    halt: &GateHalt,
+    closing: bool,
 ) -> Option<RiskRefusal> {
     match state {
         tantra_runtime_api::TradingState::Active => None,
-        tantra_runtime_api::TradingState::Halted => Some(RiskRefusal::GlobalHalted {
-            reason: "operator halted trading".to_string(),
-        }),
-        tantra_runtime_api::TradingState::Reducing
-            if reduces_position(position, side, quantity) =>
+        tantra_runtime_api::TradingState::Halted
+            if closing && halt.cause == Some(HaltCause::DailyLoss) =>
         {
             None
         }
+        tantra_runtime_api::TradingState::Halted => Some(RiskRefusal::GlobalHalted {
+            reason: match (&halt.reason, halt.cause) {
+                (Some(reason), Some(cause)) if cause.is_limit() => reason.clone(),
+                _ => "operator halted trading".to_string(),
+            },
+        }),
+        tantra_runtime_api::TradingState::Reducing if closing => None,
         tantra_runtime_api::TradingState::Reducing => Some(RiskRefusal::ReduceOnlyViolation {
             details: "platform is reduce-only; order must reduce an existing opposite position"
                 .to_string(),
@@ -115,9 +127,10 @@ fn state_refusal(
 /// refusal, ADR 0018 rule 3), then the microstructure rules the master carries (lot size, tick
 /// size, and the ADR 0018 price collar against the latest live touch), and finally
 /// `tantra-mon`'s pre-trade [`tantra_risk::RiskEngine`] (structural validation, SEBI
-/// algo-id/OTR, price bands, quantity/notional/loss/rate limits). `now` for the engine is the
-/// instrument's latest quote event time (no wall clock inside the engine call), or the Unix
-/// epoch when there is no quote yet.
+/// algo-id/OTR, price bands, quantity/notional/loss/rate limits). `now` for the gate is the
+/// handlers' wall clock ([`AppState::clock`]), never a quote's time: the gate starts each IST
+/// trading day from it, so a quote dated tomorrow must not clear today's losses. Callers hold
+/// [`OrderLedger::submission_guard`] around this call and the submission that follows it.
 ///
 /// # Reduced scope vs. the pre-migration design
 ///
@@ -135,12 +148,41 @@ async fn check_risk(
     side: OrderSide,
     quantity: Decimal,
     price: Option<Decimal>,
+    close_only: bool,
 ) -> Result<(), ErrorDetail> {
+    let now = state.clock.now();
+    // A new IST day lifts yesterday's limit halt before the state is read.
+    state.risk_engine.roll_to(now);
     // ADR 0018 rules 1-2: the operator trading state is evaluated before anything else, so a
     // halted engine reports why it is closed even for an unknown symbol.
-    let position = ledger.position(instrument_id);
-    if let Some(refusal) = state_refusal(state.trading_state(), side, quantity, position) {
+    let closing = is_closing(quantity, ledger.closable(instrument_id, side));
+    let (trading_state, halt) = state.risk_engine.read(|e| {
+        let (trading_state, reason) = match &e.global_state {
+            GlobalState::Active => (tantra_runtime_api::TradingState::Active, None),
+            GlobalState::ReduceOnly => (tantra_runtime_api::TradingState::Reducing, None),
+            GlobalState::Halted { reason, .. } => (
+                tantra_runtime_api::TradingState::Halted,
+                Some(reason.clone()),
+            ),
+        };
+        (
+            trading_state,
+            GateHalt {
+                reason,
+                cause: e.global_halt_cause,
+            },
+        )
+    });
+    if let Some(refusal) = state_refusal(trading_state, &halt, closing) {
         return Err(refusal_detail(&refusal));
+    }
+    // A close was sized earlier; if the position changed since, it would open a new one.
+    if close_only && !closing {
+        return Err(refusal_detail(&RiskRefusal::ReduceOnlyViolation {
+            details: "the position changed since this close was requested; it would no longer \
+                      only close it"
+                .to_string(),
+        }));
     }
     // ADR 0018 rule 3: an unknown instrument is a risk refusal, not a 404.
     let instrument = match crate::market::master_get(state, instrument_id).await {
@@ -225,16 +267,6 @@ async fn check_risk(
     }
     // The engine's own pre-trade checks (SEBI algo-id/OTR, price bands, quantity/notional/loss
     // and rate limits).
-    let quote = state
-        .quotes
-        .read_quote(instrument_id, None)
-        .await
-        .ok()
-        .flatten();
-    let now = quote
-        .as_ref()
-        .map(|q| q.ts_event().to_datetime())
-        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
     let order_type = match price {
         Some(px) => {
             let valid = Price::try_new(px).map_err(|e| {
@@ -255,9 +287,9 @@ async fn check_risk(
         valid_qty,
         REST_ALGO_ID,
     );
-    // Under ReduceOnly the engine admits only an order the caller attests reduces the held
-    // position (ADR 0008 §3.5).
-    let reducing = reduces_position(position, side, quantity);
+    // The engine admits an order the caller attests only closes held quantity past reduce-only
+    // and past the daily-loss halt (ADR 0008 §3.5).
+    let reducing = closing;
     state.risk_engine.with(|engine| {
         let verdict = if reducing {
             engine.check_order_reducing(&request, now)
@@ -655,11 +687,10 @@ pub(crate) async fn post_orders(
     {
         return failure(StatusCode::CONFLICT, detail);
     }
-    if let Some(existing) = account.orders.get(ledger_id.as_str()) {
-        if let Some(detail) = account.orders.refusal(ledger_id.as_str()) {
-            return failure(StatusCode::UNPROCESSABLE_ENTITY, detail);
-        }
-        return success(order_json(&existing));
+    match first_answer(&account.orders, ledger_id.as_str()) {
+        Some(Ok(existing)) => return success(order_json(&existing)),
+        Some(Err(refused)) => return refused,
+        None => {}
     }
 
     // E5-S4: If approval queue is enabled, enqueue the order and return 202
@@ -686,7 +717,15 @@ pub(crate) async fn post_orders(
         });
     }
 
-    // No approval queue: proceed directly to the risk stage.
+    // No approval queue: proceed directly to the risk stage. The guard keeps a second order of
+    // this account out until this one is recorded and submitted.
+    let _submission = account.orders.submission_guard().await;
+    // The same key may have been placed while this request waited for the guard.
+    match first_answer(&account.orders, ledger_id.as_str()) {
+        Some(Ok(existing)) => return success(order_json(&existing)),
+        Some(Err(refused)) => return refused,
+        None => {}
+    }
     match check_risk(
         &state,
         &account.orders,
@@ -694,6 +733,7 @@ pub(crate) async fn post_orders(
         side,
         quantity,
         price,
+        false,
     )
     .await
     {
@@ -752,6 +792,16 @@ pub(crate) async fn post_orders(
             refuse(&account.orders, record, &detail)
         }
     }
+}
+
+/// The answer already given for `order_id`: its row, or the refusal recorded for it. `None`
+/// for a key the ledger has not seen, so a repeat never places the order twice.
+fn first_answer(ledger: &OrderLedger, order_id: &str) -> Option<Result<Order, Response>> {
+    let existing = ledger.get(order_id)?;
+    Some(match ledger.refusal(order_id) {
+        Some(detail) => Err(failure(StatusCode::UNPROCESSABLE_ENTITY, detail)),
+        None => Ok(existing),
+    })
 }
 
 fn order_json(order: &Order) -> serde_json::Value {
@@ -849,12 +899,15 @@ pub(crate) async fn delete_order(
     success(serde_json::json!({"status": "cancelled"}))
 }
 
-/// `POST /positions/close`: for each instrument with a non-zero ledger position, a market order
-/// on the opposite side for the full net quantity, which can only reduce the position (so it
-/// passes the reduce-only state). Each order takes the `POST /orders` path: held in the approval
-/// queue when one is enabled, else risk checked and recorded; a refusal (for example a halted
-/// engine) is returned as is. A flat ledger generates nothing. The body is not read, so there is
-/// no filter.
+/// `POST /positions/close`: for each instrument with a position, a market order on the closing
+/// side for the quantity actually held (filled) and not already being closed by a working
+/// order ([`OrderLedger::closable`]); an unfilled resting order holds nothing, so it is not
+/// closed here (cancel it). Such an order only reduces the position, so it passes the
+/// reduce-only state and the daily-loss halt. Each order takes the `POST /orders` path: held
+/// in the approval queue when one is enabled, else risk checked and recorded; a refusal (for
+/// example under an operator halt) is returned as is. A close that no longer only closes when
+/// it runs, because the position changed meanwhile, is refused. An instrument with nothing closable
+/// generates nothing. The body is not read, so there is no filter.
 pub(crate) async fn post_close_positions(
     State(state): State<Arc<AppState>>,
     caller: Caller,
@@ -864,8 +917,17 @@ pub(crate) async fn post_close_positions(
         Err(detail) => return crate::market::error(detail),
     };
     let base_len = account.orders.list().len();
-    for (idx, (instrument_id, net)) in account.orders.positions().into_iter().enumerate() {
-        let side = if net > Decimal::ZERO { "sell" } else { "buy" };
+    for (idx, (instrument_id, _net)) in account.orders.positions().into_iter().enumerate() {
+        let (side, closable) = match account.orders.closable(&instrument_id, OrderSide::Sell) {
+            sell if sell > Decimal::ZERO => ("sell", sell),
+            _ => (
+                "buy",
+                account.orders.closable(&instrument_id, OrderSide::Buy),
+            ),
+        };
+        if closable <= Decimal::ZERO {
+            continue;
+        }
         let key = format!(
             "close-{}-{}.{}-{}",
             caller.0,
@@ -877,17 +939,17 @@ pub(crate) async fn post_close_positions(
             instrument_id: Some(instrument_id),
             side: Some(side.to_string()),
             order_type: Some("market".to_string()),
-            qty: Some(net.abs()),
+            qty: Some(closable),
             price: None,
             tif: None,
             client_order_id: Some(key.clone()),
         };
         if let Some(queue) = &state.approval_queue {
-            if let Err(detail) = queue.enqueue_owned(key.clone(), req, &caller.0) {
+            if let Err(detail) = queue.enqueue_close(key.clone(), req, &caller.0) {
                 return failure(StatusCode::TOO_MANY_REQUESTS, detail);
             }
         } else if let Err(response) =
-            gate_and_record(&state, &account, &req, key.clone(), false).await
+            gate_and_record(&state, &account, &req, key.clone(), false, true).await
         {
             return response;
         }
@@ -919,10 +981,11 @@ async fn approve_with(
     state: Arc<AppState>,
     pick: impl FnOnce(
         &tantra_runtime_engine::runtime::approval::ApprovalQueue,
-    ) -> Option<(OrdersRequest, String)>,
+    ) -> Option<tantra_runtime_engine::runtime::approval::ApprovedOrder>,
 ) -> Response {
     if let Some(queue) = &state.approval_queue {
-        if let Some((req, owner)) = pick(queue) {
+        if let Some(approved) = pick(queue) {
+            let req = approved.request;
             // Re-process the approved order through the risk stage BYPASSING the queue. The
             // queued row keeps the caller's idempotency key (ADR 0019 decision 3), so approval
             // records under the same key the client first sent.
@@ -932,7 +995,14 @@ async fn approve_with(
                 .client_order_id
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            post_orders_direct(state.clone(), crate::ApiJson(req), order_id, &owner).await
+            post_orders_direct(
+                state.clone(),
+                req,
+                order_id,
+                &approved.owner,
+                approved.close_only,
+            )
+            .await
         } else {
             failure(
                 StatusCode::NOT_FOUND,
@@ -980,29 +1050,32 @@ pub(crate) async fn post_reject_order_by_id(
 // Internal version of post_orders that bypasses the approval queue (for approved orders)
 async fn post_orders_direct(
     state: Arc<AppState>,
-    crate::ApiJson(req): crate::ApiJson<OrdersRequest>,
+    req: OrdersRequest,
     order_id: OrderId,
     owner: &str,
+    close_only: bool,
 ) -> Response {
     let account = match state.paper_accounts.for_caller(owner) {
         Ok(acct) => acct,
         Err(detail) => return crate::market::error(detail),
     };
     let keyed = req.client_order_id.is_some();
-    match gate_and_record(&state, &account, &req, order_id, keyed).await {
+    match gate_and_record(&state, &account, &req, order_id, keyed, close_only).await {
         Ok(order) => success(order_json(&order)),
         Err(response) => response,
     }
 }
 
 /// Runs the risk stage for `req` and, when approved, records the order in the ledger. With
-/// `record_refusal` a refusal is also recorded as a `Rejected` row (see [`refuse`]).
+/// `record_refusal` a refusal is also recorded as a `Rejected` row (see [`refuse`]). With
+/// `close_only` an order that would do more than close what is held now is refused.
 async fn gate_and_record(
     state: &AppState,
     account: &tantra_runtime_engine::exec::paper_exchange::PaperAccount,
     req: &OrdersRequest,
     order_id: OrderId,
     record_refusal: bool,
+    close_only: bool,
 ) -> Result<Order, Response> {
     let (instrument_id, side, order_type, quantity, price) =
         parse_order(req).map_err(|detail| failure(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
@@ -1012,6 +1085,11 @@ async fn gate_and_record(
     {
         return Err(failure(StatusCode::CONFLICT, detail));
     }
+    // Held until the order is recorded and submitted (see `post_orders`).
+    let _submission = account.orders.submission_guard().await;
+    if let Some(answer) = first_answer(&account.orders, order_id.as_str()) {
+        return answer;
+    }
     match check_risk(
         state,
         &account.orders,
@@ -1019,6 +1097,7 @@ async fn gate_and_record(
         side,
         quantity,
         price,
+        close_only,
     )
     .await
     {

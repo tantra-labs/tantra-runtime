@@ -330,6 +330,10 @@ pub struct OrderLedger {
     /// Bounded, monotonically numbered log of every row change, drained by a gateway through
     /// [`OrderLedger::events_after`] (gap 0055).
     events: Arc<Mutex<OrderEventLog>>,
+    /// Held by a submission from its risk check until the order is handed to the exchange, so
+    /// two orders of one account never read the same position (see
+    /// [`OrderLedger::submission_guard`]).
+    submissions: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Most row-change events a ledger retains; older ones are dropped and a drain that needed
@@ -573,6 +577,43 @@ impl OrderLedger {
     pub fn get(&self, order_id: &str) -> Option<Order> {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.get(order_id).cloned()
+    }
+
+    /// Takes the account's submission lock; hold the guard from before the risk check until the
+    /// order has been recorded and submitted, so a second order cannot be checked against a
+    /// ledger the first has not yet changed. Clones of the ledger share one lock.
+    pub async fn submission_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.submissions).lock_owned().await
+    }
+
+    /// The quantity an order on `side` may close: what is actually held (filled) on the opposite
+    /// side, less what working orders on `side` would already close. A sell closes a filled
+    /// long, a buy a filled short; an unfilled resting order holds nothing. Never negative.
+    pub fn closable(&self, instrument_id: &InstrumentId, side: OrderSide) -> Decimal {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut filled_net = Decimal::ZERO;
+        let mut working = Decimal::ZERO;
+        for order in guard
+            .values()
+            .filter(|o| o.instrument_id() == instrument_id)
+        {
+            let filled = match order.status() {
+                OrderStatus::Filled => order.quantity().max(order.filled_qty()),
+                _ => order.filled_qty(),
+            };
+            match order.side() {
+                OrderSide::Buy => filled_net += filled,
+                OrderSide::Sell => filled_net -= filled,
+            }
+            if order.side() == side {
+                working += (exposure(order) - filled).max(Decimal::ZERO);
+            }
+        }
+        let held = match side {
+            OrderSide::Sell => filled_net.max(Decimal::ZERO),
+            OrderSide::Buy => (-filled_net).max(Decimal::ZERO),
+        };
+        (held - working).max(Decimal::ZERO)
     }
 
     /// Signed position of `instrument_id` implied by the ledger: buys positive, sells negative,

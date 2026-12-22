@@ -8,11 +8,15 @@ use axum::http::{Method, Request, StatusCode};
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
+use tantra_risk::HaltCause;
 use tantra_runtime_api::TradingState;
+use tantra_runtime_engine::runtime::clock::FixedWallClock;
+use tantra_runtime_persistence::{DEFAULT_GATE_ID, Database, RiskSnapshotStore};
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
 use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
+use tantra_runtime_server::orders::REST_ALGO_ID;
 use tantra_runtime_server::{ApiConfig, AppState, api_router_with, api_router_with_config};
 use tower::util::ServiceExt;
 
@@ -375,6 +379,68 @@ async fn a_change_is_journaled_and_a_no_op_is_not() {
     assert!(
         lines[1].get("reason").is_none(),
         "omitted when the request carried none"
+    );
+}
+
+/// The operator's halt on top of the gate's own daily-loss halt is recorded as the operator's:
+/// kept in the gate, persisted and journaled, and a new trading day does not lift it. Saying it
+/// again changes nothing.
+#[tokio::test]
+async fn an_operator_halt_on_a_daily_loss_halt_is_recorded_and_kept() {
+    use chrono::TimeZone;
+    let day3 = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap();
+    let day4 = chrono::Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("operator.ndjson");
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    tantra_runtime_persistence::migrate(&db).await.unwrap();
+    let store = RiskSnapshotStore::new(&db);
+    let st = state()
+        .with_clock(std::sync::Arc::new(FixedWallClock(day3)))
+        .with_risk_snapshots(store.clone())
+        .with_operator_journal(path.clone());
+    st.risk_engine.with(|e| {
+        e.limits.max_daily_loss = Some(dec!(100));
+        e.record_pnl(REST_ALGO_ID, dec!(-100), day3);
+    });
+    let app = api_router_with(st.clone());
+
+    // An opening order trips the daily-loss halt.
+    let (s, body) = call(&app, Method::POST, "/orders", Some(order("buy", "o1"))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        st.risk_engine.read(|e| e.global_halt_cause),
+        Some(HaltCause::DailyLoss)
+    );
+
+    // The operator halts too: the answer keeps its shape, the halt is now the operator's.
+    let (s, body) = put_state(&app, json!({"state": "halted", "reason": "desk"})).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({"state": "halted", "previous": "halted"})
+    );
+    assert_eq!(
+        st.risk_engine.read(|e| e.global_halt_cause),
+        Some(HaltCause::Operator)
+    );
+    let lines = journal(&path);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["reason"], json!("desk"));
+    let persisted = store.load(DEFAULT_GATE_ID).await.unwrap().unwrap();
+    assert_eq!(persisted.global_halt_cause, Some(HaltCause::Operator));
+
+    // The same halt again is a no-op: nothing more is journaled.
+    let (s, _) = put_state(&app, json!({"state": "halted", "reason": "desk"})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(journal(&path).len(), 1);
+
+    // A new trading day does not lift it.
+    st.risk_engine.roll_to(day4);
+    assert_eq!(st.trading_state(), TradingState::Halted);
+    assert_eq!(
+        st.risk_engine.read(|e| e.global_halt_cause),
+        Some(HaltCause::Operator)
     );
 }
 

@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_risk::{GlobalState, RestoreScope};
 use tantra_runtime_api::TradingState;
+use tantra_runtime_engine::runtime::clock::FixedWallClock;
 use tantra_runtime_persistence::{Database, RiskSnapshotStore};
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
 use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
-use tantra_runtime_server::risk_persistence::restore_scope;
+use tantra_runtime_server::risk_persistence::spawn_risk_snapshotter;
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
@@ -169,22 +170,53 @@ async fn restore_without_store_or_snapshot_is_none() {
     assert_eq!(empty.restore_risk_snapshot(at(10, 3)).await.unwrap(), None);
 }
 
-#[test]
-fn restore_scope_changes_at_ist_midnight() {
+/// The scope a snapshot taken at `taken` gets when restored at `now`, through the store.
+async fn restored_scope(taken: DateTime<Utc>, now: DateTime<Utc>) -> Option<RestoreScope> {
+    let store = store().await;
+    let a = state().with_risk_snapshots(store.clone());
+    a.persist_risk_snapshot(taken).await.unwrap();
+    let b = state().with_risk_snapshots(store);
+    b.restore_risk_snapshot(now).await.unwrap()
+}
+
+#[tokio::test]
+async fn restore_scope_changes_at_ist_midnight() {
     let utc = |h, m, s| Utc.with_ymd_and_hms(2026, 12, 3, h, m, s).unwrap();
     // 18:30:00Z is 00:00 IST the next day.
     assert_eq!(
-        restore_scope(utc(18, 29, 59), utc(18, 30, 0)),
-        RestoreScope::HaltsOnly
+        restored_scope(utc(18, 29, 59), utc(18, 30, 0)).await,
+        Some(RestoreScope::HaltsOnly)
     );
     assert_eq!(
-        restore_scope(utc(18, 30, 0), utc(23, 0, 0)),
-        RestoreScope::Full
+        restored_scope(utc(18, 30, 0), utc(23, 0, 0)).await,
+        Some(RestoreScope::Full)
     );
     assert_eq!(
-        restore_scope(utc(3, 0, 0), utc(18, 29, 59)),
-        RestoreScope::Full
+        restored_scope(utc(3, 0, 0), utc(18, 29, 59)).await,
+        Some(RestoreScope::Full)
     );
+}
+
+/// With the clock already on the next IST day, the snapshotter rolls the gate by itself: the
+/// day's limit halt and loss are gone with no order sent.
+#[tokio::test]
+async fn the_snapshotter_rolls_the_day_without_an_order() {
+    let s = state().with_clock(std::sync::Arc::new(FixedWallClock(at(10, 4))));
+    s.risk_engine.with(|e| {
+        e.limits.max_daily_loss = Some(dec!(50));
+        e.record_pnl("x", dec!(-50), at(10, 3));
+        e.halt_global_for_breach("loss", at(10, 3));
+    });
+    assert!(!s.risk_engine.status().accepting_orders);
+
+    let snapshotter = spawn_risk_snapshotter(s.clone(), std::time::Duration::from_millis(10));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !s.risk_engine.status().accepting_orders && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    snapshotter.stop().await;
+    assert!(s.risk_engine.status().accepting_orders);
+    assert_eq!(s.risk_engine.read(|e| e.daily_loss), dec!(0));
 }
 
 #[tokio::test]
