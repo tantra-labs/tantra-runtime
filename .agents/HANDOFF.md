@@ -3,7 +3,13 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: plan 0018 phase E (operator state across replicas); plan 0018 and gap 0021 closed, 2026-12-22
+## Latest Batch: PostgreSQL suite (gap 0060 closed), 2026-12-22
+
+- `scripts/test-postgres.sh` (no arguments = every persistence test binary) starts a throwaway podman `postgres:17-alpine` on 127.0.0.1:55432, sets `TANTRA_TEST_DATABASE_URL`, runs the binaries one at a time and removes the container. `tests/support::test_db()` gives each test its own schema; without the variable the tests stay on in-memory SQLite.
+- Fixed: decimals bound as text into PostgreSQL `numeric` columns (orders, fills, positions, decisions) now go through `numeric_param` (cast on PostgreSQL only; a shared `CAST AS NUMERIC` turned SQLite money into floats and was reverted in `7e36f3d`); `numeric` read as text; scale leaking into an error message; session token columns INT4 vs i64. Stale `1..=18` migration asserts (4 binaries had been failing on SQLite). Commits `44eac55`, `7e36f3d`, `1fcaf91`, `7090bdd`.
+- Run: PostgreSQL 17.12, 25 binaries / 136 tests, twice by the agent and once on review; SQLite for each converted binary; clippy; `make check`; `make prod`. Not run: server boot with a PostgreSQL URL; gap 0064 item 4.
+
+## Prior batch: plan 0018 phase E (operator state across replicas); plan 0018 and gap 0021 closed, 2026-12-22
 
 - `8f3b61e`: migration 021 `trading_state_events`; every `PUT /trading-state` is applied locally and appended (also a no-op); each replica applies other replicas' events on its 5 s snapshotter tick (own origin skipped); the cursor is read at boot before the snapshot restore, so old events are not replayed; retention prunes events older than 30 days (newest kept). Review fixes `744648b`: while a replica holds its own limit halt, remote changes are deferred (newest wins) and applied once the halt lifts, so a remote halt plus resume cannot lift a breached daily-loss halt; a local PUT drops the deferred intent; pages per tick capped.
 - Run: `trading_state_events_tests` (4), `migrations_tests` (4), `trading_state_replicas_tests` (9), `trading_state` (19), `retention_tests` (4), `orders_risk` (41), `risk_gate_shared` (10); clippy; `make check`; `make prod`. Not run: PostgreSQL (gap 0060, root plan 0027 step 5 next).
