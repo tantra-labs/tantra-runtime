@@ -1,13 +1,20 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-12-21 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: exact quotes and trades, 2026-12-21
+## Latest Batch: daily-loss limit, plan 0017 (gap 0059 closed), 2026-12-22
 
-- `1d46dd5` (`tantra-market` plan 0009): no f64 quote or trade conversion is left; only `Instrument` data is f64 (gap 0024). `expected_price` in a price-collar error is a decimal string.
-- Not run, changed only for the new types (lint compiles them): server test binaries `bar_pump`, `market_data`, `options_chain`, `portfolio_rebalance`, `portfolio_risk`, `portfolio_risk_series_http`, `portfolio_valuation`, `rest_backtest_l2`, `rest_backtest_l2_parquet`, `strategy_loop`, `ticks_tests`.
-- Next: plan 0017 (daily loss and day rollover).
+- **Engine** (`7e44fe7`): one `LossReporter` shared by all live accounts reports each committed fill's realized result to the gate; a rebuild adds up today's (IST) losses from every account's event log and only ever raises the gate. After an uncertain write the portfolio actor rebuilds at once.
+- **Server** (`baa4aef`): the order route gives the gate the server clock; after a daily-loss halt an order that only closes filled, held quantity passes (`OrderLedger::closable`); one async lock per account covers check, record and submit; `/positions/close` orders are close-only, also through the approval queue; an operator halt over a limit halt becomes the operator's; the snapshotter rolls the day.
+- **Live exits** (`a8fa3d6`, `c5471d3`): after a daily-loss refusal the risk actor checks the order against the broker's order book and positions (`ExitCheck`, implemented by `AccountRouter`), less every order still awaiting its ack; the router lets an order through a daily-loss halt only when it fits. `tantra-exec` `RiskGatedExecutor` does the same (`3560a60`); nothing uses it in production.
+- Leftovers: gap 0062. Under an operator halt or an order-to-trade halt nothing but cancels passes.
+- Not run (changed paths are compiled by lint): server test binaries `orders_gateway`, `dispatch`, `route_registry`, `malformed_bodies`, `profile`, `bar_ingest`, `bootstrap`, `chat_remaining_t7_tests`, `live_execution_serve`.
+- Next: root plan 0027 step 2 (gap 0031).
+
+## Prior batch: exact quotes and trades, 2026-12-21
+
+- `1d46dd5` (`tantra-market` plan 0009): no f64 quote or trade conversion is left. Not run: `bar_pump`, `market_data`, `options_chain`, `portfolio_rebalance`, `portfolio_risk`, `portfolio_risk_series_http`, `portfolio_valuation`, `rest_backtest_l2`, `rest_backtest_l2_parquet`, `strategy_loop`, `ticks_tests`.
 
 ## Prior batch: gap 0058 (d) trade journal and fee entries, 2026-12-21
 
