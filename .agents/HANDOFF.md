@@ -3,12 +3,17 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: synthetic OCO stops (gap 0031 closed), 2026-12-22
+## Latest Batch: plan 0018 phases A and B (durable idempotency keys), 2026-12-22
+
+- With `TANTRA_DATABASE_URL`, each REST idempotency key is claimed in `order_ledger` (migration 020) before its order reaches the paper venue, and its outcome is saved before the reply. A retry after a restart, or on another replica, replays the first answer. A store failure is a 503 with nothing submitted. Rows are restored at boot (failure stops boot; open paper rows become `Cancelled`), and a 1 s writer saves later status changes. Commits: `18a6633`, `4b0dfc2`, `0cbde80`, `813eaef` (review fixes). Known limits: plan 0018 §6.
+- Run: `order_ledger_tests` (6), `migrations_tests` (4), `approvals_tests` (3), `orders_restart_tests` (6), `order_ledger_restore_tests` (6), `orders_risk` (41), `orders_basket` (10), `orders_exec` (7), `v2_canonical` (5), `trading_state` (19); clippy on engine, persistence and server; `make check`; `make prod`. Not run: the Postgres side of migration 020 (gap 0060).
+- Next: plan 0018 phase C (durable approval queue), then D (retention, bounded gateway maps) and E (halts across replicas).
+
+## Prior batch: synthetic OCO stops (gap 0031 closed), 2026-12-22
 
 - `52724ac` (root plan 0027 step 2): after a partial target fill `SyntheticOco` cancels the old stop, then submits one for the runner (never two resting); a failed cancel or submit reports `OcoAction::StopUnprotected` and later bars and trails flush queued cancels (`stale_order_ids`) and arm the missing stop. `reconcile(ts)` uses `BrokerAdapter::open_orders` (paper venue; Zerodha live through `fetch_order_book`; provider `tantra-exec` `923eef9`): drops gone ids, cancels orphan stops, adopts a lost-ack stop, flags a vanished stop (`stop_missing`, `resolve_missing_stop`). Typed `OcoError`.
 - Run: `strategy_synthetic_oco_tests` (31), `strategy_dispatch_tests` (7), `strategy_zerodha_wire_tests` (8), `backtest_backtest_paper_parity_tests` (1); clippy engine+server; `make check`; `make prod`. `Dispatcher` has no production caller; no real broker exercised.
 - Filed gap 0063 (consumer of `tantra-exec` 0019, closed): seed the algo id after a restart (`ReconcilingStream::seed_algo_id`), mark fills tagged `EventSource::ReconciledEstimate`, trade book for brokers other than Zerodha. Runtime compiles against the new exec API.
-- Next: root plan 0027 step 3 leftovers (gap 0063) or step 4 (gap 0021).
 
 ## Prior batch: daily-loss limit, plan 0017 (gap 0059 closed), 2026-12-22
 

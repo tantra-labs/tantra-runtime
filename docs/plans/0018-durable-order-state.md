@@ -1,6 +1,6 @@
 # 0018 — Order idempotency, approvals and execution maps survive a restart
 
-**Status**: Ready for Implementation (2026-12-22), root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
+**Status**: In Progress (2026-12-22): phases A and B done (§6); C next, root plan 0027 step 4 · closes gap [0021](../gaps/0021-durable-trading-state.md)
 **Scope**: `tantra-runtime-persistence`, `tantra-runtime-engine` (`exec/order_ledger.rs`, `exec/paper_exchange.rs`, `runtime/approval.rs`), `tantra-runtime-server` (`orders.rs`, `state.rs`, `bootstrap.rs`, `risk_persistence.rs`)
 
 ## 0. Executive Summary & Objective
@@ -149,3 +149,18 @@ Each phase is one subagent and one or more commits, and ends with the gates in �
 - A daily-loss limit shared across replicas: new gap, filed in phase E.
 - `strategy_loops` and `chat_sessions` (§1).
 - Postgres `LISTEN/NOTIFY`: polling on the existing 5-second tick is enough here.
+
+## 6. Progress
+
+| Phase | Commits | Notes |
+|---|---|---|
+| A | `18a6633` | Migration 020, `OrderLedgerRepository`, `SqlxOrderLedgerStore` |
+| B | `4b0dfc2` (restore, writer), `0cbde80` (claim before submit; `post_orders` now places through `gate_and_record`), `813eaef` (review fixes) | Stored orders use an exact-decimal shape (`Order::to_stored_json`), not the lossy REST `Serialize`. The REST path is always the paper venue, so restore always cancels open rows. The writer stops last at shutdown and starts after the rows present at spawn. The store never reopens a finished row. A refusal the store cannot record is a 503 |
+
+Known limits of B (review, 2026-12-22):
+
+- After a 503, the key stays claimed in memory, so another owner gets 409 for it until a restart. The same owner can retry.
+- If the claim's INSERT commits but the driver reports an error, a retry replays a row that was never submitted. On the paper venue, the next restart cancels it.
+- Restored open rows become `Cancelled` with no reason text: `Order` has no reason setter for cancels.
+- Basket legs are checked against the store only when each leg is approved, not when the basket is staged.
+- No test yet for two concurrent requests with the same key (one replica, or two replicas racing).
