@@ -3,11 +3,16 @@
 **Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: plan 0018 phase D (retention, bounded gateway maps), 2026-12-22
+## Latest Batch: plan 0018 phase E (operator state across replicas); plan 0018 and gap 0021 closed, 2026-12-22
+
+- `8f3b61e`: migration 021 `trading_state_events`; every `PUT /trading-state` is applied locally and appended (also a no-op); each replica applies other replicas' events on its 5 s snapshotter tick (own origin skipped); the cursor is read at boot before the snapshot restore, so old events are not replayed; retention prunes events older than 30 days (newest kept). Review fixes `744648b`: while a replica holds its own limit halt, remote changes are deferred (newest wins) and applied once the halt lifts, so a remote halt plus resume cannot lift a breached daily-loss halt; a local PUT drops the deferred intent; pages per tick capped.
+- Run: `trading_state_events_tests` (4), `migrations_tests` (4), `trading_state_replicas_tests` (9), `trading_state` (19), `retention_tests` (4), `orders_risk` (41), `risk_gate_shared` (10); clippy; `make check`; `make prod`. Not run: PostgreSQL (gap 0060, root plan 0027 step 5 next).
+- Closed gap 0021 and plan 0018. Filed 0064 (limits per replica, Postgres event commit order, deferred intent in memory) and 0065 (leftovers: filled rows in memory, positions from old fills after restart, claimed key after 503, and others).
+
+## Prior batch: plan 0018 phase D (retention, bounded gateway maps), 2026-12-22
 
 - `c92b5a2`: `retention_pass` every 10 min expires approvals, purges decided approvals, prunes terminal `order_ledger` and live OMS rows older than 30 days, and drops finished unfilled rows (and their claimed keys) from memory; filled rows stay in memory (positions are summed from them). `ExecGateway` id maps and fill totals are dropped once an order is finished. Known limits: plan 0018 §6.
 - Run: `order_ledger_retention_tests` (2), `order_ledger_closable_tests` (10), `paper_account_owner_tests` (2), `retention_tests` (4), `approvals_restart_tests` (7), `orders_restart_tests` (6), `order_ledger_restore_tests` (6), `orders_gateway` (2), `orders_risk` (41), `orders_exec` (7), `approvals_tests` (4); clippy; `make check`; `make prod`.
-- Next: plan 0018 phase E (operator trading state across replicas).
 
 ## Prior batch: plan 0018 phase C (durable approvals), 2026-12-22
 

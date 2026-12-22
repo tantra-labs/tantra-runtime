@@ -7,7 +7,7 @@
 
 The engine half of `tantra-runtime` (actor pipeline, strategy dispatch, jobs, persistence, backtest, enhancer) works in the happy path but has structural weaknesses on the live-trading path: the supervisor does not restart anything, the risk actor blocks its own kill switch behind broker acks, the strategy crate links a concrete broker with a nested runtime and leaks tokens through `Debug`, synthetic OCO trailing can leave a position without a stop, and the jobs registry and audit ledger cannot support more than one process. This plan sequences the fixes in three phases: safety-critical quick fixes, structural unification, then deployment readiness.
 
-Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors, P4.2 WalkForward/MonteCarlo de-duplication) are referenced, not duplicated. REST/API-side findings live in sibling plan [0012](0012-api-design-review-2026-11.md); that plan owns durable trading state and observability as gaps [0021](../gaps/0021-durable-trading-state.md) and [0022](../gaps/0022-observability-health-readiness.md), which this plan only references. Evidence paths in this plan are repo-relative.
+Non-goals: items already owned by root plan 0019 (for example P3.3 typed errors, P4.2 WalkForward/MonteCarlo de-duplication) are referenced, not duplicated. REST/API-side findings live in sibling plan [0012](0012-api-design-review-2026-11.md); that plan owns durable trading state and observability as gaps 0021 (closed 2026-12-22, plan 0018) and [0022](../gaps/0022-observability-health-readiness.md), which this plan only references. Evidence paths in this plan are repo-relative.
 
 ## 1. Context & Gaps Covered
 
@@ -30,7 +30,7 @@ Plan-only items (no standalone gap doc):
 - R2 — Enhancer duplicates DSR/PBO with `f64` re-implementations — `crates/tantra-runtime-backtest/src/enhancer/overfitting_guardrails.rs:11,101` vs `tantra-core/src/analytics/pbo.rs:1` and `tantra-agent/crates/tantra-agent-analytics/src/{dsr,pbo}.rs`; GA/Odysseus in `crates/tantra-runtime-backtest/src/enhancer/{ga_optimizer,odysseus}.rs` vs `tantra-agent/crates/tantra-agent-genetic`; global rayon pool at `ga_optimizer.rs:5`/`odysseus.rs:18` is not bounded by `BoundedWorkerPool` (`crates/tantra-runtime-jobs/src/pool.rs:102`).
 - R3 — Process config split — default root `"data/catalog"` is CWD-relative at `crates/tantra-runtime-strategy/src/config/mod.rs:46`; `std::env::var("TANTRA_DATA_DIR")` inside the library at `crates/tantra-runtime-backtest/src/calendar.rs:390`; `BacktestRunConfig` (`crates/tantra-runtime-strategy/src/config/mod.rs:20`) covers only a run.
 - R4 — `tantra-runtime-testing` is a normal dependency of the facade — `crates/tantra-runtime/Cargo.toml` `[dependencies]` and `crates/tantra-runtime/src/lib.rs:16` (`pub use tantra_runtime_testing as testing;`).
-- R5 — Durable trading state (approvals, halts, jobs, run records) is filed as gap [0021](../gaps/0021-durable-trading-state.md); `/metrics`, health and drain as gap [0022](../gaps/0022-observability-health-readiness.md). Engine-side work in those gaps is scheduled in Phase C below.
+- R5 — Durable trading state (approvals, halts, jobs, run records) is filed as gap 0021 (closed 2026-12-22, plan 0018); `/metrics`, health and drain as gap [0022](../gaps/0022-observability-health-readiness.md). Engine-side work in those gaps is scheduled in Phase C below.
 
 ## 2. Component Specifications & Phases
 
