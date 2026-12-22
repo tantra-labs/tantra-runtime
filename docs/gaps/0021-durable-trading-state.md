@@ -2,7 +2,7 @@
 
 **Status**: partially closed 2026-12-09; open items below.
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
-**Plan**: [0012](../plans/0012-api-design-review-2026-11.md)
+**Plan**: [0012](../plans/0012-api-design-review-2026-11.md) · implementation: [0018](../plans/0018-durable-order-state.md) (2026-12-22)
 
 ## Done
 
