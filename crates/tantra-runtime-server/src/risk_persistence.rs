@@ -106,6 +106,8 @@ pub fn spawn_risk_snapshotter(state: AppState, interval: Duration) -> RiskSnapsh
             let now = state.clock.now();
             // A new IST day clears the gate's day-scoped state with no order needed.
             state.risk_engine.roll_to(now);
+            // A limit halt the roll lifted releases the remote intent deferred behind it.
+            crate::trading_state::apply_pending_remote_trading_state(&state).await;
             let current = normalized(state.risk_engine.snapshot(now));
             if last.as_ref() != Some(&current) {
                 match state.persist_risk_snapshot(now).await {

@@ -17,7 +17,8 @@ use tantra_runtime_server::market_feed::wire::{
 };
 use tantra_runtime_server::market_feed::{ColumnarSliceBuilder, Dataset, DatasetReader};
 use tantra_runtime_server::{
-    AppState, api_router_with, apply_remote_trading_state, init_trading_state_cursor,
+    AppState, api_router_with, apply_pending_remote_trading_state, apply_remote_trading_state,
+    init_trading_state_cursor,
 };
 use tower::util::ServiceExt;
 
@@ -192,4 +193,75 @@ async fn a_failing_store_does_not_fail_the_put() {
     assert_eq!(put(&a, "halted").await, StatusCode::OK);
     assert_eq!(current(&a).await, "halted");
     assert_eq!(apply_remote_trading_state(&a).await, 0);
+}
+
+fn limit_halt(state: &AppState) {
+    let now = state.clock.now();
+    state.risk_engine.with(|e| {
+        e.halt_global("daily loss limit", now);
+        e.global_halt_cause = Some(tantra_risk::HaltCause::DailyLoss);
+    });
+}
+
+fn cause(state: &AppState) -> Option<tantra_risk::HaltCause> {
+    state.risk_engine.read(|e| e.global_halt_cause)
+}
+
+#[tokio::test]
+async fn a_remote_resume_never_lifts_a_local_limit_halt() {
+    let db = db().await;
+    let (a, b) = (replica(&db), replica(&db));
+    limit_halt(&b);
+    // A is already active: the PUT is a no-op there but is still appended.
+    assert_eq!(put(&a, "active").await, StatusCode::OK);
+    assert_eq!(put(&a, "reducing").await, StatusCode::OK);
+    assert_eq!(apply_remote_trading_state(&b).await, 0);
+    assert_eq!(current(&b).await, "halted");
+    assert_eq!(cause(&b), Some(tantra_risk::HaltCause::DailyLoss));
+}
+
+#[tokio::test]
+async fn a_remote_halt_then_resume_keeps_the_local_limit_halt() {
+    let db = db().await;
+    let (a, b) = (replica(&db), replica(&db));
+    limit_halt(&b);
+    assert_eq!(put(&a, "halted").await, StatusCode::OK);
+    assert_eq!(put(&a, "active").await, StatusCode::OK);
+    assert_eq!(apply_remote_trading_state(&b).await, 0);
+    assert_eq!(current(&b).await, "halted");
+    assert_eq!(cause(&b), Some(tantra_risk::HaltCause::DailyLoss));
+    // Still under the limit halt: the deferred intent waits.
+    assert!(!apply_pending_remote_trading_state(&b).await);
+    assert_eq!(cause(&b), Some(tantra_risk::HaltCause::DailyLoss));
+}
+
+#[tokio::test]
+async fn a_deferred_remote_halt_applies_once_the_limit_halt_lifts() {
+    let db = db().await;
+    let (a, b) = (replica(&db), replica(&db));
+    limit_halt(&b);
+    assert_eq!(put(&a, "halted").await, StatusCode::OK);
+    assert_eq!(apply_remote_trading_state(&b).await, 0);
+    // The IST day rolls over and the limit halt lifts.
+    b.risk_engine.with(|e| e.resume_global());
+    assert_eq!(current(&b).await, "active");
+    assert!(apply_pending_remote_trading_state(&b).await);
+    assert_eq!(current(&b).await, "halted");
+    assert_eq!(cause(&b), Some(tantra_risk::HaltCause::Operator));
+    // Applied once.
+    assert!(!apply_pending_remote_trading_state(&b).await);
+}
+
+#[tokio::test]
+async fn a_local_put_drops_the_deferred_remote_intent() {
+    let db = db().await;
+    let (a, b) = (replica(&db), replica(&db));
+    limit_halt(&b);
+    assert_eq!(put(&a, "halted").await, StatusCode::OK);
+    assert_eq!(apply_remote_trading_state(&b).await, 0);
+    // B's own operator resumes B; the remote halt deferred earlier must not come back.
+    assert_eq!(put(&b, "active").await, StatusCode::OK);
+    assert_eq!(current(&b).await, "active");
+    assert!(!apply_pending_remote_trading_state(&b).await);
+    assert_eq!(current(&b).await, "active");
 }

@@ -750,6 +750,12 @@ pub async fn prepare_server_with_database(
                 tantra_runtime_persistence::SqlxTradingStateEventStore::new(&db),
             ))
             .with_database(db.clone());
+        // The event cursor is read before the restore: events up to it are part of the
+        // snapshot and are never replayed; one written during the restore is applied on the
+        // first tick (applying a state already in force changes nothing).
+        crate::trading_state::init_trading_state_cursor(&state)
+            .await
+            .context("reading the trading-state event cursor")?;
         // Restore the shared risk gate (ADR 0008): limits and the configured trading state
         // are already set, so the restore can only tighten. A corrupt snapshot fails boot
         // (fail closed).
@@ -758,10 +764,6 @@ pub async fn prepare_server_with_database(
             .await
             .context("restoring persisted risk gate state")?;
         tracing::info!(?scope, "restored persisted risk gate state");
-        // Older operator events are already part of the restored state: never replay them.
-        crate::trading_state::init_trading_state_cursor(&state)
-            .await
-            .context("reading the trading-state event cursor")?;
         // The REST `ExecGateway` is always the in-process paper exchange (live execution runs
         // beside it on its own gateway), so a restart loses every working paper order.
         let restored = crate::order_persistence::restore_order_ledger(&state, true)

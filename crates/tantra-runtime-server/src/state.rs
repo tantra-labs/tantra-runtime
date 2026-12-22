@@ -130,6 +130,9 @@ impl LoopSessionStore {
     }
 }
 
+/// A remote operator state deferred behind a local limit halt: (state, reason, origin replica).
+pub(crate) type PendingRemoteState = (TradingState, Option<String>, String);
+
 /// App state for REST API.
 #[derive(Clone)]
 pub struct AppState {
@@ -208,6 +211,9 @@ pub struct AppState {
     pub(crate) replica_id: Arc<str>,
     /// Highest trading-state event id this replica has seen.
     pub(crate) trading_state_cursor: Arc<std::sync::atomic::AtomicI64>,
+    /// The newest operator state another replica asked for while this replica held its own
+    /// limit halt (state, reason, origin); applied once that halt lifts (gap 0064).
+    pub(crate) pending_remote_state: Arc<std::sync::Mutex<Option<PendingRemoteState>>>,
     /// Serializes snapshot-then-save so an older snapshot can never be written after a newer
     /// one (a stale save would otherwise overwrite a just-persisted halt).
     pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
@@ -342,6 +348,7 @@ impl AppState {
             trading_state_events: None,
             replica_id: Arc::from(uuid::Uuid::new_v4().to_string()),
             trading_state_cursor: Arc::default(),
+            pending_remote_state: Arc::default(),
             risk_persist_lock: Arc::default(),
             compute: crate::limits::ComputePool::default(),
             clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),

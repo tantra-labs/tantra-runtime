@@ -38,6 +38,11 @@ pub(crate) async fn put_trading_state(
     token: Option<Extension<TokenInfo>>,
     ApiJson(request): ApiJson<TradingStateRequest>,
 ) -> Response {
+    // This replica's operator decides here: drop any remote intent deferred behind a limit halt.
+    *state
+        .pending_remote_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     let (previous, changed) = state.apply_trading_state(request.state, request.reason.as_deref());
     let reason = request.reason.as_deref().unwrap_or("");
     // Every request is logged, also a no-op, so the intent reaches replicas whose state differs.
@@ -90,6 +95,43 @@ pub(crate) async fn put_trading_state(
 }
 
 const EVENT_PAGE: u32 = 100;
+/// Most event pages one call reads, so a burst of PUTs cannot hold a snapshotter tick.
+const MAX_PAGES_PER_CALL: usize = 10;
+
+/// True while this replica holds its own daily-loss or order-to-trade halt.
+fn limit_halted(state: &AppState) -> bool {
+    state.risk_engine.read(|e| {
+        e.global_halt_cause
+            .is_some_and(tantra_risk::HaltCause::is_limit)
+    })
+}
+
+/// Logs a state change another replica caused and appends it to the operator journal.
+async fn record_remote_change(
+    state: &AppState,
+    previous: TradingState,
+    to: TradingState,
+    reason: Option<String>,
+    origin: &str,
+) {
+    let at = state.clock.now();
+    info!(from = ?previous, to = ?to, origin = %origin, "trading state changed by another replica");
+    if let Some(path) = &state.operator_journal {
+        let path = path.clone();
+        let actor = format!("replica:{origin}");
+        let _ = tokio::task::spawn_blocking(move || {
+            tantra_runtime_engine::runtime::operator_journal::record_change(
+                &path,
+                at,
+                previous,
+                to,
+                reason.as_deref(),
+                Some(actor.as_str()),
+            );
+        })
+        .await;
+    }
+}
 
 fn state_name(state: TradingState) -> &'static str {
     match state {
@@ -130,7 +172,7 @@ pub async fn apply_remote_trading_state(state: &AppState) -> usize {
         return 0;
     };
     let mut applied = 0;
-    loop {
+    for _ in 0..MAX_PAGES_PER_CALL {
         let cursor = state.trading_state_cursor.load(Ordering::SeqCst);
         let page = match store.after(cursor, EVENT_PAGE).await {
             Ok(page) => page,
@@ -149,32 +191,50 @@ pub async fn apply_remote_trading_state(state: &AppState) -> usize {
                 tracing::warn!(id = event.id, state = %event.state, "unknown trading state in event");
                 continue;
             };
+            // Limits are counted per replica (gap 0064). While this replica holds its own limit
+            // halt, another replica's change is deferred, not applied: a remote halt would turn
+            // the limit halt into an operator halt that a later remote resume could lift with
+            // the loss still breached. The newest deferred intent applies once the halt lifts.
+            if limit_halted(state) {
+                info!(id = event.id, to = ?to, origin = %event.origin, "remote trading-state change deferred: local limit halt");
+                *state
+                    .pending_remote_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((to, event.reason.clone(), event.origin.clone()));
+                continue;
+            }
             let (previous, changed) = state.apply_trading_state(to, event.reason.as_deref());
             if !changed {
                 continue;
             }
             applied += 1;
-            let at = state.clock.now();
-            info!(from = ?previous, to = ?to, origin = %event.origin, "trading state changed by another replica");
-            if let Some(path) = &state.operator_journal {
-                let path = path.clone();
-                let actor = format!("replica:{}", event.origin);
-                let why = event.reason.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    tantra_runtime_engine::runtime::operator_journal::record_change(
-                        &path,
-                        at,
-                        previous,
-                        to,
-                        why.as_deref(),
-                        Some(actor.as_str()),
-                    );
-                })
-                .await;
-            }
+            record_remote_change(state, previous, to, event.reason.clone(), &event.origin).await;
         }
         if !full {
             return applied;
         }
     }
+    applied
+}
+
+/// Applies the remote intent deferred behind this replica's limit halt once that halt has
+/// lifted (for example by the IST day rolling over); returns whether the state changed.
+pub async fn apply_pending_remote_trading_state(state: &AppState) -> bool {
+    if limit_halted(state) {
+        return false;
+    }
+    let pending = state
+        .pending_remote_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let Some((to, reason, origin)) = pending else {
+        return false;
+    };
+    let (previous, changed) = state.apply_trading_state(to, reason.as_deref());
+    if changed {
+        record_remote_change(state, previous, to, reason, &origin).await;
+    }
+    changed
 }
