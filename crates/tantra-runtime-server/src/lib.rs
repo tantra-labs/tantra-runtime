@@ -156,6 +156,7 @@ pub use tantra_runtime_persistence::portfolios::{
     PortfolioRepository, SqlxPortfolioStore,
 };
 pub use tool_runtime::ToolRuntime;
+pub use trading_state::{apply_remote_trading_state, init_trading_state_cursor};
 
 /// Serialized OpenAPI 3.1 document (v2) for codegen file emission (`tantra schema --openapi`).
 pub fn openapi_json() -> serde_json::Value {

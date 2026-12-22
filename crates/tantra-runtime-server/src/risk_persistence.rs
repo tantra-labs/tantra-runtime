@@ -100,6 +100,9 @@ pub fn spawn_risk_snapshotter(state: AppState, interval: Duration) -> RiskSnapsh
                 _ = ticker.tick() => false,
                 _ = stopped.changed() => true,
             };
+            // Pick up operator state changes other replicas wrote, so the snapshot below
+            // persists them (gap 0021, plan 0018 E).
+            crate::trading_state::apply_remote_trading_state(&state).await;
             let now = state.clock.now();
             // A new IST day clears the gate's day-scoped state with no order needed.
             state.risk_engine.roll_to(now);

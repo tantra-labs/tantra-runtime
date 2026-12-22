@@ -201,6 +201,13 @@ pub struct AppState {
     /// Durable order-ledger rows (runtime gap 0021); `None` keeps the ledger in memory only.
     pub(crate) order_ledger_store:
         Option<Arc<dyn tantra_runtime_persistence::OrderLedgerRepository>>,
+    /// Durable operator trading-state event log (gap 0021, plan 0018 E); `None` without a database.
+    pub(crate) trading_state_events:
+        Option<Arc<dyn tantra_runtime_persistence::TradingStateEventRepository>>,
+    /// This replica's id; stamps the events it writes so it skips its own on replay.
+    pub(crate) replica_id: Arc<str>,
+    /// Highest trading-state event id this replica has seen.
+    pub(crate) trading_state_cursor: Arc<std::sync::atomic::AtomicI64>,
     /// Serializes snapshot-then-save so an older snapshot can never be written after a newer
     /// one (a stale save would otherwise overwrite a just-persisted halt).
     pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
@@ -332,6 +339,9 @@ impl AppState {
             risk_engine: SharedRiskEngine::new(engine),
             risk_snapshots: None,
             order_ledger_store: None,
+            trading_state_events: None,
+            replica_id: Arc::from(uuid::Uuid::new_v4().to_string()),
+            trading_state_cursor: Arc::default(),
             risk_persist_lock: Arc::default(),
             compute: crate::limits::ComputePool::default(),
             clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
@@ -538,6 +548,20 @@ impl AppState {
     ) -> Self {
         self.order_ledger_store = Some(store);
         self
+    }
+
+    /// Attaches the durable trading-state event log (gap 0021, plan 0018 E).
+    pub fn with_trading_state_events(
+        mut self,
+        store: Arc<dyn tantra_runtime_persistence::TradingStateEventRepository>,
+    ) -> Self {
+        self.trading_state_events = Some(store);
+        self
+    }
+
+    /// This replica's id in the trading-state event log.
+    pub fn replica_id(&self) -> &str {
+        &self.replica_id
     }
 
     /// Whether risk gate snapshots are persisted.

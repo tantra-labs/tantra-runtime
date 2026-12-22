@@ -10,11 +10,15 @@
 //! there. A no-op is not journaled.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::Extension;
 use axum::extract::State;
 use axum::response::Response;
-use tantra_runtime_api::{TradingStateChange, TradingStateRequest, TradingStateResponse};
+use tantra_runtime_api::{
+    TradingState, TradingStateChange, TradingStateRequest, TradingStateResponse,
+};
+use tantra_runtime_persistence::TradingStateEventStoreError;
 use tracing::info;
 
 use crate::auth::TokenInfo;
@@ -36,6 +40,22 @@ pub(crate) async fn put_trading_state(
 ) -> Response {
     let (previous, changed) = state.apply_trading_state(request.state, request.reason.as_deref());
     let reason = request.reason.as_deref().unwrap_or("");
+    // Every request is logged, also a no-op, so the intent reaches replicas whose state differs.
+    if let Some(store) = &state.trading_state_events {
+        let actor = token.as_ref().map(|t| t.token_id.as_str());
+        if let Err(err) = store
+            .append(
+                state_name(request.state),
+                request.reason.as_deref(),
+                actor,
+                &state.replica_id,
+                state.clock.now(),
+            )
+            .await
+        {
+            tracing::error!(error = %err, "appending the trading-state event failed");
+        }
+    }
     if changed {
         // The halt is already in force in memory; a failed write must not fail the request.
         let at = state.clock.now();
@@ -67,4 +87,94 @@ pub(crate) async fn put_trading_state(
         state: request.state,
         previous,
     })
+}
+
+const EVENT_PAGE: u32 = 100;
+
+fn state_name(state: TradingState) -> &'static str {
+    match state {
+        TradingState::Active => "active",
+        TradingState::Reducing => "reducing",
+        TradingState::Halted => "halted",
+    }
+}
+
+fn parse_state(name: &str) -> Option<TradingState> {
+    match name {
+        "active" => Some(TradingState::Active),
+        "reducing" => Some(TradingState::Reducing),
+        "halted" => Some(TradingState::Halted),
+        _ => None,
+    }
+}
+
+/// Starts the replica's cursor at the newest event, so older events are never replayed.
+/// A no-op without an event store.
+///
+/// # Errors
+/// The store failed.
+pub async fn init_trading_state_cursor(
+    state: &AppState,
+) -> Result<(), TradingStateEventStoreError> {
+    if let Some(store) = &state.trading_state_events {
+        let latest = store.latest_id().await?;
+        state.trading_state_cursor.store(latest, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Applies the trading-state events other replicas wrote since the cursor; returns how many
+/// changed this replica. A store error is logged and leaves the cursor for the next call.
+pub async fn apply_remote_trading_state(state: &AppState) -> usize {
+    let Some(store) = &state.trading_state_events else {
+        return 0;
+    };
+    let mut applied = 0;
+    loop {
+        let cursor = state.trading_state_cursor.load(Ordering::SeqCst);
+        let page = match store.after(cursor, EVENT_PAGE).await {
+            Ok(page) => page,
+            Err(err) => {
+                tracing::warn!(error = %err, "reading trading-state events failed");
+                return applied;
+            }
+        };
+        let full = page.len() >= EVENT_PAGE as usize;
+        for event in page {
+            state.trading_state_cursor.store(event.id, Ordering::SeqCst);
+            if event.origin == *state.replica_id {
+                continue;
+            }
+            let Some(to) = parse_state(&event.state) else {
+                tracing::warn!(id = event.id, state = %event.state, "unknown trading state in event");
+                continue;
+            };
+            let (previous, changed) = state.apply_trading_state(to, event.reason.as_deref());
+            if !changed {
+                continue;
+            }
+            applied += 1;
+            let at = state.clock.now();
+            info!(from = ?previous, to = ?to, origin = %event.origin, "trading state changed by another replica");
+            if let Some(path) = &state.operator_journal {
+                let path = path.clone();
+                let actor = format!("replica:{}", event.origin);
+                let why = event.reason.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    tantra_runtime_engine::runtime::operator_journal::record_change(
+                        &path,
+                        at,
+                        previous,
+                        to,
+                        why.as_deref(),
+                        Some(actor.as_str()),
+                    );
+                })
+                .await;
+            }
+        }
+        if !full {
+            return applied;
+        }
+    }
 }

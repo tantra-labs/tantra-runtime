@@ -23,6 +23,8 @@ pub struct RetentionReport {
     pub approvals_purged: u64,
     /// Terminal rows deleted from the order ledger store.
     pub ledger_rows_pruned: u64,
+    /// Old trading-state events deleted (the newest is kept).
+    pub trading_state_events_pruned: u64,
     /// Terminal orders deleted from the live OMS store.
     pub oms_orders_pruned: u64,
     /// Unfilled finished rows dropped from the in-memory ledgers.
@@ -53,6 +55,12 @@ pub async fn retention_pass(state: &AppState) -> RetentionReport {
         match store.prune_terminal_before(cutoff).await {
             Ok(n) => report.ledger_rows_pruned = n,
             Err(e) => tracing::warn!(error = %e, "retention: pruning the order ledger failed"),
+        }
+    }
+    if let Some(store) = &state.trading_state_events {
+        match store.prune_before(cutoff).await {
+            Ok(n) => report.trading_state_events_pruned = n,
+            Err(e) => tracing::warn!(error = %e, "retention: pruning trading-state events failed"),
         }
     }
     if let Some(db) = &state.database {

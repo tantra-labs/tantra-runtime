@@ -28,6 +28,7 @@ pub mod risk_snapshots;
 pub mod sessions;
 pub mod trade_journal;
 pub mod traders;
+pub mod trading_state_events;
 
 pub use approvals::{
     ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval,
@@ -76,6 +77,10 @@ pub use trade_journal::{
     SqlxTradeJournalStore, TradeJournalError, TradeJournalRepository,
 };
 pub use traders::{PersistedTrader, TraderStore, TraderStoreError};
+pub use trading_state_events::{
+    SqlxTradingStateEventStore, StoredTradingStateEvent, TradingStateEventRepository,
+    TradingStateEventStoreError,
+};
 
 /// Explicit repository type aliases matching the system architecture.
 pub type OrderRepository = OrderStore;
