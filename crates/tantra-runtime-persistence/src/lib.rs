@@ -19,6 +19,7 @@ pub mod messages;
 pub mod migrations;
 pub mod monitor;
 pub mod oms_restore;
+pub mod order_ledger;
 pub mod orders;
 pub mod portfolio_events;
 pub mod portfolios;
@@ -50,6 +51,9 @@ pub use monitor::{
 };
 pub use oms_restore::{
     DEFAULT_MAX_RESTORED_ORDERS, KnownOrderSeed, OmsRestoreError, RestoredOms, restore_oms,
+};
+pub use order_ledger::{
+    OrderLedgerRepository, OrderLedgerStoreError, SqlxOrderLedgerStore, StoredLedgerRow,
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
 pub use portfolio_events::{
