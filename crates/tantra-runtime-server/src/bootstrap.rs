@@ -317,12 +317,19 @@ pub struct ServeOrdersConfig {
 }
 
 impl ServeOrdersConfig {
-    /// Rejects an out-of-range approval queue size.
+    /// Rejects an out-of-range approval queue size or approval TTL (1 minute to 24 hours).
     pub fn validate(&self) -> Result<()> {
         if let Some(n) = self.approval_queue_size {
             anyhow::ensure!(
                 (1..=10_000).contains(&n),
                 "approval queue size must be within 1..=10000, got {n}"
+            );
+        }
+        if let Some(ttl) = self.approval_ttl {
+            anyhow::ensure!(
+                (std::time::Duration::from_secs(60)..=std::time::Duration::from_secs(86_400))
+                    .contains(&ttl),
+                "approval ttl must be within 1 minute..=24 hours, got {ttl:?}"
             );
         }
         Ok(())

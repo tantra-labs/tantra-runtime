@@ -228,6 +228,10 @@ impl ApprovalRepository for FailingStore {
     ) -> Result<u64, ApprovalStoreError> {
         Ok(0)
     }
+
+    async fn get(&self, _: &str) -> Result<Option<StoredApproval>, ApprovalStoreError> {
+        Err(ApprovalStoreError::Database(sqlx::Error::PoolTimedOut))
+    }
 }
 
 #[tokio::test]
@@ -273,4 +277,18 @@ async fn the_store_bounds_the_queue_and_refuses_duplicate_baskets() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["context"]["reason"], json!("already_pending"));
     assert_eq!(queue_ids(&roomy).await, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_decided_key_is_refused_as_decided_not_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_at(dir.path(), 10).await;
+    call(&state, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    let (status, _) = call(&state, Method::POST, "/approvals/K/reject", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&state, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["context"]["reason"], json!("already_decided"));
+    assert_eq!(body["error"]["context"]["status"], json!("rejected"));
+    assert!(queue_ids(&state).await.is_empty());
 }

@@ -145,6 +145,9 @@ pub trait ApprovalRepository: Send + Sync {
         cutoff: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<u64, ApprovalStoreError>;
+
+    /// Fetch one row, whatever its status.
+    async fn get(&self, queue_id: &str) -> Result<Option<StoredApproval>, ApprovalStoreError>;
 }
 
 #[async_trait]
@@ -193,6 +196,10 @@ impl ApprovalRepository for ApprovalStore {
         now: DateTime<Utc>,
     ) -> Result<u64, ApprovalStoreError> {
         ApprovalStore::expire_pending_before(self, cutoff, now).await
+    }
+
+    async fn get(&self, queue_id: &str) -> Result<Option<StoredApproval>, ApprovalStoreError> {
+        ApprovalStore::get(self, queue_id).await
     }
 }
 

@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tantra_runtime_api::{ErrorCode, ErrorDetail, OrdersRequest};
 use tantra_runtime_engine::runtime::approval::{ApprovalQueue, ApprovedOrder};
-use tantra_runtime_persistence::{ApprovalStatus, ApprovalStoreError, StoredApproval};
+use tantra_runtime_persistence::{
+    ApprovalRepository, ApprovalStatus, ApprovalStoreError, StoredApproval,
+};
 
 use crate::market::{failure, success};
 use crate::state::AppState;
@@ -45,11 +47,13 @@ fn ist_day_start(now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// Items queued before this instant are expired: older than the TTL or from a previous IST day.
+/// A TTL too large to subtract leaves only the IST-day bound (never `now`, which would expire
+/// everything).
 fn expiry_cutoff(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
     let by_ttl = chrono::Duration::from_std(ttl)
         .ok()
         .and_then(|d| now.checked_sub_signed(d))
-        .unwrap_or(now);
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
     by_ttl.max(ist_day_start(now))
 }
 
@@ -84,10 +88,40 @@ fn duplicate(id: &str) -> Response {
     )
 }
 
-fn map_enqueue_err(e: ApprovalStoreError, max_size: usize, requested: Option<usize>) -> Response {
+/// 409 for a key the store already holds. The table keeps decided and expired rows until
+/// retention purges them, so a key that is no longer pending says so instead of
+/// `already_pending`.
+async fn duplicate_in_store(store: &dyn ApprovalRepository, id: &str) -> Response {
+    match store.get(id).await {
+        Ok(Some(row)) if row.status != ApprovalStatus::Pending => {
+            let status = match row.status {
+                ApprovalStatus::Approved => "approved",
+                ApprovalStatus::Rejected => "rejected",
+                ApprovalStatus::Expired => "expired",
+                ApprovalStatus::Pending => "pending",
+            };
+            failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(ErrorCode::Conflict, "order key was already decided")
+                    .with_context(
+                        json!({"reason": "already_decided", "queue_id": id, "status": status}),
+                    ),
+            )
+        }
+        Ok(_) => duplicate(id),
+        Err(e) => unavailable(&e),
+    }
+}
+
+async fn map_enqueue_err(
+    store: &dyn ApprovalRepository,
+    e: ApprovalStoreError,
+    max_size: usize,
+    requested: Option<usize>,
+) -> Response {
     match e {
         ApprovalStoreError::Full(_) => full(max_size, requested),
-        ApprovalStoreError::Duplicate(id) => duplicate(&id),
+        ApprovalStoreError::Duplicate(id) => duplicate_in_store(store, &id).await,
         other => unavailable(&other),
     }
 }
@@ -147,10 +181,12 @@ pub(crate) async fn enqueue(
         .map_err(|d| failure(StatusCode::TOO_MANY_REQUESTS, d));
     };
     let json = encode(&request, close_only).map_err(|e| encode_failed(&e))?;
-    store
+    if let Err(e) = store
         .enqueue(&id, owner, &json, queue.max_size(), now)
         .await
-        .map_err(|e| map_enqueue_err(e, queue.max_size(), None))?;
+    {
+        return Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), None).await);
+    }
     Ok(store.pending_count().await.unwrap_or(1))
 }
 
@@ -179,10 +215,9 @@ pub(crate) async fn enqueue_batch(
             encode(request, false).map_err(|e| encode_failed(&e))?,
         ));
     }
-    store
-        .enqueue_all(&rows, owner, queue.max_size(), now)
-        .await
-        .map_err(|e| map_enqueue_err(e, queue.max_size(), Some(rows.len())))?;
+    if let Err(e) = store.enqueue_all(&rows, owner, queue.max_size(), now).await {
+        return Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), Some(rows.len())).await);
+    }
     let end = store.pending_count().await.unwrap_or(rows.len());
     let start = end.saturating_sub(rows.len());
     Ok((start + 1..=start + rows.len()).collect())
@@ -241,31 +276,39 @@ pub(crate) async fn approve(
     let Some(store) = &state.approval_store else {
         return Ok(queue.approve_owned(&id.to_string()));
     };
-    let now = state.clock.now();
-    let Some(row) = store
-        .decide(id, ApprovalStatus::Approved, now)
-        .await
-        .map_err(|e| unavailable(&e))?
-    else {
+    // Decode before deciding, so a row that cannot be submitted is never marked approved.
+    let Some(row) = store.get(id).await.map_err(|e| unavailable(&e))? else {
         return Ok(None);
     };
-    match serde_json::from_str::<StoredRequest>(&row.request_json) {
-        Ok(s) => Ok(Some(ApprovedOrder {
-            request: s.request,
-            owner: row.owner,
-            close_only: s.close_only,
-        })),
+    if row.status != ApprovalStatus::Pending {
+        return Ok(None);
+    }
+    let stored = match serde_json::from_str::<StoredRequest>(&row.request_json) {
+        Ok(s) => s,
         Err(e) => {
             tracing::error!(queue_id = %row.queue_id, error = %e, "stored approval does not decode");
-            Err(failure(
+            return Err(failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ErrorDetail::new(
                     ErrorCode::InternalError,
                     "stored approval request cannot be decoded",
                 ),
-            ))
+            ));
         }
-    }
+    };
+    // `decide` is atomic: only the caller that moves the row out of `pending` submits it.
+    let Some(won) = store
+        .decide(id, ApprovalStatus::Approved, state.clock.now())
+        .await
+        .map_err(|e| unavailable(&e))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ApprovedOrder {
+        request: stored.request,
+        owner: won.owner,
+        close_only: stored.close_only,
+    }))
 }
 
 /// Rejects the pending item `id`; `Ok(false)` when it is absent, decided or expired.

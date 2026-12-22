@@ -250,3 +250,17 @@ async fn restaging_a_pending_basket_is_409_and_queues_nothing_more() {
     let (_, list) = call(app, Method::GET, "/approvals", None).await;
     assert_eq!(list["data"]["queue"].as_array().map(Vec::len), Some(2));
 }
+
+#[test]
+fn orders_config_validates_the_approval_ttl() {
+    let with_ttl = |secs: u64| ServeOrdersConfig {
+        approval_ttl: Some(std::time::Duration::from_secs(secs)),
+        ..Default::default()
+    };
+    assert!(with_ttl(0).validate().is_err());
+    assert!(with_ttl(59).validate().is_err());
+    assert!(with_ttl(86_401).validate().is_err());
+    assert!(with_ttl(60).validate().is_ok());
+    assert!(with_ttl(30 * 60).validate().is_ok());
+    assert!(with_ttl(86_400).validate().is_ok());
+}
