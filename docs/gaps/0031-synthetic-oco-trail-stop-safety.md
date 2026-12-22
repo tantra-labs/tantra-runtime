@@ -22,6 +22,14 @@
 2. Reconcile `stale_stop_ids` and the resting stop against broker open orders on resume.
 3. Replace the remaining `String` errors with a typed enum.
 
+## Decisions (2026-12-22, root plan 0027 step 2)
+
+- **Callers**: only `Dispatcher::dispatch_bracket` builds a `SyntheticOco`, and `Dispatcher` has no production caller. The live adapters (`ZerodhaKiteAdapter`, `AngelOneSmartApiAdapter` with an injected executor) can reach a real broker through it, so the driver must be safe anyway.
+- **Re-arm after a partial target fill: cancel the old stop, then submit the new one.** The old stop covers more than is still held; if old and new both rested and fired, the position would turn short. If the cancel fails, the old id goes to `stale_stop_ids` and no new stop is submitted (never two stops). If the new submit fails, the bracket is unprotected. Both cases are reported as a new `OcoAction::StopUnprotected { reason }`, and every later `on_bar` and `trail_stop` first tries to arm a missing stop (after flushing stale cancels).
+- **Reconcile needs open orders from the venue.** Provider first: `tantra-exec` `SimExecutionPort` gains `open_orders(now) -> Result<Vec<SimOpenOrder>, String>` with a default `Err` ("not supported by this venue"), implemented for `Arc<T>`, `PaperExchangeExecutor` and the runtime's venue-backed adapters (paper venue; live executor through `fetch_order_book`). `SyntheticOco::reconcile(ts)` drops stale ids the venue no longer lists, retries cancelling those it still lists, cancels any other open stop of this bracket (client ids `#stop.{0..=stop_version}`), and re-arms a missing stop for an open, filled bracket.
+- **Typed errors**: `OcoError` replaces `String` in `SyntheticOco::new`, `submit_entry`, `on_entry_fill` and `plan_to_spec*`; `DispatchError::Bracket(String)` keeps its shape (message of the typed error).
+- The existing trail (submit new, then cancel old, same quantity) stays as built on 2026-12-09.
+
 **Verification**: tests with a failing mock `BrokerAdapter` at each step; proptest over fill/cancel/trail interleavings in `crates/tantra-runtime-engine/tests/strategy_*`; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, `cargo test -p tantra-runtime-engine --profile prod`, `make prod`.
 
 ## Related
