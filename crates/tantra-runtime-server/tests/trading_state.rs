@@ -492,3 +492,82 @@ fn v2(uri: &str) -> String {
         format!("/api/v2{uri}")
     }
 }
+
+/// Builds a state whose daily-loss halt is in force (tripped by a buying order), with an
+/// operator journal at the returned path.
+async fn daily_loss_halted() -> (AppState, Router, std::path::PathBuf, tempfile::TempDir) {
+    use chrono::TimeZone;
+    let day3 = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("operator.ndjson");
+    let st = state()
+        .with_clock(std::sync::Arc::new(FixedWallClock(day3)))
+        .with_operator_journal(path.clone());
+    st.risk_engine.with(|e| {
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(dec!(100));
+        e.set_limits(l);
+        e.record_pnl(REST_ALGO_ID, dec!(-100), day3);
+    });
+    let app = api_router_with(st.clone());
+    let (s, body) = call(&app, Method::POST, "/orders", Some(order("buy", "o1"))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        st.risk_engine.read(|e| e.global_halt_cause()),
+        Some(HaltCause::DailyLoss)
+    );
+    (st, app, path, dir)
+}
+
+#[tokio::test]
+async fn active_under_a_limit_halt_answers_409_without_override() {
+    let (st, app, path, _dir) = daily_loss_halted().await;
+    let (s, body) = put_state(&app, json!({"state": "active"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let text = body.to_string();
+    assert!(text.contains("limit_halt_in_force"), "{text}");
+    assert!(text.contains("daily_loss"), "{text}");
+    assert_eq!(st.trading_state(), TradingState::Halted);
+    assert!(journal(&path).is_empty());
+}
+
+#[tokio::test]
+async fn reducing_under_a_limit_halt_answers_409_without_override() {
+    let (st, app, path, _dir) = daily_loss_halted().await;
+    let (s, body) = put_state(&app, json!({"state": "reducing"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    assert_eq!(st.trading_state(), TradingState::Halted);
+    assert!(journal(&path).is_empty());
+}
+
+#[tokio::test]
+async fn override_lifts_a_limit_halt_to_active() {
+    let (st, app, _path, _dir) = daily_loss_halted().await;
+    let (s, body) = put_state(
+        &app,
+        json!({"state": "active", "override_limit_halt": true}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(st.trading_state(), TradingState::Active);
+    assert_eq!(st.risk_engine.read(|e| e.global_halt_cause()), None);
+}
+
+#[tokio::test]
+async fn override_lifts_a_limit_halt_to_reducing() {
+    let (st, app, _path, _dir) = daily_loss_halted().await;
+    let (s, body) = put_state(
+        &app,
+        json!({"state": "reducing", "override_limit_halt": true}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(st.trading_state(), TradingState::Reducing);
+}
+
+#[tokio::test]
+async fn an_unknown_field_is_still_rejected() {
+    let app = api_router_with(state());
+    let (s, _) = put_state(&app, json!({"state": "active", "bogus": true})).await;
+    assert!(s.is_client_error(), "{s}");
+}

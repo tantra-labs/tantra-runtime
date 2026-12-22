@@ -600,9 +600,11 @@ pub async fn prepare_server_with_database(
             if config.risk.risk_config.is_none() {
                 if report.bands_loaded > 0 {
                     state.risk_engine.with(|e| {
-                        e.limits.strictness = tantra_risk::RiskStrictness::FailClosed;
-                        e.limits.max_reference_age_ms =
+                        let mut limits = e.limits().clone();
+                        limits.strictness = tantra_risk::RiskStrictness::FailClosed;
+                        limits.max_reference_age_ms =
                             Some(crate::risk_reference::DEFAULT_MAX_REFERENCE_AGE_MS);
+                        e.set_limits(limits);
                     });
                 } else {
                     tracing::warn!(
@@ -865,7 +867,7 @@ impl PreparedServer {
         if self
             .state
             .risk_engine
-            .read(|e| e.limits.strictness == RiskStrictness::Permissive)
+            .read(|e| e.limits().strictness == RiskStrictness::Permissive)
         {
             bail!(
                 "live execution refuses a permissive risk gate: ingest price bands or pass a \

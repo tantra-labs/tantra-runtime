@@ -116,7 +116,13 @@ impl Dispatcher {
     /// shared gate (root ADR 0008) so halts and OTR counters are common to all paths.
     pub fn new(risk_engine: SharedRiskEngine, broker: Box<dyn BrokerAdapter>) -> Self {
         let algo_id = "STRATEGY_DISPATCH".to_string();
-        risk_engine.with(|e| e.register_algo(&algo_id));
+        risk_engine.with(|e| {
+            e.register_algo_by(
+                &tantra_risk::OperatorId::service("strategy-dispatch"),
+                &algo_id,
+                chrono::Utc::now(),
+            )
+        });
         Self {
             risk_engine,
             broker,
@@ -129,7 +135,13 @@ impl Dispatcher {
     /// Sets a custom SEBI algorithm identifier and registers it with the risk engine.
     pub fn with_algo_id(mut self, algo_id: impl Into<String>) -> Self {
         self.algo_id = algo_id.into();
-        self.risk_engine.with(|e| e.register_algo(&self.algo_id));
+        self.risk_engine.with(|e| {
+            e.register_algo_by(
+                &tantra_risk::OperatorId::service("strategy-dispatch"),
+                &self.algo_id,
+                chrono::Utc::now(),
+            )
+        });
         self
     }
 

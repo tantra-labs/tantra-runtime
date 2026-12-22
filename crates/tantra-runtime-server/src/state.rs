@@ -292,6 +292,21 @@ pub struct AppState {
     library: Option<Arc<tantra_runtime_engine::runtime::library_client::LibraryMcpClient>>,
 }
 
+/// A daily-loss or order-to-trade limit halt blocks a request to `active` or `reducing`.
+#[derive(Debug, Clone, Copy)]
+pub struct LimitHaltInForce {
+    /// The limit that halted trading.
+    pub cause: tantra_risk::HaltCause,
+}
+
+impl std::fmt::Display for LimitHaltInForce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a limit halt is in force ({:?})", self.cause)
+    }
+}
+
+impl std::error::Error for LimitHaltInForce {}
+
 impl AppState {
     /// Creates state from any pair of port implementations.
     pub fn new(
@@ -303,8 +318,14 @@ impl AppState {
         // No lakehouse here, so no reference data: start Permissive. Bootstrap loads bands and
         // freeze limits from the lakehouse root and upgrades the gate to fail-closed.
         let mut engine = RiskEngine::default();
-        engine.limits.strictness = RiskStrictness::Permissive;
-        engine.register_algo(crate::orders::REST_ALGO_ID);
+        let mut limits = engine.limits().clone();
+        limits.strictness = RiskStrictness::Permissive;
+        engine.set_limits(limits);
+        engine.register_algo_by(
+            &tantra_risk::OperatorId::service("rest-orders"),
+            crate::orders::REST_ALGO_ID,
+            chrono::Utc::now(),
+        );
         let orders = OrderLedger::default();
         let exec = tantra_runtime_engine::exec::paper_exchange::ExecGateway::default_sim();
         let paper_accounts =
@@ -702,7 +723,7 @@ impl AppState {
 
     /// The operator trading state in force right now, derived from the shared gate.
     pub fn trading_state(&self) -> TradingState {
-        self.risk_engine.read(|e| match e.global_state {
+        self.risk_engine.read(|e| match e.global_state() {
             GlobalState::Active => TradingState::Active,
             GlobalState::ReduceOnly => TradingState::Reducing,
             GlobalState::Halted { .. } => TradingState::Halted,
@@ -710,7 +731,8 @@ impl AppState {
     }
 
     /// Sets the operator trading state for every clone of this state and returns the previous
-    /// one. Any transition is allowed; setting the current state again changes nothing.
+    /// one. Setting the current state again changes nothing. A request the gate refuses (a
+    /// limit halt is in force) is logged and leaves the state as it was.
     pub fn set_trading_state(&self, state: TradingState) -> TradingState {
         self.set_trading_state_with_reason(state, None)
     }
@@ -721,7 +743,14 @@ impl AppState {
         state: TradingState,
         reason: Option<&str>,
     ) -> TradingState {
-        self.apply_trading_state(state, reason).0
+        let operator = tantra_risk::OperatorId::service("app-state");
+        match self.apply_trading_state(state, reason, &operator, false) {
+            Ok((previous, _)) => previous,
+            Err(refused) => {
+                tracing::warn!(error = %refused, "trading state change refused");
+                self.trading_state()
+            }
+        }
     }
 
     /// Applies the operator trading state and returns the previous one and whether anything
@@ -729,41 +758,72 @@ impl AppState {
     /// limit) is recorded as the operator's, so a new trading day does not lift it; that counts
     /// as a change although the state stays `Halted`. A halt requested while already under an
     /// operator halt changes nothing.
+    ///
+    /// While a limit halt is in force, `Active` and `Reducing` are refused with
+    /// [`LimitHaltInForce`] unless `override_limit_halt` lifts the limit halts first.
+    ///
+    /// # Errors
+    /// [`LimitHaltInForce`] when a limit halt blocks the request.
     pub fn apply_trading_state(
         &self,
         state: TradingState,
         reason: Option<&str>,
-    ) -> (TradingState, bool) {
+        operator: &tantra_risk::OperatorId,
+        override_limit_halt: bool,
+    ) -> Result<(TradingState, bool), LimitHaltInForce> {
         let now = self.clock.now();
         self.risk_engine.with(|e| {
-            let previous = match e.global_state {
+            let current = |e: &RiskEngine| match e.global_state() {
                 GlobalState::Active => TradingState::Active,
                 GlobalState::ReduceOnly => TradingState::Reducing,
                 GlobalState::Halted { .. } => TradingState::Halted,
             };
+            let previous = current(e);
+            let limit_cause = e
+                .global_halt_cause()
+                .filter(|c| tantra_risk::HaltCause::is_limit(*c));
             let mut changed = previous != state;
-            if changed {
-                match state {
-                    TradingState::Halted => {
-                        e.halt_global(reason.unwrap_or("operator halted trading"), now)
-                    }
-                    TradingState::Reducing => e.set_reduce_only(),
-                    TradingState::Active => e.resume_global(),
-                }
-            } else if state == TradingState::Halted
-                && e.global_halt_cause
-                    .is_some_and(tantra_risk::HaltCause::is_limit)
+            if let (Some(cause), TradingState::Active | TradingState::Reducing) =
+                (limit_cause, state)
             {
-                e.halt_global(reason.unwrap_or("operator halted trading"), now);
+                if !override_limit_halt {
+                    return Err(LimitHaltInForce { cause });
+                }
+                for c in e.resume_limit_halts_by(operator, now) {
+                    tracing::info!(change = ?c, "limit halt lifted by operator override");
+                }
                 changed = true;
             }
-            (previous, changed)
+            if state == TradingState::Halted {
+                if changed {
+                    e.halt_global(reason.unwrap_or("operator halted trading"), now);
+                } else if limit_cause.is_some() {
+                    e.halt_global(reason.unwrap_or("operator halted trading"), now);
+                    changed = true;
+                }
+            } else if current(e) != state {
+                match state {
+                    TradingState::Reducing => {
+                        let c = e.set_reduce_only_by(operator, now);
+                        tracing::info!(change = ?c, "reduce-only set");
+                    }
+                    _ => match e.resume_global_by(operator, now) {
+                        Ok(c) => tracing::info!(change = ?c, "global trading resumed"),
+                        Err(_) => {
+                            return Err(LimitHaltInForce {
+                                cause: limit_cause.unwrap_or(tantra_risk::HaltCause::LimitBreach),
+                            });
+                        }
+                    },
+                }
+            }
+            Ok((previous, changed))
         })
     }
 
     /// Sets the risk limits the order routes enforce (ADR 0018), e.g. `price_collar_bps`.
     pub fn with_risk_limits(self, limits: tantra_risk::RiskLimits) -> Self {
-        self.risk_engine.with(|e| e.limits = limits);
+        self.risk_engine.with(|e| e.set_limits(limits));
         self
     }
 

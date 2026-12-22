@@ -260,7 +260,23 @@ async fn a_local_put_drops_the_deferred_remote_intent() {
     assert_eq!(put(&a, "halted").await, StatusCode::OK);
     assert_eq!(apply_remote_trading_state(&b).await, 0);
     // B's own operator resumes B; the remote halt deferred earlier must not come back.
-    assert_eq!(put(&b, "active").await, StatusCode::OK);
+    // The limit halt now needs the explicit override (plain `active` answers 409).
+    let (plain, _) = call(
+        &b,
+        Method::PUT,
+        "/trading-state",
+        Some(json!({"state": "active"})),
+    )
+    .await;
+    assert_eq!(plain, StatusCode::CONFLICT);
+    let (lifted, _) = call(
+        &b,
+        Method::PUT,
+        "/trading-state",
+        Some(json!({"state": "active", "reason": "test", "override_limit_halt": true})),
+    )
+    .await;
+    assert_eq!(lifted, StatusCode::OK);
     assert_eq!(current(&b).await, "active");
     assert!(!apply_pending_remote_trading_state(&b).await);
     assert_eq!(current(&b).await, "active");

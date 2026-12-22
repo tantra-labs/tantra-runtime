@@ -115,10 +115,11 @@ impl AppState {
             }
             let mut applied = 0;
             for (id, qty) in freeze {
-                match e.limits.freeze_limits.get(&id) {
-                    Some(existing) if *existing <= qty => {}
+                let existing = e.limits().freeze_limits.get(&id).copied();
+                match existing {
+                    Some(existing) if existing <= qty => {}
                     _ => {
-                        e.limits.freeze_limits.insert(id, qty);
+                        e.set_freeze_limit(id, qty);
                         applied += 1;
                     }
                 }

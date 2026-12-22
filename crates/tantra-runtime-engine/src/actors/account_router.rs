@@ -150,7 +150,7 @@ impl AccountRouter {
     fn halted_by_daily_loss(&self) -> bool {
         self.risk.read(|e| {
             matches!(e.global_state(), GlobalState::Halted { .. })
-                && e.global_halt_cause == Some(HaltCause::DailyLoss)
+                && e.global_halt_cause() == Some(HaltCause::DailyLoss)
         })
     }
 

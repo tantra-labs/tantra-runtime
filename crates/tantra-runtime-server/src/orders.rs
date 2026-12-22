@@ -158,7 +158,7 @@ async fn check_risk(
     // halted engine reports why it is closed even for an unknown symbol.
     let closing = is_closing(quantity, ledger.closable(instrument_id, side));
     let (trading_state, halt) = state.risk_engine.read(|e| {
-        let (trading_state, reason) = match &e.global_state {
+        let (trading_state, reason) = match e.global_state() {
             GlobalState::Active => (tantra_runtime_api::TradingState::Active, None),
             GlobalState::ReduceOnly => (tantra_runtime_api::TradingState::Reducing, None),
             GlobalState::Halted { reason, .. } => (
@@ -170,7 +170,7 @@ async fn check_risk(
             trading_state,
             GateHalt {
                 reason,
-                cause: e.global_halt_cause,
+                cause: e.global_halt_cause(),
             },
         )
     });
@@ -227,7 +227,7 @@ async fn check_risk(
     // Price collar (ADR 0018 addendum): a market order whose expected touch deviates from the
     // reference (the latest pre-live quote) by more than `price_collar_bps` is refused. Limit
     // orders carry their own price and are exempt; without a configured collar the rule is off.
-    let collar_bps = state.risk_engine.read(|e| e.limits.price_collar_bps);
+    let collar_bps = state.risk_engine.read(|e| e.limits().price_collar_bps);
     if let (Some(bps), None) = (collar_bps, price) {
         let reference = reference_price(state, instrument_id).await;
         let touch = state

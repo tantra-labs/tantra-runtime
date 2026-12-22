@@ -199,7 +199,7 @@ impl RiskActor {
                 RiskMsg::HaltAlgo { .. } => "halt_algo",
                 RiskMsg::ResumeAlgo { .. } => "resume_algo",
                 RiskMsg::HaltGlobal { .. } => "halt_global",
-                RiskMsg::ResumeGlobal => "resume_global",
+                RiskMsg::ResumeGlobal { .. } => "resume_global",
                 RiskMsg::Shutdown => "shutdown",
             };
             let proc_span = span_actor_process_message("risk", msg_kind, None);
@@ -482,9 +482,15 @@ impl RiskActor {
                         .with(|e| e.halt_algo(&algo_id, reason, Utc::now()));
                 }
 
-                RiskMsg::ResumeAlgo { algo_id } => {
+                RiskMsg::ResumeAlgo { algo_id, operator } => {
                     info!(algo_id = %algo_id, "Resuming algo in RiskActor");
-                    self.risk_engine.with(|e| e.resume_algo(&algo_id));
+                    match self
+                        .risk_engine
+                        .with(|e| e.resume_algo_by(&operator, &algo_id, Utc::now()))
+                    {
+                        Ok(c) => info!(change = ?c, algo_id = %algo_id, "algo resumed"),
+                        Err(e) => warn!(error = ?e, algo_id = %algo_id, "algo resume refused"),
+                    }
                 }
 
                 RiskMsg::HaltGlobal { reason } => {
@@ -492,9 +498,14 @@ impl RiskActor {
                     self.risk_engine.with(|e| e.halt_global(reason, Utc::now()));
                 }
 
-                RiskMsg::ResumeGlobal => {
-                    info!("Global trading resumed in RiskActor");
-                    self.risk_engine.with(|e| e.resume_global());
+                RiskMsg::ResumeGlobal { operator } => {
+                    match self
+                        .risk_engine
+                        .with(|e| e.resume_global_by(&operator, Utc::now()))
+                    {
+                        Ok(c) => info!(change = ?c, "global trading resumed in RiskActor"),
+                        Err(e) => warn!(error = ?e, "global resume refused in RiskActor"),
+                    }
                 }
 
                 RiskMsg::Shutdown => {

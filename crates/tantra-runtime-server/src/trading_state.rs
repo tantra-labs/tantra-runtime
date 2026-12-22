@@ -1,8 +1,10 @@
 //! `GET` / `PUT /trading-state`: read and change the operator trading state at runtime
 //! (ADR 0018 decision 7). The state is the shared risk gate's global state (ADR 0008 §3.5), so the order gate and
-//! `POST /positions/close` see a change on the next request. Every transition is allowed; a
-//! `PUT` of the current state is a no-op that answers `previous == state`, except that a halt
-//! on top of the gate's own limit halt is recorded as the operator's (it survives a new day).
+//! `POST /positions/close` see a change on the next request. A `PUT` of the current state is a
+//! no-op that answers `previous == state`, except that a halt on top of the gate's own limit
+//! halt is recorded as the operator's (it survives a new day). While a daily-loss or
+//! order-to-trade halt is in force, `active` and `reducing` answer 409 unless the request sets
+//! `override_limit_halt`.
 //!
 //! A change is logged through `tracing` and, when [`AppState::with_operator_journal`] set a
 //! path, appended to that NDJSON journal ([`tantra_runtime_engine::runtime::operator_journal`]); the auth audit log
@@ -14,15 +16,19 @@ use std::sync::atomic::Ordering;
 
 use axum::Extension;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::Response;
+use serde_json::json;
 use tantra_runtime_api::{
-    TradingState, TradingStateChange, TradingStateRequest, TradingStateResponse,
+    ErrorCode, ErrorDetail, TradingState, TradingStateChange, TradingStateRequest,
+    TradingStateResponse,
 };
 use tantra_runtime_persistence::TradingStateEventStoreError;
 use tracing::info;
 
 use crate::auth::TokenInfo;
-use crate::market::success;
+use crate::market::{failure, success};
+use crate::state::LimitHaltInForce;
 use crate::{ApiJson, AppState};
 
 /// `GET /trading-state`: the state in force.
@@ -43,7 +49,31 @@ pub(crate) async fn put_trading_state(
         .pending_remote_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    let (previous, changed) = state.apply_trading_state(request.state, request.reason.as_deref());
+    let operator = match &token {
+        Some(t) => tantra_risk::OperatorId::new(format!("token:{}", t.token_id)),
+        None => Ok(tantra_risk::OperatorId::service("rest-anonymous")),
+    }
+    .unwrap_or_else(|_| tantra_risk::OperatorId::service("rest-anonymous"));
+    let (previous, changed) = match state.apply_trading_state(
+        request.state,
+        request.reason.as_deref(),
+        &operator,
+        request.override_limit_halt,
+    ) {
+        Ok(applied) => applied,
+        Err(LimitHaltInForce { cause }) => {
+            return failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(ErrorCode::Conflict, "a limit halt is in force").with_context(
+                    json!({
+                        "reason": "limit_halt_in_force",
+                        "cause": cause,
+                        "hint": "set override_limit_halt to lift it",
+                    }),
+                ),
+            );
+        }
+    };
     let reason = request.reason.as_deref().unwrap_or("");
     // Every request is logged, also a no-op, so the intent reaches replicas whose state differs.
     if let Some(store) = &state.trading_state_events {
@@ -101,7 +131,7 @@ const MAX_PAGES_PER_CALL: usize = 10;
 /// True while this replica holds its own daily-loss or order-to-trade halt.
 fn limit_halted(state: &AppState) -> bool {
     state.risk_engine.read(|e| {
-        e.global_halt_cause
+        e.global_halt_cause()
             .is_some_and(tantra_risk::HaltCause::is_limit)
     })
 }
@@ -204,7 +234,14 @@ pub async fn apply_remote_trading_state(state: &AppState) -> usize {
                     Some((to, event.reason.clone(), event.origin.clone()));
                 continue;
             }
-            let (previous, changed) = state.apply_trading_state(to, event.reason.as_deref());
+            let operator = tantra_risk::OperatorId::new(format!("replica:{}", event.origin))
+                .unwrap_or_else(|_| tantra_risk::OperatorId::service("replica-sync"));
+            let Ok((previous, changed)) =
+                state.apply_trading_state(to, event.reason.as_deref(), &operator, false)
+            else {
+                tracing::warn!(id = event.id, origin = %event.origin, "remote trading-state change refused: limit halt in force");
+                continue;
+            };
             if !changed {
                 continue;
             }
@@ -232,7 +269,14 @@ pub async fn apply_pending_remote_trading_state(state: &AppState) -> bool {
     let Some((to, reason, origin)) = pending else {
         return false;
     };
-    let (previous, changed) = state.apply_trading_state(to, reason.as_deref());
+    let operator = tantra_risk::OperatorId::new(format!("replica:{origin}"))
+        .unwrap_or_else(|_| tantra_risk::OperatorId::service("replica-sync"));
+    let Ok((previous, changed)) =
+        state.apply_trading_state(to, reason.as_deref(), &operator, false)
+    else {
+        tracing::warn!(origin = %origin, "deferred remote trading-state change refused: limit halt in force");
+        return false;
+    };
     if changed {
         record_remote_change(state, previous, to, reason, &origin).await;
     }

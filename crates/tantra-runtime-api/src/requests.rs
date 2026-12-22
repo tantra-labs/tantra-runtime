@@ -283,8 +283,9 @@ pub struct OrdersBasketRequest {
 
 /// `PUT /trading-state` request body: the state the operator wants (ADR 0018 decision 7).
 ///
-/// Every transition is allowed and setting the current state again is a no-op. `reason` is
-/// free text for the operator log.
+/// Setting the current state again is a no-op. While a daily-loss or order-to-trade limit halt
+/// is in force, `active` and `reducing` answer 409 unless `override_limit_halt` is set.
+/// `reason` is free text for the operator log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TradingStateRequest {
@@ -293,6 +294,9 @@ pub struct TradingStateRequest {
     /// Why the state is changing; logged with the change, never interpreted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Lift a daily-loss or order-to-trade limit halt to reach `active` or `reducing`; without it such a request answers 409.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub override_limit_halt: bool,
 }
 
 /// `POST /bars` request body: a batch of bars for the live bar pump (E3-S7 follow-up).

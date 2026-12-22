@@ -529,7 +529,7 @@ impl MarketReader for FeedMarketReader {
 
     async fn price_band(&self, instrument: &InstrumentId) -> Result<PriceBand, PortError> {
         self.risk_engine
-            .read(|engine| engine.price_bands.get(instrument).copied())
+            .read(|engine| engine.price_band(instrument))
             .ok_or_else(|| PortError::not_found(format!("Price band not found for {instrument}")))
     }
 
@@ -1078,9 +1078,9 @@ impl SnapshotSource for FeedSnapshotSource {
         if let Some(engine) = &self.risk_engine {
             let (max_otr, warning, bands) = engine.read(|e| {
                 (
-                    e.otr_config.max_otr.to_string(),
-                    e.otr_config.warning_threshold.to_string(),
-                    e.price_bands.len(),
+                    e.otr_config().max_otr.to_string(),
+                    e.otr_config().warning_threshold.to_string(),
+                    e.price_band_count(),
                 )
             });
             risk_metrics.insert("otr_max_ratio".to_string(), serde_json::json!(max_otr));

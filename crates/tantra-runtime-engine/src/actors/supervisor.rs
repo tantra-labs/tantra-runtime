@@ -658,13 +658,7 @@ impl Monitor {
             self.halted_by_us = false;
             return;
         };
-        let operator = match tantra_risk::OperatorId::new("system:supervisor") {
-            Ok(o) => o,
-            Err(e) => {
-                error!(error = %e, "supervisor operator id invalid; halt left in place");
-                return;
-            }
-        };
+        let operator = tantra_risk::OperatorId::service("supervisor");
         let outcome = self.risk.with(|e| {
             let still_ours = matches!(
                 e.global_state(),

@@ -112,6 +112,8 @@ pub enum RiskMsg {
     ResumeAlgo {
         /// Algo ID to resume
         algo_id: String,
+        /// Operator on whose authority the algo resumes
+        operator: tantra_risk::OperatorId,
     },
     /// Trigger platform-wide emergency kill switch.
     HaltGlobal {
@@ -119,7 +121,10 @@ pub enum RiskMsg {
         reason: String,
     },
     /// Resume platform-wide trading.
-    ResumeGlobal,
+    ResumeGlobal {
+        /// Operator on whose authority trading resumes
+        operator: tantra_risk::OperatorId,
+    },
     /// Request actor shutdown.
     Shutdown,
 }

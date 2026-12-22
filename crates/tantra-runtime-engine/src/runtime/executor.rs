@@ -297,8 +297,14 @@ impl BacktestExecutor {
         // Backtests are intentionally Permissive: they replay history without live reference
         // data (price bands / freeze limits).
         let mut risk_engine = RiskEngine::default();
-        risk_engine.limits.strictness = RiskStrictness::Permissive;
-        risk_engine.register_algo(algo_id);
+        let mut limits = risk_engine.limits().clone();
+        limits.strictness = RiskStrictness::Permissive;
+        risk_engine.set_limits(limits);
+        risk_engine.register_algo_by(
+            &tantra_risk::OperatorId::service("backtest"),
+            &algo_id,
+            chrono::Utc::now(),
+        );
         let calendar_for_schedule = calendar.clone();
         let mut engine =
             BacktestEngine::new(DynStrategy::new(strategy), risk_engine, config, calendar);
