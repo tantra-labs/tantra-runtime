@@ -251,6 +251,21 @@ async fn a_refused_exit_releases_its_quantity() {
     assert!(later.await.unwrap().is_ok());
 }
 
+/// A sell approved just before the halt and still on its way to the broker is not in the
+/// broker's book yet: its quantity is held back, so an exit cannot sell the same shares.
+#[tokio::test]
+async fn an_order_approved_before_the_halt_counts_against_an_exit() {
+    let check = FakeCheck::new(Ok(10));
+    let mut h = harness(|a| a.with_exit_check(check));
+    let before = submit(&h, order(1, OrderSide::Sell, 10)).await;
+    let (req, reply) = next_forwarded(&mut h).await;
+    trip_daily_loss(&h);
+    let err = refused(submit(&h, order(2, OrderSide::Sell, 10)).await).await;
+    assert!(matches!(err, BrokerError::RiskRefusal(_)), "{err:?}");
+    let _ = reply.send(ack(&req));
+    assert!(before.await.unwrap().is_ok());
+}
+
 #[tokio::test]
 async fn exit_check_error_refuses() {
     let check = FakeCheck::new(Err("down"));

@@ -30,10 +30,11 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 256;
 /// Longest wait for the exit check before the first refusal stands.
 pub const EXIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A closing order forwarded after a halt whose broker ack is still pending.
+/// An order forwarded to execution whose broker ack is still pending.
 ///
-/// Its quantity is held back from the next exit check, because the broker's
-/// positions do not show it yet.
+/// Its quantity is held back from the next exit check, because the broker's order
+/// book may not show it yet. Every forwarded order is kept, not only exits: a sell
+/// approved just before a halt still sells held shares.
 #[derive(Debug, Clone)]
 pub struct PendingExit {
     /// Account (`client_id`) the order closes in.
@@ -240,7 +241,6 @@ impl RiskActor {
                     let mut risk_result = self
                         .risk_engine
                         .with(|e| e.check_order(&request, now).map_err(Box::new));
-                    let mut is_exit = false;
                     if let Err(first) = &risk_result
                         && matches!(
                             **first,
@@ -250,7 +250,6 @@ impl RiskActor {
                         )
                         && let Some(verdict) = self.exit_verdict(&request, now).await
                     {
-                        is_exit = verdict.is_ok();
                         risk_result = verdict;
                     }
                     let eval_duration = eval_start.elapsed();
@@ -365,7 +364,7 @@ impl RiskActor {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .insert(client_uuid);
-                    if is_exit {
+                    {
                         self.pending_exits
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
