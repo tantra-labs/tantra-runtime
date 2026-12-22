@@ -510,3 +510,60 @@ async fn missing_from_portfolio_log_filters_orders_and_honours_cursor() {
         .unwrap();
     assert_eq!(other.len(), 3);
 }
+
+#[tokio::test]
+async fn high_precision_fill_and_aggregates_round_trip_exactly() {
+    // Regression (gap 0060): no REAL conversion on SQLite.
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+    let total = dec!(123456789.123456789);
+    let req = OrderRequest::with_id(
+        tantra_core::uuid::Uuid::from_u128(9001),
+        InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        OrderSide::Buy,
+        OrderType::Market,
+        Quantity::new(total),
+        "algo-precision",
+    )
+    .with_client_id("client-retail-01");
+    let cid = req.client_order_id.to_string();
+    orders.upsert(&req, ts(1000)).await.expect("upsert");
+
+    let first = FillReport::new(
+        "TP-1",
+        "BRK-ORDER-1",
+        req.client_order_id.as_uuid(),
+        InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        OrderSide::Buy,
+        Price::from_rupees("1.10").unwrap(),
+        Quantity::new(dec!(0.000000001)),
+        "algo-precision",
+        ts(1002),
+        "default",
+    );
+    let stored = fills.insert(&first, "{}", ts(1002)).await.expect("insert");
+    assert_eq!(stored.quantity(), dec!(0.000000001));
+    assert_eq!(stored.price(), dec!(1.10));
+    let order = orders.get_by_client_order_id(&cid).await.unwrap().unwrap();
+    assert_eq!(order.filled_quantity(), dec!(0.000000001));
+    assert_eq!(order.avg_fill_price(), Some(dec!(1.10)));
+
+    let second = FillReport::new(
+        "TP-2",
+        "BRK-ORDER-1",
+        req.client_order_id.as_uuid(),
+        InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        OrderSide::Buy,
+        Price::from_rupees("0.000000001").unwrap(),
+        Quantity::new(dec!(123456789.123456788)),
+        "algo-precision",
+        ts(1003),
+        "default",
+    );
+    let stored = fills.insert(&second, "{}", ts(1003)).await.expect("insert");
+    assert_eq!(stored.quantity(), dec!(123456789.123456788));
+    assert_eq!(stored.price(), dec!(0.000000001));
+    let order = orders.get_by_client_order_id(&cid).await.unwrap().unwrap();
+    assert_eq!(order.filled_quantity(), total);
+}

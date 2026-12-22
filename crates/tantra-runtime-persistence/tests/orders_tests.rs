@@ -318,3 +318,33 @@ async fn prune_terminal_before_removes_only_old_terminal_orders() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn high_precision_quantity_round_trips_exactly() {
+    // Regression (gap 0060): SQLite must store the decimal text unchanged,
+    // never through a REAL conversion.
+    let db = setup().await;
+    let store = OrderStore::new(&db);
+    for (i, qty) in [dec!(123456789.123456789), dec!(1.10), dec!(0.000000001)]
+        .into_iter()
+        .enumerate()
+    {
+        let req = OrderRequest::with_id(
+            tantra_core::uuid::Uuid::from_u128(100 + i as u128),
+            InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+            OrderSide::Buy,
+            OrderType::Market,
+            Quantity::new(qty),
+            "algo-precision",
+        )
+        .with_client_id("client-retail-01");
+        let cid = req.client_order_id.to_string();
+        store.upsert(&req, ts(1000)).await.expect("upsert");
+        let got = store.get_by_client_order_id(&cid).await.unwrap().unwrap();
+        assert_eq!(got.quantity(), qty);
+        assert_eq!(
+            got.quantity().normalize().to_string(),
+            qty.normalize().to_string()
+        );
+    }
+}

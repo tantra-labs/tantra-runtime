@@ -7,7 +7,7 @@
 //! partial FIFO consumption cannot drift.
 
 use crate::orders::parse_side;
-use crate::{Database, with_executor};
+use crate::{Database, numeric_param, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::Row;
@@ -245,19 +245,22 @@ impl PositionStore {
 
             let realized_delta = if side == OrderSide::Buy {
                 // Buy: open a new lot.
-                sqlx::query(
+                let (qty_param, price_param) =
+                    (numeric_param(&self.db, 4), numeric_param(&self.db, 5));
+                let lot_sql = format!(
                     "INSERT INTO position_lots \
                          (client_id, exchange, symbol, side, open_quantity, entry_price, opened_at)
-                     VALUES ($1, $2, $3, 'buy', CAST($4 AS NUMERIC), CAST($5 AS NUMERIC), $6)",
-                )
-                .bind(client_id)
-                .bind(&exchange)
-                .bind(&symbol)
-                .bind(qty.to_string())
-                .bind(price.to_string())
-                .bind(ts)
-                .execute(&mut *tx)
-                .await?;
+                     VALUES ($1, $2, $3, 'buy', {qty_param}, {price_param}, $6)"
+                );
+                sqlx::query(&lot_sql)
+                    .bind(client_id)
+                    .bind(&exchange)
+                    .bind(&symbol)
+                    .bind(qty.to_string())
+                    .bind(price.to_string())
+                    .bind(ts)
+                    .execute(&mut *tx)
+                    .await?;
                 Decimal::ZERO
             } else {
                 // Sell: consume lots in FIFO insertion order.
@@ -303,7 +306,11 @@ impl PositionStore {
                             .execute(&mut *tx)
                             .await?;
                     } else {
-                        sqlx::query("UPDATE position_lots SET open_quantity = CAST($1 AS NUMERIC) WHERE id = $2")
+                        let lot_update_sql = format!(
+                            "UPDATE position_lots SET open_quantity = {} WHERE id = $2",
+                            numeric_param(&self.db, 1)
+                        );
+                        sqlx::query(&lot_update_sql)
                             .bind((lot_open - matched).to_string())
                             .bind(lot_id)
                             .execute(&mut *tx)
@@ -355,40 +362,52 @@ impl PositionStore {
             let new_realized = cur_realized + realized_delta;
 
             // Upsert the position row: update first, insert on miss.
-            let affected = sqlx::query(
+            let (open_param, wac_param, pnl_param) = (
+                numeric_param(&self.db, 1),
+                numeric_param(&self.db, 2),
+                numeric_param(&self.db, 3),
+            );
+            let pos_update_sql = format!(
                 "UPDATE positions
-                 SET open_quantity = CAST($1 AS NUMERIC), weighted_average_cost = CAST($2 AS NUMERIC),
-                     realized_pnl = CAST($3 AS NUMERIC),
+                 SET open_quantity = {open_param}, weighted_average_cost = {wac_param},
+                     realized_pnl = {pnl_param},
                      last_updated = $4
-                 WHERE client_id = $5 AND exchange = $6 AND symbol = $7",
-            )
-            .bind(new_open.to_string())
-            .bind(new_wac.to_string())
-            .bind(new_realized.to_string())
-            .bind(ts)
-            .bind(client_id)
-            .bind(&exchange)
-            .bind(&symbol)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if affected == 0 {
-                sqlx::query(
-                    "INSERT INTO positions \
-                         (client_id, exchange, symbol, instrument, open_quantity, \
-                          weighted_average_cost, realized_pnl, last_updated)
-                     VALUES ($1, $2, $3, $4, CAST($5 AS NUMERIC), CAST($6 AS NUMERIC), CAST($7 AS NUMERIC), $8)",
-                )
-                .bind(client_id)
-                .bind(&exchange)
-                .bind(&symbol)
-                .bind(&inst)
+                 WHERE client_id = $5 AND exchange = $6 AND symbol = $7"
+            );
+            let affected = sqlx::query(&pos_update_sql)
                 .bind(new_open.to_string())
                 .bind(new_wac.to_string())
                 .bind(new_realized.to_string())
                 .bind(ts)
+                .bind(client_id)
+                .bind(&exchange)
+                .bind(&symbol)
                 .execute(&mut *tx)
-                .await?;
+                .await?
+                .rows_affected();
+            if affected == 0 {
+                let (open_param, wac_param, pnl_param) = (
+                    numeric_param(&self.db, 5),
+                    numeric_param(&self.db, 6),
+                    numeric_param(&self.db, 7),
+                );
+                let pos_insert_sql = format!(
+                    "INSERT INTO positions \
+                         (client_id, exchange, symbol, instrument, open_quantity, \
+                          weighted_average_cost, realized_pnl, last_updated)
+                     VALUES ($1, $2, $3, $4, {open_param}, {wac_param}, {pnl_param}, $8)"
+                );
+                sqlx::query(&pos_insert_sql)
+                    .bind(client_id)
+                    .bind(&exchange)
+                    .bind(&symbol)
+                    .bind(&inst)
+                    .bind(new_open.to_string())
+                    .bind(new_wac.to_string())
+                    .bind(new_realized.to_string())
+                    .bind(ts)
+                    .execute(&mut *tx)
+                    .await?;
             }
 
             let row = sqlx::query(&format!(

@@ -3,7 +3,7 @@
 //! `filled_quantity` / `avg_fill_price` inside the same transaction.
 
 use crate::orders::{parse_side, side_str};
-use crate::{Database, with_executor};
+use crate::{Database, numeric_param, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::Row;
@@ -185,28 +185,30 @@ impl FillStore {
                 tx.commit().await?;
                 return same_order(persisted, &fill.fill_id, &incoming);
             }
-            sqlx::query(
+            let (qty_param, price_param) = (numeric_param(&self.db, 6), numeric_param(&self.db, 7));
+            let insert_sql = format!(
                 "INSERT INTO fills (
                      trade_id, client_order_id, broker_order_id, instrument, side,
                      quantity, price, fee_breakdown_json, algo_id, client_id,
                      executed_at, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, CAST($6 AS NUMERIC), CAST($7 AS NUMERIC), $8, $9, $10, $11, $12)
-                 ON CONFLICT (trade_id) DO NOTHING",
-            )
-            .bind(&fill.fill_id)
-            .bind(fill.client_order_id.to_string())
-            .bind(&fill.order_id)
-            .bind(fill.instrument.to_string())
-            .bind(side_str(fill.side))
-            .bind(fill.quantity.value().to_string())
-            .bind(fill.price.value().to_string())
-            .bind(fee_breakdown_json)
-            .bind(fill.algo_id.as_str())
-            .bind(fill.client_id_str())
-            .bind(fill.timestamp)
-            .bind(ts)
-            .execute(&mut *tx)
-            .await?;
+                 ) VALUES ($1, $2, $3, $4, $5, {qty_param}, {price_param}, $8, $9, $10, $11, $12)
+                 ON CONFLICT (trade_id) DO NOTHING"
+            );
+            sqlx::query(&insert_sql)
+                .bind(&fill.fill_id)
+                .bind(fill.client_order_id.to_string())
+                .bind(&fill.order_id)
+                .bind(fill.instrument.to_string())
+                .bind(side_str(fill.side))
+                .bind(fill.quantity.value().to_string())
+                .bind(fill.price.value().to_string())
+                .bind(fee_breakdown_json)
+                .bind(fill.algo_id.as_str())
+                .bind(fill.client_id_str())
+                .bind(fill.timestamp)
+                .bind(ts)
+                .execute(&mut *tx)
+                .await?;
 
             // A racer may have stored this trade id for another order: leave
             // every order untouched in that case (the transaction rolls back).
@@ -259,18 +261,21 @@ impl FillStore {
                 let promote = total_qty >= order_qty
                     && matches!(status.as_str(), "pending_new" | "new" | "partially_filled");
                 let new_status: &str = if promote { "filled" } else { &status };
-                sqlx::query(
+                let (filled_param, avg_param) =
+                    (numeric_param(&self.db, 1), numeric_param(&self.db, 2));
+                let update_sql = format!(
                     "UPDATE orders
-                     SET filled_quantity = CAST($1 AS NUMERIC), avg_fill_price = CAST($2 AS NUMERIC), status = $3, updated_at = $4
-                     WHERE client_order_id = $5",
-                )
-                .bind(total_qty.to_string())
-                .bind(avg.map(|a| a.to_string()))
-                .bind(new_status)
-                .bind(ts)
-                .bind(&cid)
-                .execute(&mut *tx)
-                .await?;
+                     SET filled_quantity = {filled_param}, avg_fill_price = {avg_param}, status = $3, updated_at = $4
+                     WHERE client_order_id = $5"
+                );
+                sqlx::query(&update_sql)
+                    .bind(total_qty.to_string())
+                    .bind(avg.map(|a| a.to_string()))
+                    .bind(new_status)
+                    .bind(ts)
+                    .bind(&cid)
+                    .execute(&mut *tx)
+                    .await?;
             }
 
             tx.commit().await?;

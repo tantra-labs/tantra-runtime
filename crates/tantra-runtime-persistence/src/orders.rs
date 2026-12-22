@@ -2,7 +2,7 @@
 //! `client_order_id`, strict state-machine status transitions, and broker
 //! order-ID reconciliation lookups.
 
-use crate::{Database, with_executor};
+use crate::{Database, numeric_param, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
@@ -324,30 +324,32 @@ impl OrderStore {
         let quantity = req.quantity.value().to_string();
         let algo_id = req.algo_id.as_str().to_string();
         let client_id = req.client_id_str().to_string();
+        let quantity_param = numeric_param(&self.db, 6);
+        let sql = format!(
+            "INSERT INTO orders (
+                 client_order_id, broker_order_id, instrument, side, order_type, tif,
+                 quantity, status, algo_id, client_id, filled_quantity, avg_fill_price,
+                 created_at, updated_at
+             ) VALUES (
+                 $1, NULL, $2, $3, $4, $5, {quantity_param}, 'pending_new', $7, $8, '0', NULL, $9, $10
+             )
+             ON CONFLICT (client_order_id) DO NOTHING"
+        );
         with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "INSERT INTO orders (
-                     client_order_id, broker_order_id, instrument, side, order_type, tif,
-                     quantity, status, algo_id, client_id, filled_quantity, avg_fill_price,
-                     created_at, updated_at
-                 ) VALUES (
-                     $1, NULL, $2, $3, $4, $5, CAST($6 AS NUMERIC), 'pending_new', $7, $8, '0', NULL, $9, $10
-                 )
-                 ON CONFLICT (client_order_id) DO NOTHING",
-            )
-            .bind(&cid)
-            .bind(&instrument)
-            .bind(&side)
-            .bind(&order_type)
-            .bind(&tif)
-            .bind(&quantity)
-            .bind(&algo_id)
-            .bind(&client_id)
-            .bind(ts)
-            .bind(ts)
-            .execute(ex)
-            .await
-            .map(|_| ())
+            sqlx::query(&sql)
+                .bind(&cid)
+                .bind(&instrument)
+                .bind(&side)
+                .bind(&order_type)
+                .bind(&tif)
+                .bind(&quantity)
+                .bind(&algo_id)
+                .bind(&client_id)
+                .bind(ts)
+                .bind(ts)
+                .execute(ex)
+                .await
+                .map(|_| ())
         })?;
         self.get_by_client_order_id(&cid)
             .await?

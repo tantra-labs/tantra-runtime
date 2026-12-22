@@ -3,7 +3,7 @@
 //! Every decision row records the SHA-256 of the exact prompt payload so a
 //! decision can be deterministically replayed against the same inputs.
 
-use crate::{Database, with_executor};
+use crate::{Database, numeric_param, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -141,26 +141,28 @@ impl DecisionStore {
         }
         let seed_str = seed.to_string();
         let temp_str = temperature.to_string();
+        let temperature_param = numeric_param(&self.db, 6);
+        let sql = format!(
+            "INSERT INTO decisions (
+                 decision_id, algo_id, prompt_sha256, model_name, seed,
+                 temperature, decision_kind, spec_json, created_at
+             ) VALUES ($1, $2, $3, $4, $5, {temperature_param}, $7, $8, $9)
+             ON CONFLICT (decision_id) DO NOTHING"
+        );
         with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "INSERT INTO decisions (
-                     decision_id, algo_id, prompt_sha256, model_name, seed,
-                     temperature, decision_kind, spec_json, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, CAST($6 AS NUMERIC), $7, $8, $9)
-                 ON CONFLICT (decision_id) DO NOTHING",
-            )
-            .bind(decision_id)
-            .bind(algo_id)
-            .bind(prompt_sha256)
-            .bind(model_name)
-            .bind(&seed_str)
-            .bind(&temp_str)
-            .bind(decision_kind)
-            .bind(spec_json)
-            .bind(ts)
-            .execute(ex)
-            .await
-            .map(|_| ())
+            sqlx::query(&sql)
+                .bind(decision_id)
+                .bind(algo_id)
+                .bind(prompt_sha256)
+                .bind(model_name)
+                .bind(&seed_str)
+                .bind(&temp_str)
+                .bind(decision_kind)
+                .bind(spec_json)
+                .bind(ts)
+                .execute(ex)
+                .await
+                .map(|_| ())
         })?;
         self.get_by_id(decision_id)
             .await?

@@ -109,6 +109,18 @@ macro_rules! with_executor {
 }
 pub(crate) use with_executor;
 
+/// Placeholder for a decimal bound as text into a numeric column.
+///
+/// PostgreSQL needs `CAST($n AS NUMERIC)` to accept the text bind; SQLite's
+/// decimal columns are `TEXT`, where the same cast would round-trip the value
+/// through a REAL and lose precision, so it gets the bare placeholder.
+pub(crate) fn numeric_param(db: &Database, n: usize) -> String {
+    match db {
+        Database::Postgres(_) => format!("CAST(${n} AS NUMERIC)"),
+        Database::Sqlite(_) => format!("${n}"),
+    }
+}
+
 /// A connected database handle wrapping exactly one sqlx backend pool.
 #[derive(Debug, Clone)]
 pub enum Database {

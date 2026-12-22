@@ -254,3 +254,46 @@ async fn two_clients_maintain_isolated_rows_and_lots() {
 async fn after_buy_rows(store: &PositionStore, client: &str) -> usize {
     store.get_lots(client, &reliance()).await.unwrap().len()
 }
+
+#[tokio::test]
+async fn high_precision_lots_and_position_round_trip_exactly() {
+    // Regression (gap 0060): no REAL conversion on SQLite.
+    let db = setup().await;
+    let store = PositionStore::new(&db);
+    let client = "client-precision";
+    let q1 = dec!(123456789.123456789);
+    let p1 = dec!(1.10);
+    let pos = store
+        .apply_fill(&reliance(), client, OrderSide::Buy, q1, p1, ts(1))
+        .await
+        .expect("buy");
+    assert_eq!(pos.open_quantity(), q1);
+    assert_eq!(pos.weighted_average_cost(), p1);
+    assert_eq!(pos.realized_pnl(), dec!(0));
+
+    // Second buy exercises the UPDATE path and a tiny lot.
+    let q2 = dec!(0.000000001);
+    let p2 = dec!(0.000000001);
+    let pos = store
+        .apply_fill(&reliance(), client, OrderSide::Buy, q2, p2, ts(2))
+        .await
+        .expect("buy 2");
+    assert_eq!(pos.open_quantity(), q1 + q2);
+
+    let lots = store.get_lots(client, &reliance()).await.unwrap();
+    assert_eq!(lots.len(), 2);
+    assert_eq!(lots[0].open_quantity(), q1);
+    assert_eq!(lots[0].entry_price(), p1);
+    assert_eq!(lots[1].open_quantity(), q2);
+    assert_eq!(lots[1].entry_price(), p2);
+
+    // Partial sell (FIFO) rewrites the first lot's open quantity.
+    let sold = dec!(0.000000001);
+    store
+        .apply_fill(&reliance(), client, OrderSide::Sell, sold, p1, ts(3))
+        .await
+        .expect("sell");
+    let lots = store.get_lots(client, &reliance()).await.unwrap();
+    assert_eq!(lots[0].open_quantity(), q1 - sold);
+    assert_eq!(lots[0].open_quantity(), dec!(123456789.123456788));
+}
