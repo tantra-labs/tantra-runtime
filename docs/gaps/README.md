@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0063](0063-reconciled-fill-algo-id-and-estimates.md) | Reconciled fills: algo id not seeded after a restart, estimated prices not marked, trade book only for Zerodha | `tantra-runtime-engine` (`actors/broker_events.rs`), `tantra-runtime-persistence` (`oms_restore.rs`) | Open (2026-12-22) |
 | [0062](0062-daily-loss-limit-leftovers.md) | Daily-loss limit leftovers: late fill after a crash, unknown-outcome exits block until restart, positions lagging the order book, broker reads per refused order, refusal logged for approved exits, REST refused remainder | `tantra-runtime-engine` (`actors`), `tantra-runtime-persistence`, `tantra-runtime-server` (`orders.rs`) | Open (2026-12-22) |
 | [0060](0060-postgres-paths-never-exercised.md) | No PostgreSQL code path has run against a real server | `tantra-runtime-persistence` | Open (2026-12-21) |
 | [0061](0061-short-positions-in-portfolio-risk-and-impact.md) | Portfolio risk and impact do not use the signed concentration API | `tantra-runtime-server` (`portfolio.rs`) | Open (2026-12-21) |
