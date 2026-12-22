@@ -6,6 +6,7 @@
 //! serialised) and best-effort across PostgreSQL replicas: under READ COMMITTED two concurrent
 //! transactions may both observe room, so the cap can be exceeded by at most the replica count.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
@@ -100,6 +101,101 @@ where
     })
 }
 
+/// Port over the durable approval queue; the server holds `Arc<dyn ApprovalRepository>` so
+/// tests can inject a failing store.
+#[async_trait]
+pub trait ApprovalRepository: Send + Sync {
+    /// Queue one placement unless `max_pending` rows are already pending.
+    async fn enqueue(
+        &self,
+        queue_id: &str,
+        owner: &str,
+        request_json: &str,
+        max_pending: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), ApprovalStoreError>;
+
+    /// Queue a batch of `(queue_id, request_json)` rows in one transaction: all or nothing.
+    /// `Full` when the batch does not fit, `Duplicate` when any key already exists.
+    async fn enqueue_all(
+        &self,
+        rows: &[(String, String)],
+        owner: &str,
+        max_pending: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), ApprovalStoreError>;
+
+    /// Number of pending rows.
+    async fn pending_count(&self) -> Result<usize, ApprovalStoreError>;
+
+    /// Pending rows, oldest first.
+    async fn list_pending(&self) -> Result<Vec<StoredApproval>, ApprovalStoreError>;
+
+    /// Move a pending row to `Approved` or `Rejected`; `None` when absent or already decided.
+    async fn decide(
+        &self,
+        queue_id: &str,
+        decision: ApprovalStatus,
+        now: DateTime<Utc>,
+    ) -> Result<Option<StoredApproval>, ApprovalStoreError>;
+
+    /// Mark pending rows queued before `cutoff` as expired; returns how many.
+    async fn expire_pending_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, ApprovalStoreError>;
+}
+
+#[async_trait]
+impl ApprovalRepository for ApprovalStore {
+    async fn enqueue(
+        &self,
+        queue_id: &str,
+        owner: &str,
+        request_json: &str,
+        max_pending: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), ApprovalStoreError> {
+        ApprovalStore::enqueue(self, queue_id, owner, request_json, max_pending, now).await
+    }
+
+    async fn enqueue_all(
+        &self,
+        rows: &[(String, String)],
+        owner: &str,
+        max_pending: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), ApprovalStoreError> {
+        ApprovalStore::enqueue_all(self, rows, owner, max_pending, now).await
+    }
+
+    async fn pending_count(&self) -> Result<usize, ApprovalStoreError> {
+        ApprovalStore::pending_count(self).await
+    }
+
+    async fn list_pending(&self) -> Result<Vec<StoredApproval>, ApprovalStoreError> {
+        ApprovalStore::list_pending(self).await
+    }
+
+    async fn decide(
+        &self,
+        queue_id: &str,
+        decision: ApprovalStatus,
+        now: DateTime<Utc>,
+    ) -> Result<Option<StoredApproval>, ApprovalStoreError> {
+        ApprovalStore::decide(self, queue_id, decision, now).await
+    }
+
+    async fn expire_pending_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, ApprovalStoreError> {
+        ApprovalStore::expire_pending_before(self, cutoff, now).await
+    }
+}
+
 /// Repository over the `approval_queue` table.
 #[derive(Debug, Clone)]
 pub struct ApprovalStore {
@@ -144,6 +240,61 @@ impl ApprovalStore {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Queue a batch in one transaction: nothing is inserted unless every row fits and no key
+    /// exists yet.
+    pub async fn enqueue_all(
+        &self,
+        rows: &[(String, String)],
+        owner: &str,
+        max_pending: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(), ApprovalStoreError> {
+        const COUNT: &str = "SELECT COUNT(*) FROM approval_queue WHERE status = 'pending'";
+        const INSERT: &str = "INSERT INTO approval_queue \
+             (queue_id, owner, request_json, status, queued_at) VALUES ($1, $2, $3, 'pending', $4)";
+        macro_rules! run {
+            ($pool:expr) => {{
+                let mut tx = $pool.begin().await?;
+                let pending: i64 = sqlx::query_scalar(COUNT).fetch_one(&mut *tx).await?;
+                if (pending as usize).saturating_add(rows.len()) > max_pending {
+                    return Err(ApprovalStoreError::Full(max_pending));
+                }
+                for (id, json) in rows {
+                    let res = sqlx::query(INSERT)
+                        .bind(id)
+                        .bind(owner)
+                        .bind(json)
+                        .bind(now)
+                        .execute(&mut *tx)
+                        .await;
+                    match res {
+                        Ok(_) => {}
+                        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                            return Err(ApprovalStoreError::Duplicate(id.clone()));
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                tx.commit().await?;
+                Ok(())
+            }};
+        }
+        match &self.db {
+            Database::Postgres(p) => run!(p),
+            Database::Sqlite(p) => run!(p),
+        }
+    }
+
+    /// Number of pending rows.
+    pub async fn pending_count(&self) -> Result<usize, ApprovalStoreError> {
+        const COUNT: &str = "SELECT COUNT(*) FROM approval_queue WHERE status = 'pending'";
+        let n: i64 = match &self.db {
+            Database::Postgres(p) => sqlx::query_scalar(COUNT).fetch_one(p).await?,
+            Database::Sqlite(p) => sqlx::query_scalar(COUNT).fetch_one(p).await?,
+        };
+        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     /// Fetch one row.

@@ -213,21 +213,24 @@ async fn duplicate_key_in_basket_is_422() {
 fn orders_config_validates_range() {
     assert!(
         ServeOrdersConfig {
-            approval_queue_size: Some(0)
+            approval_queue_size: Some(0),
+            ..Default::default()
         }
         .validate()
         .is_err()
     );
     assert!(
         ServeOrdersConfig {
-            approval_queue_size: Some(10_001)
+            approval_queue_size: Some(10_001),
+            ..Default::default()
         }
         .validate()
         .is_err()
     );
     assert!(
         ServeOrdersConfig {
-            approval_queue_size: Some(10)
+            approval_queue_size: Some(10),
+            ..Default::default()
         }
         .validate()
         .is_ok()

@@ -114,3 +114,47 @@ async fn expiry_and_retention() {
     assert!(store.get("new").await.unwrap().is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn rows(ids: &[&str]) -> Vec<(String, String)> {
+    ids.iter()
+        .map(|i| (i.to_string(), "{}".to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn enqueue_all_is_all_or_nothing() {
+    let (db, _url, dir) = file_db().await;
+    let store = ApprovalStore::new(&db);
+    store.enqueue("k1", "a", "{}", 10, t0()).await.unwrap();
+
+    // Does not fit (1 pending + 3 > 3): nothing inserted.
+    assert!(matches!(
+        store
+            .enqueue_all(&rows(&["a", "b", "c"]), "a", 3, t0())
+            .await,
+        Err(ApprovalStoreError::Full(3))
+    ));
+    assert_eq!(store.pending_count().await.unwrap(), 1);
+
+    // A duplicate in the middle rolls back the earlier inserts.
+    assert!(matches!(
+        store
+            .enqueue_all(&rows(&["a", "k1", "c"]), "a", 10, t0())
+            .await,
+        Err(ApprovalStoreError::Duplicate(id)) if id == "k1"
+    ));
+    assert_eq!(store.pending_count().await.unwrap(), 1);
+    assert!(store.get("a").await.unwrap().is_none());
+
+    store
+        .enqueue_all(&rows(&["a", "b"]), "a", 10, t0())
+        .await
+        .unwrap();
+    assert_eq!(store.pending_count().await.unwrap(), 3);
+    store
+        .decide("a", ApprovalStatus::Rejected, t0())
+        .await
+        .unwrap();
+    assert_eq!(store.pending_count().await.unwrap(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

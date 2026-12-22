@@ -1,6 +1,6 @@
+use chrono::{DateTime, Utc};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use tantra_runtime_api::OrdersRequest;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
@@ -27,7 +27,7 @@ struct Inner {
 struct QueuedOrder {
     id: OrderId,
     request: OrdersRequest,
-    queued_at: Instant,
+    queued_at: DateTime<Utc>,
     status: QueueStatus,
     owner: String,
     close_only: bool,
@@ -77,11 +77,17 @@ impl ApprovalQueue {
     /// Queues a new order for approval.
     ///
     /// Returns the queue position (1-indexed) on success, or an error if the queue is full.
-    pub fn enqueue(&self, order_id: OrderId, request: OrdersRequest) -> Result<usize, ErrorDetail> {
+    pub fn enqueue(
+        &self,
+        order_id: OrderId,
+        request: OrdersRequest,
+        now: DateTime<Utc>,
+    ) -> Result<usize, ErrorDetail> {
         self.enqueue_owned(
             order_id,
             request,
             crate::portfolio::profile_store::DEFAULT_USER_ID,
+            now,
         )
     }
 
@@ -91,8 +97,9 @@ impl ApprovalQueue {
         order_id: OrderId,
         request: OrdersRequest,
         owner: &str,
+        now: DateTime<Utc>,
     ) -> Result<usize, ErrorDetail> {
-        self.push(order_id, request, owner, false)
+        self.push(order_id, request, owner, false, now)
     }
 
     /// [`ApprovalQueue::enqueue_owned`] for an order that may only close a held position.
@@ -101,8 +108,9 @@ impl ApprovalQueue {
         order_id: OrderId,
         request: OrdersRequest,
         owner: &str,
+        now: DateTime<Utc>,
     ) -> Result<usize, ErrorDetail> {
-        self.push(order_id, request, owner, true)
+        self.push(order_id, request, owner, true, now)
     }
 
     fn push(
@@ -111,6 +119,7 @@ impl ApprovalQueue {
         request: OrdersRequest,
         owner: &str,
         close_only: bool,
+        now: DateTime<Utc>,
     ) -> Result<usize, ErrorDetail> {
         let mut inner = self.lock();
         if inner.items.len() >= inner.max_size {
@@ -127,7 +136,7 @@ impl ApprovalQueue {
         inner.items.push_back(QueuedOrder {
             id: order_id,
             request,
-            queued_at: Instant::now(),
+            queued_at: now,
             status: QueueStatus::Pending,
             owner: owner.to_string(),
             close_only,
@@ -142,6 +151,7 @@ impl ApprovalQueue {
         &self,
         batch: Vec<(OrderId, OrdersRequest)>,
         owner: &str,
+        now: DateTime<Utc>,
     ) -> Result<Vec<usize>, ErrorDetail> {
         let mut inner = self.lock();
         if inner.items.len() + batch.len() > inner.max_size {
@@ -173,7 +183,7 @@ impl ApprovalQueue {
             inner.items.push_back(QueuedOrder {
                 id,
                 request,
-                queued_at: Instant::now(),
+                queued_at: now,
                 status: QueueStatus::Pending,
                 owner: owner.to_string(),
                 close_only: false,
@@ -183,7 +193,7 @@ impl ApprovalQueue {
     }
 
     /// Get the pending queue (for display).
-    pub fn pending(&self) -> Vec<Value> {
+    pub fn pending(&self, now: DateTime<Utc>) -> Vec<Value> {
         let inner = self.lock();
         inner
             .items
@@ -201,47 +211,10 @@ impl ApprovalQueue {
                     "qty": q.request.qty.map(|d| d.to_string()),
                     "price": q.request.price.map(|d| d.to_string()),
                     "status": q.status,
-                    "queued_at": q.queued_at.elapsed().as_secs_f64(),
+                    "queued_at": (now - q.queued_at).num_milliseconds() as f64 / 1000.0,
                 })
             })
             .collect()
-    }
-
-    /// Approve the oldest pending order.
-    ///
-    /// Returns the approved order request, or None if no pending orders.
-    /// The approved order is removed from the queue.
-    pub fn approve_oldest(&self) -> Option<OrdersRequest> {
-        self.approve_oldest_owned().map(|(req, _)| req)
-    }
-
-    /// [`ApprovalQueue::approve_oldest`], also returning the owning caller.
-    pub fn approve_oldest_owned(&self) -> Option<(OrdersRequest, String)> {
-        let mut inner = self.lock();
-        let pos = inner
-            .items
-            .iter()
-            .position(|q| q.status == QueueStatus::Pending)?;
-        inner
-            .items
-            .remove(pos)
-            .map(|item: QueuedOrder| (item.request, item.owner))
-    }
-
-    /// Reject the oldest pending order.
-    ///
-    /// Returns the rejected order request, or None if no pending orders.
-    /// The rejected order is removed from the queue.
-    pub fn reject_oldest(&self) -> Option<OrdersRequest> {
-        let mut inner = self.lock();
-        let pos = inner
-            .items
-            .iter()
-            .position(|q| q.status == QueueStatus::Pending)?;
-        inner
-            .items
-            .remove(pos)
-            .map(|item: QueuedOrder| item.request)
     }
 
     /// Approve a specific order by queue_id.
@@ -280,20 +253,14 @@ impl ApprovalQueue {
             })
     }
 
-    /// Remove expired entries (e.g. older than some TTL).
-    pub fn cleanup_expired(&self, ttl: Duration) -> usize {
+    /// Removes pending entries queued before `cutoff`; returns how many.
+    pub fn cleanup_expired(&self, cutoff: DateTime<Utc>) -> usize {
         let mut inner = self.lock();
-        let now = Instant::now();
-        let mut removed = 0;
-        inner.items.retain(|q| {
-            if now.duration_since(q.queued_at) > ttl {
-                removed += 1;
-                false
-            } else {
-                true
-            }
-        });
-        removed
+        let before = inner.items.len();
+        inner
+            .items
+            .retain(|q| q.status != QueueStatus::Pending || q.queued_at >= cutoff);
+        before - inner.items.len()
     }
 }
 

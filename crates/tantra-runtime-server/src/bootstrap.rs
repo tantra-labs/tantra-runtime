@@ -312,6 +312,8 @@ pub struct ServeRiskConfig {
 pub struct ServeOrdersConfig {
     /// Hold placements in an approval queue of this size (1..=10_000); off when `None`.
     pub approval_queue_size: Option<usize>,
+    /// How long a held placement may wait for an operator; 30 minutes when `None`.
+    pub approval_ttl: Option<std::time::Duration>,
 }
 
 impl ServeOrdersConfig {
@@ -636,6 +638,10 @@ pub async fn prepare_server_with_database(
         Some(n) => state.with_approval_queue(n),
         None => state,
     };
+    let state = match config.orders.approval_ttl {
+        Some(ttl) => state.with_approval_ttl(ttl),
+        None => state,
+    };
     // Block/bulk-deal projections back `GET /block-deals` and the chat
     // adapter's `block_deals` tool from `{data_dir}/catalog/block_deals` (T7.2/T7.3).
     let mut state = state.with_block_deals(&config.data_dir);
@@ -733,7 +739,7 @@ pub async fn prepare_server_with_database(
             .with_order_ledger_store(Arc::new(
                 tantra_runtime_persistence::SqlxOrderLedgerStore::new(&db),
             ))
-            .with_database(db);
+            .with_database(db.clone());
         // Restore the shared risk gate (ADR 0008): limits and the configured trading state
         // are already set, so the restore can only tighten. A corrupt snapshot fails boot
         // (fail closed).
@@ -748,6 +754,20 @@ pub async fn prepare_server_with_database(
             .await
             .context("restoring persisted order ledger")?;
         tracing::info!(restored, "restored persisted order ledger");
+        // Durable approval queue (gap 0021): pending items live in the store, so a restart
+        // only has to prove they still decode. A corrupt row fails boot (fail closed).
+        if config.orders.approval_queue_size.is_some() {
+            let store = Arc::new(tantra_runtime_persistence::ApprovalStore::new(&db));
+            let pending = tantra_runtime_persistence::ApprovalRepository::list_pending(&*store)
+                .await
+                .context("reading pending approvals")?;
+            for row in &pending {
+                crate::approvals::validate_stored(row)
+                    .with_context(|| format!("stored approval {} does not decode", row.queue_id))?;
+            }
+            tracing::info!(pending = pending.len(), "restored pending approvals");
+            state = state.with_approval_store(store);
+        }
     } else {
         tracing::info!("order ledger is in memory only (no TANTRA_DATABASE_URL)");
     }

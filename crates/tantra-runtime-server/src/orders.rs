@@ -497,15 +497,14 @@ pub(crate) async fn post_orders_basket(
         batch.push((key, queued));
     }
     let keys: Vec<String> = batch.iter().map(|(k, _)| k.clone()).collect();
-    match queue.enqueue_all_owned(batch, owner) {
+    match crate::approvals::enqueue_batch(&state, queue, batch, owner).await {
         Ok(positions) => success(json!({
             "status": "queued",
             "basket_id": req.basket_id,
             "queue_ids": keys,
             "queue_positions": positions,
         })),
-        Err(detail) if detail.code == ErrorCode::Conflict => failure(StatusCode::CONFLICT, detail),
-        Err(detail) => failure(StatusCode::TOO_MANY_REQUESTS, detail),
+        Err(response) => response,
     }
 }
 
@@ -698,10 +697,13 @@ pub(crate) async fn post_orders(
         // (`.agents/rules/security-and-secrets.md` §2.3).
         let mut queued = req.clone();
         queued.client_order_id = Some(ledger_id.clone());
-        let position = match queue.enqueue_owned(ledger_id.clone(), queued, owner) {
-            Ok(pos) => pos,
-            Err(detail) => return failure(StatusCode::TOO_MANY_REQUESTS, detail),
-        };
+        let position =
+            match crate::approvals::enqueue(&state, queue, ledger_id.clone(), queued, owner, false)
+                .await
+            {
+                Ok(pos) => pos,
+                Err(response) => return response,
+            };
         #[derive(serde::Serialize)]
         struct QueuedResponse {
             status: &'static str,
@@ -883,8 +885,10 @@ pub(crate) async fn post_close_positions(
             client_order_id: Some(key.clone()),
         };
         if let Some(queue) = &state.approval_queue {
-            if let Err(detail) = queue.enqueue_close(key.clone(), req, &caller.0) {
-                return failure(StatusCode::TOO_MANY_REQUESTS, detail);
+            if let Err(response) =
+                crate::approvals::enqueue(&state, queue, key.clone(), req, &caller.0, true).await
+            {
+                return response;
             }
         } else if let Err(response) =
             gate_and_record(&state, &account, &req, key.clone(), false, true).await
@@ -898,8 +902,7 @@ pub(crate) async fn post_close_positions(
 /// GET /approvals: list pending orders in the approval queue (E5-S4).
 pub(crate) async fn get_approval_queue(State(state): State<Arc<AppState>>) -> Response {
     if let Some(queue) = &state.approval_queue {
-        let pending = queue.pending();
-        success(json!({"queue": pending}))
+        crate::approvals::list(&state, queue).await
     } else {
         success(json!({"queue": []}))
     }
@@ -910,19 +913,18 @@ pub(crate) async fn post_approve_order_by_id(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    approve_with(state, |queue| queue.approve_owned(&id)).await
+    approve_with(state, id).await
 }
 
 /// Shared tail of the approve routes: pick the request from the queue, then run it through the
 /// risk stage bypassing the queue.
-async fn approve_with(
-    state: Arc<AppState>,
-    pick: impl FnOnce(
-        &tantra_runtime_engine::runtime::approval::ApprovalQueue,
-    ) -> Option<tantra_runtime_engine::runtime::approval::ApprovedOrder>,
-) -> Response {
+async fn approve_with(state: Arc<AppState>, id: String) -> Response {
     if let Some(queue) = &state.approval_queue {
-        if let Some(approved) = pick(queue) {
+        let picked = match crate::approvals::approve(&state, queue, &id).await {
+            Ok(picked) => picked,
+            Err(response) => return response,
+        };
+        if let Some(approved) = picked {
             let req = approved.request;
             // Re-process the approved order through the risk stage BYPASSING the queue. The
             // queued row keeps the caller's idempotency key (ADR 0019 decision 3), so approval
@@ -982,7 +984,7 @@ pub(crate) async fn post_reject_order_by_id(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    reject_with(state, |queue| queue.reject(&id))
+    reject_with(state, id).await
 }
 
 // Internal version of post_orders that bypasses the approval queue (for approved orders)
@@ -1112,12 +1114,13 @@ async fn gate_and_record(
     }
 }
 
-fn reject_with(
-    state: Arc<AppState>,
-    pick: impl FnOnce(&tantra_runtime_engine::runtime::approval::ApprovalQueue) -> Option<OrdersRequest>,
-) -> Response {
+async fn reject_with(state: Arc<AppState>, id: String) -> Response {
     if let Some(queue) = &state.approval_queue {
-        if pick(queue).is_some() {
+        let rejected = match crate::approvals::reject(&state, queue, &id).await {
+            Ok(rejected) => rejected,
+            Err(response) => return response,
+        };
+        if rejected {
             success(json!({
                 "status": "rejected",
                 "message": "Order rejected by operator"

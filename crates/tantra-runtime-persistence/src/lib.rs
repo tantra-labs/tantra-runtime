@@ -29,7 +29,9 @@ pub mod sessions;
 pub mod trade_journal;
 pub mod traders;
 
-pub use approvals::{ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval};
+pub use approvals::{
+    ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval,
+};
 pub use audit::{AuditError, AuditLedger, AuditLedgerRecord, GENESIS_HASH, SqliteAuditLedger};
 pub use correlation::{
     CorrelationClock, CorrelationStoreError, CorrelationWriter, SqlxOrderCorrelationStore,

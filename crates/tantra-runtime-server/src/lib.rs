@@ -38,6 +38,7 @@ pub use tantra_runtime_engine::runtime::caller_strategies::CallerStrategies;
 pub use tantra_runtime_engine::runtime::{
     clock, library_client, market_feed, quant_adapters, ticks_file,
 };
+pub mod approvals;
 pub mod chat;
 pub mod chat_threads;
 mod derivatives_lab;

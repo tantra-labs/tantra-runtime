@@ -213,6 +213,10 @@ pub struct AppState {
     /// When enabled, `POST /orders` is held in the queue until approved by an operator.
     /// Cancel and modify bypass the queue.
     pub approval_queue: Option<Arc<ApprovalQueue>>,
+    /// Durable approval queue (runtime gap 0021); the source of truth when set.
+    pub(crate) approval_store: Option<Arc<dyn tantra_runtime_persistence::ApprovalRepository>>,
+    /// Pending approvals older than this are expired.
+    pub(crate) approval_ttl: std::time::Duration,
     /// Trade-performance journal repository backing `/trade-journal/*`. `None` until configured
     /// with [`AppState::with_journal_repository`] (durable) or [`AppState::with_journal_store`]
     /// (in-memory).
@@ -332,6 +336,8 @@ impl AppState {
             compute: crate::limits::ComputePool::default(),
             clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
             approval_queue: None,
+            approval_store: None,
+            approval_ttl: crate::approvals::DEFAULT_APPROVAL_TTL,
             journal: None,
             trade_journal_writer: None,
             orders: orders.clone(),
@@ -568,6 +574,22 @@ impl AppState {
     /// Cancel and modify bypass the queue. `max_size` bounds the queue (default 100).
     pub fn with_approval_queue(mut self, max_size: usize) -> Self {
         self.approval_queue = Some(Arc::new(ApprovalQueue::new(max_size)));
+        self
+    }
+
+    /// Attaches the durable approval store; it replaces the in-memory queue as the source of
+    /// truth (the queue still bounds the pending count).
+    pub fn with_approval_store(
+        mut self,
+        store: Arc<dyn tantra_runtime_persistence::ApprovalRepository>,
+    ) -> Self {
+        self.approval_store = Some(store);
+        self
+    }
+
+    /// Sets how long a placement may wait for an operator before it expires.
+    pub fn with_approval_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.approval_ttl = ttl;
         self
     }
 
