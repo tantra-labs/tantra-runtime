@@ -228,6 +228,9 @@ impl ApprovalRepository for FailingStore {
     ) -> Result<u64, ApprovalStoreError> {
         Ok(0)
     }
+    async fn purge_decided_before(&self, _: DateTime<Utc>) -> Result<u64, ApprovalStoreError> {
+        Ok(0)
+    }
 
     async fn get(&self, _: &str) -> Result<Option<StoredApproval>, ApprovalStoreError> {
         Err(ApprovalStoreError::Database(sqlx::Error::PoolTimedOut))

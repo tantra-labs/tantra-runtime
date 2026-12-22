@@ -146,6 +146,9 @@ pub trait ApprovalRepository: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<u64, ApprovalStoreError>;
 
+    /// Retention: delete decided/expired rows decided before `cutoff`; returns how many.
+    async fn purge_decided_before(&self, cutoff: DateTime<Utc>) -> Result<u64, ApprovalStoreError>;
+
     /// Fetch one row, whatever its status.
     async fn get(&self, queue_id: &str) -> Result<Option<StoredApproval>, ApprovalStoreError>;
 }
@@ -196,6 +199,10 @@ impl ApprovalRepository for ApprovalStore {
         now: DateTime<Utc>,
     ) -> Result<u64, ApprovalStoreError> {
         ApprovalStore::expire_pending_before(self, cutoff, now).await
+    }
+
+    async fn purge_decided_before(&self, cutoff: DateTime<Utc>) -> Result<u64, ApprovalStoreError> {
+        ApprovalStore::purge_decided_before(self, cutoff).await
     }
 
     async fn get(&self, queue_id: &str) -> Result<Option<StoredApproval>, ApprovalStoreError> {

@@ -219,6 +219,16 @@ impl CallerPaperAccounts {
         Ok(())
     }
 
+    /// Frees the claimed keys `ids` held by `owner` (a key claimed by someone else stays).
+    pub fn release_client_order_ids(&self, owner: &str, ids: &[String]) {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        for id in ids {
+            if guard.claimed_ids.get(id).is_some_and(|o| o == owner) {
+                guard.claimed_ids.remove(id);
+            }
+        }
+    }
+
     /// Feeds `bars` to every active caller exchange and appends them to the bounded replay
     /// history for callers activated later.
     pub fn advance_all(&self, shared: &SharedLedger, bars: &[Bar]) -> Result<(), ErrorDetail> {
@@ -278,12 +288,33 @@ fn conflict_client_order_id() -> ErrorDetail {
         .with_context(json!({ "reason": "client_order_id_in_use" }))
 }
 
+/// The id mapping of one gateway, both directions kept in step so a drain never inverts it.
+#[derive(Default)]
+struct IdMaps {
+    ledger_to_broker: HashMap<String, String>,
+    broker_to_ledger: HashMap<String, String>,
+}
+
+impl IdMaps {
+    fn insert(&mut self, ledger_id: String, broker_id: String) {
+        self.broker_to_ledger
+            .insert(broker_id.clone(), ledger_id.clone());
+        self.ledger_to_broker.insert(ledger_id, broker_id);
+    }
+
+    fn remove_ledger(&mut self, ledger_id: &str) {
+        if let Some(broker_id) = self.ledger_to_broker.remove(ledger_id) {
+            self.broker_to_ledger.remove(&broker_id);
+        }
+    }
+}
+
 /// Shared handle on one caller's paper exchange.
 #[derive(Clone)]
 pub struct ExecGateway {
     exchange: Arc<Mutex<PaperExchange>>,
     /// Ledger order id -> broker order id (`PAPER-0001`-style) as returned by the exchange.
-    ledger_to_broker: Arc<Mutex<HashMap<String, String>>>,
+    ids: Arc<Mutex<IdMaps>>,
     /// Cumulative filled quantity per ledger order id, so partial fills report a running
     /// cumulative quantity to the ledger.
     cum_qty: Arc<Mutex<HashMap<String, Decimal>>>,
@@ -303,7 +334,7 @@ impl ExecGateway {
     pub fn new(exchange: PaperExchange) -> Self {
         Self {
             exchange: Arc::new(Mutex::new(exchange)),
-            ledger_to_broker: Arc::default(),
+            ids: Arc::default(),
             cum_qty: Arc::default(),
             last_seen_fills: Arc::default(),
             last_seen_events: Arc::default(),
@@ -414,7 +445,7 @@ impl ExecGateway {
             .submit_order(request, created_at);
         match result {
             Ok(broker_id) => {
-                self.ledger_to_broker
+                self.ids
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(ledger_id.clone(), broker_id.clone());
@@ -490,9 +521,10 @@ impl ExecGateway {
     /// caller's job; see `orders::delete_order`).
     pub fn cancel(&self, ledger: &OrderLedger, order_id: &str) {
         let Some(broker_id) = self
-            .ledger_to_broker
+            .ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .ledger_to_broker
             .get(order_id)
             .cloned()
         else {
@@ -524,7 +556,11 @@ impl ExecGateway {
                 tracing::warn!(order_id, error = %e, "paper exchange cancel failed");
             }
         }
-        self.ledger_to_broker
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove_ledger(order_id);
+        self.cum_qty
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(order_id);
@@ -601,16 +637,10 @@ impl ExecGateway {
     /// fills of marketable orders) and on advance (bar-driven fills).
     fn drain_fills(&self, ledger: &OrderLedger, account_id: &AccountId, shared: &SharedLedger) {
         let exchange = self.exchange.lock().unwrap_or_else(PoisonError::into_inner);
-        let mapping = self
-            .ledger_to_broker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         // The exchange streams fills/events keyed by broker order id; the ledger is keyed by
         // the REST id, so look the other way.
-        let broker_to_ledger: HashMap<&str, &str> = mapping
-            .iter()
-            .map(|(ledger_id, broker_id)| (broker_id.as_str(), ledger_id.as_str()))
-            .collect();
+        let broker_to_ledger = &ids.broker_to_ledger;
         let mut cum = self.cum_qty.lock().unwrap_or_else(PoisonError::into_inner);
         let mut fills_cursor = self
             .last_seen_fills
@@ -626,7 +656,7 @@ impl ExecGateway {
             let Some(ledger_id) = broker_to_ledger.get(fill.order_id.as_str()) else {
                 continue;
             };
-            let ledger_id = ledger_id.to_string();
+            let ledger_id = ledger_id.clone();
             let entry = cum.entry(ledger_id.clone()).or_default();
             *entry += fill.quantity.value();
             let cumulative = *entry;
@@ -714,6 +744,46 @@ impl ExecGateway {
             self.publish(exchange_event_to_json(event));
         }
         *events_cursor = events.len();
+
+        // Forget every order the exchange has finished with (or never knew), so these maps
+        // hold only open orders (gap 0021).
+        let finished: Vec<String> = ids
+            .ledger_to_broker
+            .iter()
+            .filter(|(_, broker_id)| {
+                !exchange.order(broker_id).is_some_and(|w| {
+                    matches!(
+                        w.state,
+                        OrderState::New
+                            | OrderState::Working
+                            | OrderState::PartiallyFilled
+                            | OrderState::StopTriggered
+                    )
+                })
+            })
+            .map(|(ledger_id, _)| ledger_id.clone())
+            .collect();
+        for ledger_id in finished {
+            ids.remove_ledger(&ledger_id);
+            cum.remove(&ledger_id);
+        }
+    }
+
+    /// How many orders the gateway still maps to a broker id (open orders only).
+    pub fn tracked_orders(&self) -> usize {
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ledger_to_broker
+            .len()
+    }
+
+    /// How many orders still carry a running filled-quantity total.
+    pub fn tracked_fill_totals(&self) -> usize {
+        self.cum_qty
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
 

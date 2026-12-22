@@ -943,6 +943,10 @@ impl PreparedServer {
                 crate::risk_reference::REFERENCE_REFRESH_INTERVAL,
             )
         });
+        let retention = crate::retention::spawn_retention_task(
+            state.clone(),
+            crate::retention::RETENTION_INTERVAL,
+        );
         on_bound(bound_addr, warning.as_deref());
 
         let served = crate::serve_with_config(listener, state.clone(), &api_config, shutdown)
@@ -960,6 +964,7 @@ impl PreparedServer {
         if let Some(refresher) = refresher {
             refresher.stop().await;
         }
+        retention.stop().await;
         if let Some(snapshotter) = snapshotter {
             snapshotter.stop().await;
         }

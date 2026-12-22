@@ -61,6 +61,7 @@ mod portfolio;
 mod probes;
 mod profile;
 mod reports;
+pub mod retention;
 pub mod risk_persistence;
 pub mod risk_reference;
 mod route_table;

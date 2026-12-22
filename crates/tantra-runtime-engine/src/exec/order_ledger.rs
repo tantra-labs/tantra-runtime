@@ -647,6 +647,32 @@ impl OrderLedger {
             .cloned()
     }
 
+    /// Removes rows that ended unfilled (`Cancelled`, `Rejected` or `Expired`, no fill at all)
+    /// and were created before `cutoff`, with their refusals; returns the removed ids.
+    ///
+    /// A row with any fill is never removed: positions and `closable` are summed from the
+    /// rows' fills.
+    pub fn prune_unfilled_terminal_before(&self, cutoff: DateTime<Utc>) -> Vec<String> {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        let doomed: Vec<String> = guard
+            .values()
+            .filter(|o| {
+                matches!(
+                    o.status(),
+                    OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired
+                ) && o.filled_qty().is_zero()
+                    && o.created_at() < cutoff
+            })
+            .map(|o| o.order_id().to_owned())
+            .collect();
+        for id in &doomed {
+            guard.remove(id);
+            refusals.remove(id);
+        }
+        doomed
+    }
+
     /// Looks up one row by client order id.
     pub fn get(&self, order_id: &str) -> Option<Order> {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);

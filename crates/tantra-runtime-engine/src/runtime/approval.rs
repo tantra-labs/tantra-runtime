@@ -226,31 +226,27 @@ impl ApprovalQueue {
     /// only close a position.
     pub fn approve_owned(&self, queue_id: &OrderId) -> Option<ApprovedOrder> {
         let mut inner = self.lock();
-        inner
+        let index = inner
             .items
-            .iter_mut()
-            .find(|q| q.id == *queue_id && q.status == QueueStatus::Pending)
-            .map(|q| {
-                q.status = QueueStatus::Approved;
-                ApprovedOrder {
-                    request: q.request.clone(),
-                    owner: q.owner.clone(),
-                    close_only: q.close_only,
-                }
-            })
+            .iter()
+            .position(|q| q.id == *queue_id && q.status == QueueStatus::Pending)?;
+        // A decided item leaves the queue so it stops counting against `max_size`.
+        let q = inner.items.remove(index)?;
+        Some(ApprovedOrder {
+            request: q.request,
+            owner: q.owner,
+            close_only: q.close_only,
+        })
     }
 
     /// Reject a specific order by queue_id.
     pub fn reject(&self, queue_id: &OrderId) -> Option<OrdersRequest> {
         let mut inner = self.lock();
-        inner
+        let index = inner
             .items
-            .iter_mut()
-            .find(|q| q.id == *queue_id && q.status == QueueStatus::Pending)
-            .map(|q| {
-                q.status = QueueStatus::Rejected;
-                q.request.clone()
-            })
+            .iter()
+            .position(|q| q.id == *queue_id && q.status == QueueStatus::Pending)?;
+        inner.items.remove(index).map(|q| q.request)
     }
 
     /// Removes pending entries queued before `cutoff`; returns how many.
