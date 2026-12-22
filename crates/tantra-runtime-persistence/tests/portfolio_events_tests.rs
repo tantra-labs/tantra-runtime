@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tantra_runtime_persistence::{
@@ -19,7 +21,7 @@ fn p(n: i64) -> Payload {
 }
 
 async fn setup() -> (Database, PortfolioEventStore) {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     let s = PortfolioEventStore::new(&db);
     (db, s)
@@ -144,16 +146,16 @@ async fn archive_journal_conflict_marks_nothing() {
 #[tokio::test]
 async fn unknown_kind_is_corrupt() {
     let (db, s) = setup().await;
-    let Database::Sqlite(pool) = &db else {
-        panic!("sqlite expected");
-    };
-    sqlx::query(
-        "INSERT INTO portfolio_events (scope, kind, event_key, payload_json) \
-         VALUES ('a', 'bogus', NULL, '{}')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    let sql = "INSERT INTO portfolio_events (scope, kind, event_key, payload_json) \
+               VALUES ('a', 'bogus', NULL, '{}')";
+    match &db {
+        Database::Postgres(pool) => {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+        Database::Sqlite(pool) => {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+    }
     let err = s.page("a", 0, 10).await.unwrap_err();
     assert!(matches!(err, PortfolioEventError::Corrupt(_)));
 }

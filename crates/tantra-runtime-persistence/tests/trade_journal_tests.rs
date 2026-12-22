@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tantra_core::{Currency, Exchange, InstrumentId, Money, PositionSide, Price, Quantity};
@@ -10,7 +12,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn store() -> SqlxTradeJournalStore {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
     SqlxTradeJournalStore::new(&db)
 }
@@ -95,13 +97,17 @@ async fn account_cap_is_enforced_per_owner() {
 }
 
 /// A store whose tables were filled by `seed`, a statement producing many rows.
-async fn seeded_store(seed: &str) -> SqlxTradeJournalStore {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+async fn seeded_store(sqlite_seed: &str, pg_seed: &str) -> SqlxTradeJournalStore {
+    let db = support::test_db().await;
     migrate(&db).await.unwrap();
-    let Database::Sqlite(pool) = &db else {
-        panic!("sqlite expected");
-    };
-    sqlx::query(seed).execute(pool).await.unwrap();
+    match &db {
+        Database::Postgres(pool) => {
+            sqlx::query(pg_seed).execute(pool).await.unwrap();
+        }
+        Database::Sqlite(pool) => {
+            sqlx::query(sqlite_seed).execute(pool).await.unwrap();
+        }
+    }
     SqlxTradeJournalStore::new(&db)
 }
 
@@ -111,6 +117,9 @@ async fn note_cap_refuses_new_days_but_not_replacements() {
         "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) \
          INSERT INTO trade_journal_notes (owner, account_id, day, note_text) \
          SELECT 'u', 'a', date('2000-01-01', '+' || i || ' days'), 'x' FROM n",
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) \
+         INSERT INTO trade_journal_notes (owner, account_id, day, note_text) \
+         SELECT 'u', 'a', to_char(DATE '2000-01-01' + i, 'YYYY-MM-DD'), 'x' FROM n",
     )
     .await;
     s.create_account("u", &account("a")).await.unwrap();
@@ -136,6 +145,10 @@ async fn note_cap_refuses_new_days_but_not_replacements() {
 #[tokio::test]
 async fn an_oversized_range_is_refused_not_truncated() {
     let s = seeded_store(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) \
+         INSERT INTO trade_journal_trades \
+         (owner, trade_id, exit_date, schema_version, payload_json, annotation_json) \
+         SELECT 'u', 'x' || i, '2026-03-10', 1, '{}', '{}' FROM n",
         "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) \
          INSERT INTO trade_journal_trades \
          (owner, trade_id, exit_date, schema_version, payload_json, annotation_json) \
@@ -349,11 +362,9 @@ async fn notes_upsert_order_and_isolation() {
 
 #[tokio::test]
 async fn data_survives_reopening_a_file_database() {
-    let dir = std::env::temp_dir().join(format!("tantra-journal-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}", dir.join("j.db").display());
+    let (first, url) = support::shared_test_db().await;
     {
-        let db = Database::connect(&url).await.unwrap();
+        let db = first;
         migrate(&db).await.unwrap();
         let s = SqlxTradeJournalStore::new(&db);
         s.create_account("u", &account("a")).await.unwrap();
@@ -379,7 +390,6 @@ async fn data_survives_reopening_a_file_database() {
             .len(),
         1
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -403,11 +413,7 @@ async fn hostile_strings_are_stored_literally() {
 /// annotation patch may be lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_writers_do_not_fail_or_lose_updates() {
-    let dir = std::env::temp_dir().join(format!("tantra-journal-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = Database::connect(&format!("sqlite://{}", dir.join("t.db").display()))
-        .await
-        .unwrap();
+    let (db, _url) = support::shared_test_db().await;
     migrate(&db).await.unwrap();
     let s = SqlxTradeJournalStore::new(&db);
     s.create_account("u", &account("a")).await.unwrap();
@@ -455,5 +461,22 @@ async fn concurrent_writers_do_not_fail_or_lose_updates() {
     let t = trades.iter().find(|t| t.trade_id == "t").unwrap();
     assert_eq!(t.annotation.rating, Some(5));
     assert_eq!(t.annotation.review.as_deref(), Some("r"));
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn money_fields_round_trip_high_precision_exactly() {
+    let s = store().await;
+    let mut t = trade("hp", day(2026, 3, 10));
+    t.realized_pnl = Money::inr(dec("123456789.123456789"));
+    t.entry_price = Price::try_new(dec("1.10")).unwrap();
+    t.fees = Money::inr(dec("0.000000001"));
+    assert!(s.record_closed_trade("u", &t).await.unwrap());
+    let got = s.closed_trades("u", None, None).await.unwrap();
+    assert_eq!(
+        got[0].realized_pnl.amount().to_string(),
+        "123456789.123456789"
+    );
+    assert_eq!(got[0].entry_price.value().to_string(), "1.10");
+    assert_eq!(got[0].fees.amount().to_string(), "0.000000001");
+    assert_eq!(got, vec![t]);
 }

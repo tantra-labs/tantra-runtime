@@ -1,6 +1,8 @@
 //! Portfolio repository tests (plan 0014 A2): normalized SQL round-trip, revision CAS,
 //! no-op re-put, caller isolation, limits and child-row replacement — SQLite in-memory.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -18,7 +20,7 @@ use tantra_runtime_persistence::{
 };
 
 async fn store() -> (Database, SqlxPortfolioStore) {
-    let db = Database::connect("sqlite::memory:").await.expect("connect");
+    let db = support::test_db().await;
     migrate(&db).await.expect("migrate");
     let store = SqlxPortfolioStore::new(&db);
     (db, store)
@@ -323,18 +325,16 @@ async fn shrinking_put_removes_child_rows() {
     assert_eq!(got.accounts.len(), 1);
     assert_eq!(got.accounts[0].positions.len(), 1);
     assert_eq!(got.trades.len(), 1);
-    let Database::Sqlite(pool) = &db else {
-        panic!("sqlite expected")
-    };
     for (table, want) in [
         ("portfolio_accounts", 1_i64),
         ("portfolio_tax_lots", 1),
         ("portfolio_trades", 1),
     ] {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        let n: i64 = match &db {
+            Database::Postgres(pool) => sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap(),
+            Database::Sqlite(pool) => sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap(),
+        };
         assert_eq!(n, want, "{table}");
     }
 }
@@ -583,4 +583,23 @@ fn legacy_document_json_gets_extras_defaults() {
     assert_eq!(doc.meta, PortfolioDocumentMeta::default());
     assert!(doc.cash_ledger.is_empty());
     assert!(doc.orders.is_empty());
+}
+
+#[tokio::test]
+async fn holdings_round_trip_high_precision_exactly() {
+    let (_db, store) = store().await;
+    let mut doc = sample();
+    doc.accounts[0].positions[0].position.quantity =
+        Quantity::try_new(dec!(123456789.123456789)).unwrap();
+    doc.accounts[0].positions[0].position.avg_price = Price::try_new(dec!(1.10)).unwrap();
+    doc.accounts[0].positions[0].position.unrealized_pnl = Money::inr(dec!(0.000000001));
+    store
+        .put("alice", DEFAULT_PORTFOLIO_ID, 0, doc, at())
+        .await
+        .unwrap();
+    let got = store.get("alice", DEFAULT_PORTFOLIO_ID).await.unwrap();
+    let p = &got.accounts[0].positions[0].position;
+    assert_eq!(p.quantity.value().to_string(), "123456789.123456789");
+    assert_eq!(p.avg_price.value().to_string(), "1.10");
+    assert_eq!(p.unrealized_pnl.amount().to_string(), "0.000000001");
 }
