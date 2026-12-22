@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0064](0064-daily-loss-limit-across-replicas.md) | Daily-loss and order-to-trade limits are counted per replica; limit halts do not reach other replicas; replicas overwrite one risk snapshot row | `tantra-runtime-server` (`risk_persistence.rs`), `tantra-runtime-persistence`, provider `tantra-risk` | Open (2026-12-22) |
 | [0063](0063-reconciled-fill-algo-id-and-estimates.md) | Reconciled fills: algo id not seeded after a restart, estimated prices not marked, trade book only for Zerodha | `tantra-runtime-engine` (`actors/broker_events.rs`), `tantra-runtime-persistence` (`oms_restore.rs`) | Open (2026-12-22) |
 | [0062](0062-daily-loss-limit-leftovers.md) | Daily-loss limit leftovers: late fill after a crash, unknown-outcome exits block until restart, positions lagging the order book, broker reads per refused order, refusal logged for approved exits, REST refused remainder | `tantra-runtime-engine` (`actors`), `tantra-runtime-persistence`, `tantra-runtime-server` (`orders.rs`) | Open (2026-12-22) |
 | [0060](0060-postgres-paths-never-exercised.md) | No PostgreSQL code path has run against a real server | `tantra-runtime-persistence` | Open (2026-12-21) |
