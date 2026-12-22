@@ -49,7 +49,7 @@ pub enum OrderStatus {
 
 impl OrderStatus {
     /// A row in this status never changes again.
-    fn is_terminal(self) -> bool {
+    pub fn is_terminal(self) -> bool {
         matches!(
             self,
             Self::Filled | Self::Cancelled | Self::Rejected | Self::Expired
@@ -252,6 +252,72 @@ impl Order {
     pub fn without_reject_reason(mut self) -> Self {
         self.reject_reason = None;
         self
+    }
+}
+
+/// The lossless storage shape of an [`Order`] (runtime gap 0021): decimals stay exact and the
+/// time-in-force is kept, unlike the REST wire shape below (JSON numbers, no `tif`).
+#[derive(Serialize, Deserialize)]
+struct StoredOrder {
+    order_id: String,
+    instrument_id: InstrumentId,
+    side: OrderSide,
+    order_type: OrderType,
+    quantity: Decimal,
+    price: Option<Decimal>,
+    tif: TimeInForce,
+    created_at: DateTime<Utc>,
+    status: OrderStatus,
+    filled_qty: Decimal,
+    avg_fill_price: Option<Decimal>,
+    filled_at: Option<DateTime<Utc>>,
+    reject_reason: Option<RejectReason>,
+}
+
+impl Order {
+    /// The row as lossless JSON for the durable ledger.
+    ///
+    /// # Errors
+    /// When serialization fails.
+    pub fn to_stored_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&StoredOrder {
+            order_id: self.order_id.clone(),
+            instrument_id: self.instrument_id.clone(),
+            side: self.side,
+            order_type: self.order_type,
+            quantity: self.quantity,
+            price: self.price,
+            tif: self.tif,
+            created_at: self.created_at,
+            status: self.status,
+            filled_qty: self.filled_qty,
+            avg_fill_price: self.avg_fill_price,
+            filled_at: self.filled_at,
+            reject_reason: self.reject_reason.clone(),
+        })
+    }
+
+    /// Rebuilds a row from [`Order::to_stored_json`] output.
+    ///
+    /// # Errors
+    /// When the JSON is not a stored order.
+    pub fn from_stored_json(json: &str) -> Result<Self, serde_json::Error> {
+        let s: StoredOrder = serde_json::from_str(json)?;
+        Ok(Self {
+            order_id: s.order_id,
+            instrument_id: s.instrument_id,
+            side: s.side,
+            order_type: s.order_type,
+            quantity: s.quantity,
+            price: s.price,
+            tif: s.tif,
+            created_at: s.created_at,
+            status: s.status,
+            filled_qty: s.filled_qty,
+            avg_fill_price: s.avg_fill_price,
+            filled_at: s.filled_at,
+            reject_reason: s.reject_reason,
+        })
     }
 }
 

@@ -172,6 +172,12 @@ impl CallerPaperAccounts {
         Ok(acct)
     }
 
+    /// A snapshot of every account (cheap clones sharing the live ledgers).
+    pub fn accounts(&self) -> Vec<PaperAccount> {
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        guard.accounts.values().cloned().collect()
+    }
+
     /// Ensures `order_id` has not already been claimed by a different caller.
     pub fn check_client_order_id(&self, order_id: &str, owner: &str) -> Result<(), ErrorDetail> {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);

@@ -53,6 +53,7 @@ mod mcp_ports;
 mod mcp_route;
 pub mod openapi;
 mod options_chain;
+pub mod order_persistence;
 pub mod orders;
 pub mod paper_serve;
 mod portfolio;

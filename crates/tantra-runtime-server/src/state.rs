@@ -198,6 +198,9 @@ pub struct AppState {
     pub risk_engine: SharedRiskEngine,
     /// Durable store the shared gate is snapshotted to; `None` keeps it purely in memory.
     pub(crate) risk_snapshots: Option<tantra_runtime_persistence::RiskSnapshotStore>,
+    /// Durable order-ledger rows (runtime gap 0021); `None` keeps the ledger in memory only.
+    pub(crate) order_ledger_store:
+        Option<Arc<dyn tantra_runtime_persistence::OrderLedgerRepository>>,
     /// Serializes snapshot-then-save so an older snapshot can never be written after a newer
     /// one (a stale save would otherwise overwrite a just-persisted halt).
     pub(crate) risk_persist_lock: Arc<tokio::sync::Mutex<()>>,
@@ -324,6 +327,7 @@ impl AppState {
             // operator states with no "untouched" one); `Active` is the sensible start.
             risk_engine: SharedRiskEngine::new(engine),
             risk_snapshots: None,
+            order_ledger_store: None,
             risk_persist_lock: Arc::default(),
             compute: crate::limits::ComputePool::default(),
             clock: Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
@@ -499,6 +503,34 @@ impl AppState {
         store: tantra_runtime_persistence::RiskSnapshotStore,
     ) -> Self {
         self.risk_snapshots = Some(store);
+        self
+    }
+
+    /// The paper account (ledger and exchange) of `caller`, created on first use.
+    ///
+    /// # Errors
+    /// When the account table is full.
+    pub fn paper_account(
+        &self,
+        caller: &str,
+    ) -> Result<tantra_runtime_engine::exec::paper_exchange::PaperAccount, ErrorDetail> {
+        self.paper_accounts.for_caller(caller)
+    }
+
+    /// Ensures `order_id` is not claimed by a caller other than `owner`.
+    ///
+    /// # Errors
+    /// `Conflict` when another caller owns the id.
+    pub fn check_client_order_id(&self, order_id: &str, owner: &str) -> Result<(), ErrorDetail> {
+        self.paper_accounts.check_client_order_id(order_id, owner)
+    }
+
+    /// Attaches the durable order-ledger store (runtime gap 0021).
+    pub fn with_order_ledger_store(
+        mut self,
+        store: Arc<dyn tantra_runtime_persistence::OrderLedgerRepository>,
+    ) -> Self {
+        self.order_ledger_store = Some(store);
         self
     }
 

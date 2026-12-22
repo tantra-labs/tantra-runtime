@@ -730,6 +730,9 @@ pub async fn prepare_server_with_database(
                 &db,
             )))
             .with_risk_snapshots(risk_snapshots)
+            .with_order_ledger_store(Arc::new(
+                tantra_runtime_persistence::SqlxOrderLedgerStore::new(&db),
+            ))
             .with_database(db);
         // Restore the shared risk gate (ADR 0008): limits and the configured trading state
         // are already set, so the restore can only tighten. A corrupt snapshot fails boot
@@ -739,6 +742,14 @@ pub async fn prepare_server_with_database(
             .await
             .context("restoring persisted risk gate state")?;
         tracing::info!(?scope, "restored persisted risk gate state");
+        // The REST `ExecGateway` is always the in-process paper exchange (live execution runs
+        // beside it on its own gateway), so a restart loses every working paper order.
+        let restored = crate::order_persistence::restore_order_ledger(&state, true)
+            .await
+            .context("restoring persisted order ledger")?;
+        tracing::info!(restored, "restored persisted order ledger");
+    } else {
+        tracing::info!("order ledger is in memory only (no TANTRA_DATABASE_URL)");
     }
 
     // The tool runtime (chat tools + MCP server) is LLM-independent and always built so
@@ -895,6 +906,10 @@ impl PreparedServer {
                 crate::risk_persistence::RISK_SNAPSHOT_INTERVAL,
             )
         });
+        let order_writer = crate::order_persistence::spawn_order_ledger_writer(
+            state.clone(),
+            crate::order_persistence::ORDER_LEDGER_WRITE_INTERVAL,
+        );
         let refresher = state.lakehouse_root().is_some().then(|| {
             crate::risk_reference::spawn_reference_refresher(
                 state.clone(),
@@ -920,6 +935,10 @@ impl PreparedServer {
         }
         if let Some(snapshotter) = snapshotter {
             snapshotter.stop().await;
+        }
+        // Final pass saves what the last requests and live shutdown changed.
+        if let Some(writer) = order_writer {
+            writer.stop().await;
         }
         state.stop_bar_ingest();
         let pumped = match pump {
