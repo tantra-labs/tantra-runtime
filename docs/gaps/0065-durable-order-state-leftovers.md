@@ -17,6 +17,21 @@
 
 Wave 3c is left: items 5, 6, 8–11 and 17–21. The wave 2 design (settled positions) is in git `cbb7117`; one known limit from it stays as item 10: memory folds by fill time, the store by `updated_at`, so a key resent after memory folded its row but before the store did is counted twice until a restart.
 
+### Wave 3c design (2026-12-23)
+
+Three runs, one after another: **3c-1** store (items 17, 18, 19, 21), **3c-2** server and engine (items 5, 6, 8, 9, 10, 11), **3c-3** `tantra-ui` serve flags (item 9's consumer). Item 20 moves to its own gap (0066), because it needs a "claimed, not submitted" state machine.
+
+- 17: `settle` locks the ledger row (still there and terminal) before checking the position, so a row another replica already settled is neither counted as kept nor deleted.
+- 18: `settle` sorts its rows by `(owner, instrument_json, ledger_id)`, so every replica takes the locks in the same order and two of them cannot deadlock.
+- 21: `claim` is one `INSERT ... SELECT ... WHERE NOT EXISTS (tombstone)`; on PostgreSQL both `claim` and `settle` take `pg_advisory_xact_lock(hashtextextended(ledger_id, 0))` first, so a claim waits for a settle of the same key and then sees its tombstone. SQLite runs one writer at a time, so the single statement is enough.
+- 19: tests for two concurrent settles of the same rows, placeholder cleanup with no earlier position, a settled key resent by another caller, and `release_claim` failing (a 503 with the row kept: gap 0066).
+- 5: a restored open row on the paper venue becomes `Cancelled` with a reason (`with_reject_reason`, "cancelled at restart").
+- 6: staging a basket checks every leg's key in the order-ledger store; a key already there is a 409 for that index.
+- 8: the approval store's `enqueue` and `enqueue_all` return each item's exact rank, computed in the same transaction as the insert, by `(queued_at, queue_id)` among pending items. If counting fails, the insert rolls back and the answer is a 503.
+- 9: the order-ledger retention becomes a setting (`ServeOrdersConfig::order_retention`, `AppState::order_ledger_retention`, default 30 days). The `--approval-ttl` and `--order-retention-days` flags of `tantra serve` come in 3c-3.
+- 10: `replay` answers without loading a row into memory when memory would already have folded it (terminal, with fill time, else creation time, before the retention cutoff), so a resent key no longer counts a folded fill twice.
+- 11: `ExecGateway::cancel` keeps the id mapping, and the drain removes it once the exchange order is finished and its fills have been drained.
+
 5. **Restored open rows have no reason.** They become `Cancelled` with no text, because `Order` has no reason setter for cancels.
 6. **Basket legs** are checked against the store only when each leg is approved, not when the basket is staged.
 8. **`queue_position`** falls back to 1 (or the batch size) when counting fails after the insert, and is approximate under concurrent enqueues.
