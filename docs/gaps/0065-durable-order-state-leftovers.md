@@ -10,7 +10,16 @@
 
 ## Open items
 
-Wave 2: items 1 and 2 (position aggregate). Wave 3: items 4–6, 8–11.
+Wave 2: items 1 and 2 (position aggregate, design below). Wave 3: items 4–6, 8–11.
+
+### Wave 2 design (2026-12-23)
+
+A terminal row's filled quantity is folded into a per-instrument **settled position** before the row is dropped, in memory and in the store, so `position()`, `positions()` and `closable()` stay the same and the ledger stops growing.
+
+- **Engine** (`exec/order_ledger.rs`): `OrderLedger` keeps `settled: BTreeMap<InstrumentId, Decimal>` (signed, buys positive). `settled_qty(&Order)` is a terminal row's signed filled quantity (the `filled` rule of `closable`, equal to `exposure` for terminal rows). `fold_terminal_before(cutoff)` replaces `prune_unfilled_terminal_before`: every terminal row (filled or not) whose `filled_at` (else `created_at`) is before the cutoff is removed and its `settled_qty` added. `position`, `positions` and `closable` add the settled quantity. `add_settled` and `settled` serve restore and tests.
+- **Persistence** (`order_ledger.rs`, migration 024 `order_ledger_positions (owner, instrument_json, quantity TEXT, updated_at, PK (owner, instrument_json))`): the blind `prune_terminal_before` leaves the `OrderLedgerRepository` port (it deleted filled rows: item 2). New: `terminal_before(cutoff, limit)`, `settle(&[SettledRow], now)` and `load_positions()`. `settle` runs in one transaction; per row it deletes the terminal row and adds its quantity only when the delete hit a row, so two replicas settling at once add it once. Quantities are exact decimals as text, added in Rust; the position row is locked `FOR UPDATE` on PostgreSQL; a zero position is deleted.
+- **Server**: the retention pass pages `terminal_before`, parses each row's order (a corrupt row is logged and kept), and calls `settle`. `restore_order_ledger` loads the positions into each owner's ledger with `add_settled`.
+- **Known limit** (item 10 stays): memory folds by fill time, the store by `updated_at`. If a key is resent after memory folded its row but before the store did, the replay records the row again and it is counted twice until a restart. This needs a key resent after 30 days.
 
 1. **Filled rows stay in memory.** `OrderLedger::position()` and `closable()` sum the rows' fills, so retention never drops a row with a fill and the ledger grows with every filled order. Keep a position aggregate per instrument and drop old filled rows into it. Pair with `tantra-ledger` 0019 (order-book snapshot).
 2. **Positions from old fills are gone after a restart.** Restore loads only the last 30 days (`ORDER_LEDGER_RETENTION`), and the store prunes older terminal rows, filled ones included. Same fix as item 1, persisted.
