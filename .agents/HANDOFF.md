@@ -1,9 +1,14 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-12-22 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-12-23 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: PostgreSQL suite (gap 0060 closed), 2026-12-22
+## Latest Batch: reconciled fills (gap 0063 closed), 2026-12-23
+
+- `067832d` (root plan 0027 step 3 leftovers): `seed_stream` seeds each restored order's stored algo id, so fills rebuilt by reconcile after a restart carry it. Migration 023 adds `fills.source`; the execution actor stores each fill's `EventSource`, and a `reconciled_estimate` fill is logged, counted (`fill_price_estimated`) and audited as `fill_estimated` once stored or queued. Trade book for other brokers moved to gap 0053.
+- Run: `fills_tests`, `oms_restore_tests`, `migrations_tests`, `positions_tests`, `decisions_tests`, `orders_tests` (SQLite); `postgres_tests`, `fills_tests`, `oms_restore_tests`, `migrations_tests` (PostgreSQL 17); engine `actors_restart_recovery_tests`, `actors_unknown_outcome_tests`, `actors_supervision_tests`; workspace clippy; `make prod`.
+
+## Prior batch: PostgreSQL suite (gap 0060 closed), 2026-12-22
 
 - `scripts/test-postgres.sh` (no arguments = every persistence test binary) starts a throwaway podman `postgres:17-alpine` on 127.0.0.1:55432, sets `TANTRA_TEST_DATABASE_URL`, runs the binaries one at a time and removes the container. `tests/support::test_db()` gives each test its own schema; without the variable the tests stay on in-memory SQLite.
 - Fixed: decimals bound as text into PostgreSQL `numeric` columns (orders, fills, positions, decisions) now go through `numeric_param` (cast on PostgreSQL only; a shared `CAST AS NUMERIC` turned SQLite money into floats and was reverted in `7e36f3d`); `numeric` read as text; scale leaking into an error message; session token columns INT4 vs i64. Stale `1..=18` migration asserts (4 binaries had been failing on SQLite). Commits `44eac55`, `7e36f3d`, `1fcaf91`, `7090bdd`.
@@ -34,7 +39,7 @@
 
 - `52724ac` (root plan 0027 step 2): after a partial target fill `SyntheticOco` cancels the old stop, then submits one for the runner (never two resting); a failed cancel or submit reports `OcoAction::StopUnprotected` and later bars and trails flush queued cancels (`stale_order_ids`) and arm the missing stop. `reconcile(ts)` uses `BrokerAdapter::open_orders` (paper venue; Zerodha live through `fetch_order_book`; provider `tantra-exec` `923eef9`): drops gone ids, cancels orphan stops, adopts a lost-ack stop, flags a vanished stop (`stop_missing`, `resolve_missing_stop`). Typed `OcoError`.
 - Run: `strategy_synthetic_oco_tests` (31), `strategy_dispatch_tests` (7), `strategy_zerodha_wire_tests` (8), `backtest_backtest_paper_parity_tests` (1); clippy engine+server; `make check`; `make prod`. `Dispatcher` has no production caller; no real broker exercised.
-- Filed gap 0063 (consumer of `tantra-exec` 0019, closed): seed the algo id after a restart (`ReconcilingStream::seed_algo_id`), mark fills tagged `EventSource::ReconciledEstimate`, trade book for brokers other than Zerodha. Runtime compiles against the new exec API.
+- Filed gap 0063 (closed 2026-12-23, `067832d`).
 
 ## Prior batch: daily-loss limit, plan 0017 (gap 0059 closed), 2026-12-22
 

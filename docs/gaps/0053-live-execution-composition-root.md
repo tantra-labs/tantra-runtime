@@ -21,7 +21,7 @@
 - Opening positions held at the broker before the first start are not imported: a portfolio starts from its opening cash and its own fills.
 - A fill of an order the runtime cannot attribute is only logged and counted: it may be an order placed by hand on the same account. The portfolio then differs from the broker's holdings. Use a dedicated account until holdings are reconciled.
 - The order book is compared only when a stream opens or reconnects. An event that a healthy stream drops silently stays unnoticed until then; add a periodic comparison.
-- Fills recovered from the order book carry no fee or algo id, and a derived price (`tantra-exec` gap 0019).
+- Fills recovered from the order book carry no fee (gap 0058). Their algo id is seeded after a restart and a derived price is stored as `reconciled_estimate` (gap 0063, closed). From gap 0063 item 3: only `tantra-exec-zerodha` implements `BrokerExecutor::fetch_trades`; implement it in `tantra-exec` for the first broker that places orders (Dhan is read-only for now), or its recovered fills stay estimates.
 - Not run: any real broker. The PostgreSQL paths are gap 0060.
 - From gap 0062 (closed 2026-12-23), checks that need a connected broker:
   - Positions lagging the order book: the exit check (`AccountRouter::closable`) reads the order book, then positions, and assumes the broker updates positions no later than the book. Check this for each broker connected (first: Dhan, read-only), or subtract the account's own fills until positions catch up.
