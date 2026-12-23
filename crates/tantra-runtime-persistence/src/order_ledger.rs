@@ -4,7 +4,10 @@
 //! layer. `claim` is an atomic insert; `save` updates the outcome for the owning caller only.
 
 use async_trait::async_trait;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::{Database, with_executor};
@@ -27,6 +30,42 @@ pub enum OrderLedgerStoreError {
     /// A save for a key that was never claimed.
     #[error("ledger id not found: {0}")]
     NotFound(String),
+    /// A stored position quantity is not a decimal.
+    #[error("corrupt position quantity {value:?} for {owner}")]
+    CorruptQuantity {
+        /// Position owner.
+        owner: String,
+        /// Opaque instrument key.
+        instrument_json: String,
+        /// The stored text.
+        value: String,
+    },
+}
+
+/// A terminal ledger row to fold into a settled position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledRow {
+    /// Idempotency key of the terminal row.
+    pub ledger_id: String,
+    /// Caller that owns the row.
+    pub owner: String,
+    /// Opaque serialized instrument the row trades.
+    pub instrument_json: String,
+    /// Signed filled quantity of the row (buys positive, sells negative).
+    pub signed_qty: Decimal,
+}
+
+/// A settled per-(owner, instrument) position folded from deleted ledger rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLedgerPosition {
+    /// Position owner.
+    pub owner: String,
+    /// Opaque serialized instrument.
+    pub instrument_json: String,
+    /// Exact signed net quantity.
+    pub quantity: Decimal,
+    /// Last change time.
+    pub updated_at: DateTime<Utc>,
 }
 
 /// One persisted ledger row.
@@ -62,11 +101,41 @@ pub trait OrderLedgerRepository: Send + Sync {
         &self,
         since: DateTime<Utc>,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError>;
-    /// Delete terminal rows updated before `cutoff`; open rows are never touched.
+    /// Delete terminal rows updated before `cutoff`, filled ones included; superseded by
+    /// `terminal_before` + `settle` (gap 0065), removed once the server uses them.
     async fn prune_terminal_before(
         &self,
         cutoff: DateTime<Utc>,
     ) -> Result<u64, OrderLedgerStoreError>;
+    /// Terminal rows updated before `cutoff`, oldest first, at most `limit`.
+    async fn terminal_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError>;
+    /// Fold `rows` into settled positions and delete them from the ledger, all in one
+    /// transaction (either every row is settled or none). A row already gone or not terminal
+    /// (e.g. settled by another replica) deletes and adds nothing, so a row counts once.
+    /// Returns the number of ledger rows deleted.
+    async fn settle(
+        &self,
+        rows: &[SettledRow],
+        now: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError>;
+    /// Every settled position, ordered by owner then instrument.
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError>;
+}
+
+fn parse_qty(
+    owner: &str,
+    instrument_json: &str,
+    value: &str,
+) -> Result<Decimal, OrderLedgerStoreError> {
+    Decimal::from_str(value).map_err(|_| OrderLedgerStoreError::CorruptQuantity {
+        owner: owner.to_owned(),
+        instrument_json: instrument_json.to_owned(),
+        value: value.to_owned(),
+    })
 }
 
 const COLUMNS: &str =
@@ -220,4 +289,153 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 .map(|r| r.rows_affected())
         })?)
     }
+
+    async fn terminal_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM order_ledger WHERE terminal = TRUE AND updated_at < $1 \
+             ORDER BY updated_at ASC, ledger_id ASC LIMIT $2"
+        );
+        let mut out = Vec::new();
+        match &self.db {
+            Database::Postgres(p) => {
+                for r in sqlx::query(&sql)
+                    .bind(cutoff)
+                    .bind(i64::from(limit))
+                    .fetch_all(p)
+                    .await?
+                {
+                    out.push(from_row(&r)?);
+                }
+            }
+            Database::Sqlite(p) => {
+                for r in sqlx::query(&sql)
+                    .bind(cutoff)
+                    .bind(i64::from(limit))
+                    .fetch_all(p)
+                    .await?
+                {
+                    out.push(from_row(&r)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn settle(
+        &self,
+        rows: &[SettledRow],
+        now: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        let lock = if self.db.is_sqlite() {
+            ""
+        } else {
+            " FOR UPDATE"
+        };
+        let select = format!(
+            "SELECT quantity FROM order_ledger_positions WHERE owner = $1 AND instrument_json = $2{lock}"
+        );
+        with_executor!(&self.db, |ex| {
+            let mut tx = ex.begin().await?;
+            let mut deleted = 0u64;
+            for r in rows {
+                let gone = sqlx::query(
+                    "DELETE FROM order_ledger WHERE ledger_id = $1 AND owner = $2 \
+                     AND terminal = TRUE",
+                )
+                .bind(&r.ledger_id)
+                .bind(&r.owner)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if gone != 1 {
+                    continue;
+                }
+                deleted += 1;
+                if r.signed_qty.is_zero() {
+                    continue;
+                }
+                sqlx::query(
+                    "INSERT INTO order_ledger_positions (owner, instrument_json, quantity, \
+                     updated_at) VALUES ($1, $2, '0', $3) \
+                     ON CONFLICT (owner, instrument_json) DO NOTHING",
+                )
+                .bind(&r.owner)
+                .bind(&r.instrument_json)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                let old: String = sqlx::query_scalar(&select)
+                    .bind(&r.owner)
+                    .bind(&r.instrument_json)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let total = parse_qty(&r.owner, &r.instrument_json, &old)? + r.signed_qty;
+                if total.is_zero() {
+                    sqlx::query(
+                        "DELETE FROM order_ledger_positions \
+                         WHERE owner = $1 AND instrument_json = $2",
+                    )
+                    .bind(&r.owner)
+                    .bind(&r.instrument_json)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE order_ledger_positions SET quantity = $1, updated_at = $2 \
+                         WHERE owner = $3 AND instrument_json = $4",
+                    )
+                    .bind(total.normalize().to_string())
+                    .bind(now)
+                    .bind(&r.owner)
+                    .bind(&r.instrument_json)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            tx.commit().await?;
+            Ok::<u64, OrderLedgerStoreError>(deleted)
+        })
+    }
+
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
+        let sql = "SELECT owner, instrument_json, quantity, updated_at FROM \
+                   order_ledger_positions ORDER BY owner, instrument_json";
+        let mut out = Vec::new();
+        match &self.db {
+            Database::Postgres(p) => {
+                for r in sqlx::query(sql).fetch_all(p).await? {
+                    out.push(position_row(&r)?);
+                }
+            }
+            Database::Sqlite(p) => {
+                for r in sqlx::query(sql).fetch_all(p).await? {
+                    out.push(position_row(&r)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn position_row<R>(row: &R) -> Result<StoredLedgerPosition, OrderLedgerStoreError>
+where
+    R: sqlx::Row,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+    String: sqlx::Type<R::Database> + for<'r> sqlx::Decode<'r, R::Database>,
+    DateTime<Utc>: sqlx::Type<R::Database> + for<'r> sqlx::Decode<'r, R::Database>,
+{
+    let owner: String = row.try_get("owner")?;
+    let instrument_json: String = row.try_get("instrument_json")?;
+    let raw: String = row.try_get("quantity")?;
+    let quantity = parse_qty(&owner, &instrument_json, &raw)?;
+    Ok(StoredLedgerPosition {
+        owner,
+        instrument_json,
+        quantity,
+        updated_at: row.try_get("updated_at")?,
+    })
 }

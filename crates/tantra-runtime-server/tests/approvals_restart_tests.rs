@@ -15,7 +15,8 @@ use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_runtime_engine::runtime::clock::FixedWallClock;
 use tantra_runtime_persistence::{
     ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, Database,
-    OrderLedgerRepository, OrderLedgerStoreError, StoredApproval, StoredLedgerRow, migrate,
+    OrderLedgerRepository, OrderLedgerStoreError, SettledRow, StoredApproval, StoredLedgerPosition,
+    StoredLedgerRow, migrate,
 };
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
@@ -320,6 +321,23 @@ impl OrderLedgerRepository for DownLedger {
     }
     async fn prune_terminal_before(&self, _: DateTime<Utc>) -> Result<u64, OrderLedgerStoreError> {
         Ok(0)
+    }
+    async fn terminal_before(
+        &self,
+        _: DateTime<Utc>,
+        _: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        Ok(Vec::new())
+    }
+    async fn settle(
+        &self,
+        _: &[SettledRow],
+        _: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        Ok(0)
+    }
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
+        Ok(Vec::new())
     }
 }
 
