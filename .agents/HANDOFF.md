@@ -3,12 +3,12 @@
 **Date**: 2026-12-23 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: settled-key tombstones and claim re-read (gap 0065 items 16, 4, wave 3b), 2026-12-23
+## Latest Batch: gap 0065 closed (durable order state leftovers, wave 3c), 2026-12-23
 
-- `2d49379`: migration 025 `order_ledger_settled_keys`; `settle` tombstones every deleted row, `claim` returns `Settled` (409 `client_order_id_expired` to the owner, `client_order_id_in_use` to others), retention prunes tombstones after 365 days (`SETTLED_KEY_RETENTION`). `claim_key` re-reads after a claim error: a committed claim is placed, a missing row is a 503 with the key free, an unreadable row is released (`release_claim`), then 503.
-- Run: `order_ledger_tests`, `migrations_tests` on SQLite and PostgreSQL 17, `postgres_tests`; server `orders_restart_tests` (12), `approvals_restart_tests`, `retention_tests`, `order_ledger_restore_tests`; clippy; `make prod`.
-- Next: wave 3c (items 5, 6, 8–11, 17–21), then gap 0065 closes.
-- Earlier waves of 0065: wave 1 `dfc5291` (503 frees the key, approval reopened, unreplicated trading-state change is a 503); wave 2 `9dabef8`, `0947140`, `aabd97b` (settled positions, migration 024); wave 3a `3cce6f7` (corrupt rows no longer stall settling, settled totals cannot overflow).
+- `32a5c0f` store: `settle` checks the ledger row first, sorts its rows and (PostgreSQL) takes every key's advisory lock up front; `claim` is one `INSERT ... WHERE NOT EXISTS (tombstone)` under the same lock. `21d9a39`: restart cancel reason, `ServeOrdersConfig::order_retention` / `AppState::order_ledger_retention`, `replay` skips rows memory already folded (`folds_before`), `ExecGateway::cancel` keeps the id map until the drain. `1666557`: approval `enqueue`/`enqueue_all` return ranks counted in the insert's transaction; basket legs checked against the order-ledger store at staging. `73594eb`: review doc fixes. tantra-ui `b729967`: `tantra serve --approval-ttl-minutes`, `--order-retention-days`.
+- Run: persistence `order_ledger_tests`, `approvals_tests` on SQLite and PostgreSQL 17, `postgres_tests`; server `orders_restart_tests`, `order_ledger_restore_tests`, `retention_tests`, `orders_basket`, `approvals_restart_tests`; engine `order_ledger_retention_tests`; clippy; `make prod` (runtime, ui).
+- Closing record and accepted limits: `docs/gaps/README.md` (0065). Item 20 is gap 0066 (claimed but never submitted row replayed as accepted).
+- Next: gap 0066 (root plan 0027 step 4), then plan 0027 step 9 (schema v22) — steps 7 and 8 wait on the operator.
 
 ## Prior batch: reconciled fills (gap 0063 closed), 2026-12-23
 
