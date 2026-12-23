@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use tantra_core::*;
 use tantra_exec_core::{BrokerError, OrderAck};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
-use tantra_runtime_engine::actors::{ExecutionMsg, ExitCheck, RiskActor, RiskMsg};
+use tantra_runtime_engine::actors::{ExecutionMsg, ExitCheck, PendingExit, RiskActor, RiskMsg};
 
 const ALGO: &str = "algo-exit";
 
@@ -24,6 +24,7 @@ struct FakeCheck {
     closable: Mutex<Result<Decimal, String>>,
     calls: AtomicUsize,
     delay: Duration,
+    located: Mutex<Option<bool>>,
 }
 
 impl FakeCheck {
@@ -32,6 +33,7 @@ impl FakeCheck {
             closable: Mutex::new(closable.map(Decimal::from).map_err(str::to_string)),
             calls: AtomicUsize::new(0),
             delay: Duration::ZERO,
+            located: Mutex::new(None),
         })
     }
     fn slow(closable: u64, delay: Duration) -> Arc<Self> {
@@ -39,7 +41,12 @@ impl FakeCheck {
             closable: Mutex::new(Ok(Decimal::from(closable))),
             calls: AtomicUsize::new(0),
             delay,
+            located: Mutex::new(None),
         })
+    }
+    fn locating(self: Arc<Self>, found: Option<bool>) -> Arc<Self> {
+        *self.located.lock().unwrap() = found;
+        self
     }
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -58,6 +65,10 @@ impl ExitCheck for FakeCheck {
             .unwrap()
             .clone()
             .map_err(BrokerError::Transport)
+    }
+
+    async fn locate(&self, _id: tantra_core::uuid::Uuid) -> Result<Option<bool>, BrokerError> {
+        Ok(*self.located.lock().unwrap())
     }
 }
 
@@ -97,7 +108,9 @@ fn harness(configure: impl FnOnce(RiskActor) -> RiskActor) -> Harness {
     let (risk_tx, risk_rx) = mpsc::channel(16);
     let (exec_tx, mut exec_rx) = mpsc::channel::<ExecutionMsg>(16);
     let (fwd_tx, forwarded) = mpsc::channel(16);
-    let actor = configure(RiskActor::new(engine, risk_rx, exec_tx));
+    let actor = configure(
+        RiskActor::new(engine, risk_rx, exec_tx).with_exit_check_min_interval(Duration::ZERO),
+    );
     let control = actor.risk_control();
     tokio::spawn(async move { actor.run().await });
     tokio::spawn(async move {
@@ -326,4 +339,184 @@ async fn normal_path_does_not_call_the_exit_check() {
     let _ = reply.send(ack(&req));
     assert!(rx.await.unwrap().is_ok());
     assert_eq!(check.calls(), 0);
+}
+
+fn refusals(h: &Harness) -> u64 {
+    h.control.read(|e| e.total_refusals())
+}
+
+#[tokio::test]
+async fn approved_exit_records_no_refusal_and_refused_entry_records_one() {
+    let check = FakeCheck::new(Ok(10));
+    let mut h = harness(|a| a.with_exit_check(check));
+    trip_daily_loss(&h);
+    let rx = submit(&h, order(1, OrderSide::Sell, 10)).await;
+    let (req, reply) = next_forwarded(&mut h).await;
+    let _ = reply.send(ack(&req));
+    assert!(rx.await.unwrap().is_ok());
+    assert_eq!(refusals(&h), 0);
+    let err = refused(submit(&h, order(2, OrderSide::Buy, 11)).await).await;
+    assert!(matches!(err, BrokerError::RiskRefusal(_)), "{err:?}");
+    assert_eq!(refusals(&h), 1);
+}
+
+#[tokio::test]
+async fn operator_halt_never_reads_the_broker() {
+    let check = FakeCheck::new(Ok(10));
+    let h = harness(|a| a.with_exit_check(check.clone()));
+    h.control
+        .with(|e| e.halt_global("stop".to_string(), Utc::now()));
+    let _ = refused(submit(&h, order(1, OrderSide::Sell, 1)).await).await;
+    assert_eq!(check.calls(), 0);
+    assert_eq!(refusals(&h), 1);
+}
+
+#[tokio::test]
+async fn exit_checks_are_throttled_per_key() {
+    let check = FakeCheck::new(Ok(0));
+    let h = harness(|a| {
+        a.with_exit_check(check.clone())
+            .with_exit_check_min_interval(Duration::from_millis(400))
+    });
+    trip_daily_loss(&h);
+    let _ = refused(submit(&h, order(1, OrderSide::Sell, 1)).await).await;
+    let _ = refused(submit(&h, order(2, OrderSide::Sell, 1)).await).await;
+    assert_eq!(check.calls(), 1);
+    assert_eq!(refusals(&h), 2);
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let _ = refused(submit(&h, order(3, OrderSide::Sell, 1)).await).await;
+    assert_eq!(check.calls(), 2);
+    assert_eq!(refusals(&h), 3);
+}
+
+#[tokio::test]
+async fn approved_exits_are_not_throttled() {
+    let check = FakeCheck::new(Ok(10));
+    let mut h = harness(|a| {
+        a.with_exit_check(check.clone())
+            .with_exit_check_min_interval(Duration::from_secs(60))
+    });
+    trip_daily_loss(&h);
+    let _rx1 = submit(&h, order(1, OrderSide::Sell, 1)).await;
+    let _ = next_forwarded(&mut h).await;
+    let _rx2 = submit(&h, order(2, OrderSide::Sell, 1)).await;
+    let _ = next_forwarded(&mut h).await;
+    assert_eq!(check.calls(), 2);
+    assert_eq!(refusals(&h), 0);
+}
+
+/// Holds an unknown-outcome exit (placed `age` ago) in the shared pending map.
+/// The broker is also taken to have reported it absent since `age` ago.
+fn unknown_pending(
+    age: Duration,
+) -> Arc<Mutex<std::collections::HashMap<tantra_core::uuid::Uuid, PendingExit>>> {
+    unknown_pending_with(age, Some(age))
+}
+
+fn unknown_pending_with(
+    age: Duration,
+    absent_for: Option<Duration>,
+) -> Arc<Mutex<std::collections::HashMap<tantra_core::uuid::Uuid, PendingExit>>> {
+    let map = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    map.lock().unwrap().insert(
+        tantra_core::uuid::Uuid::from_u128(99),
+        PendingExit {
+            account: "acc".into(),
+            instrument: InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
+            side: OrderSide::Sell,
+            quantity: Decimal::from(10),
+            unknown_since: Some(tokio::time::Instant::now() - age),
+            absent_since: absent_for.map(|d| tokio::time::Instant::now() - d),
+        },
+    );
+    map
+}
+
+async fn exit_after_unknown(located: Option<bool>, age: Duration, grace: Duration) -> bool {
+    let check = FakeCheck::new(Ok(10)).locating(located);
+    let pending = unknown_pending(age);
+    let mut h = harness(|a| {
+        a.with_exit_check(check)
+            .with_pending_exits(pending)
+            .with_unknown_absent_grace(grace)
+    });
+    trip_daily_loss(&h);
+    let rx = submit(&h, order(1, OrderSide::Sell, 10)).await;
+    match tokio::time::timeout(Duration::from_millis(500), h.forwarded.recv()).await {
+        Ok(Some((req, reply))) => {
+            let _ = reply.send(ack(&req));
+            assert!(rx.await.unwrap().is_ok());
+            true
+        }
+        _ => {
+            assert!(matches!(refused(rx).await, BrokerError::RiskRefusal(_)));
+            false
+        }
+    }
+}
+
+#[tokio::test]
+async fn unknown_exit_seen_by_the_broker_stops_blocking() {
+    assert!(exit_after_unknown(Some(true), Duration::ZERO, Duration::from_secs(60)).await);
+}
+
+#[tokio::test]
+async fn unknown_exit_absent_is_held_until_the_grace_passes() {
+    assert!(!exit_after_unknown(Some(false), Duration::ZERO, Duration::from_secs(60)).await);
+    assert!(
+        exit_after_unknown(
+            Some(false),
+            Duration::from_secs(61),
+            Duration::from_secs(60)
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn unknown_exit_that_cannot_be_located_stays_held() {
+    assert!(!exit_after_unknown(None, Duration::from_secs(3600), Duration::from_secs(60)).await);
+}
+
+/// The first "no such order" read only starts the grace clock, however old the
+/// unknown outcome is: a lagging order book must see it absent for the whole grace.
+#[tokio::test]
+async fn first_absent_read_only_starts_the_grace_clock() {
+    let check = FakeCheck::new(Ok(10)).locating(Some(false));
+    let pending = unknown_pending_with(Duration::from_secs(3600), None);
+    let mut h = harness(|a| {
+        a.with_exit_check(check)
+            .with_pending_exits(Arc::clone(&pending))
+            .with_unknown_absent_grace(Duration::from_secs(60))
+    });
+    trip_daily_loss(&h);
+    let err = refused(submit(&h, order(1, OrderSide::Sell, 10)).await).await;
+    assert!(matches!(err, BrokerError::RiskRefusal(_)), "{err:?}");
+    assert_not_forwarded(&mut h).await;
+    let map = pending.lock().unwrap();
+    let entry = map.values().next().expect("hold kept");
+    assert!(entry.absent_since.is_some());
+}
+
+/// A broker that never answers: the ack timeout itself marks the exit unknown, so
+/// the hold can later be released by `locate`.
+#[tokio::test]
+async fn ack_timeout_marks_the_exit_unknown_even_without_a_late_ack() {
+    let check = FakeCheck::new(Ok(10));
+    let pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let mut h = harness(|a| {
+        a.with_exit_check(check)
+            .with_pending_exits(Arc::clone(&pending))
+            .with_ack_timeout(Duration::from_millis(50))
+    });
+    trip_daily_loss(&h);
+    let first = submit(&h, order(1, OrderSide::Sell, 10)).await;
+    let (req, _never_answered) = next_forwarded(&mut h).await;
+    assert!(first.await.unwrap().is_err());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let map = pending.lock().unwrap();
+    let entry = map
+        .get(&req.client_order_id.as_uuid())
+        .expect("exit still held");
+    assert!(entry.unknown_since.is_some());
 }

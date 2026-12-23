@@ -54,7 +54,8 @@ pub use metrics::MetricsCollector;
 pub use portfolio::PortfolioActor;
 pub use python::{PythonExecutionError, PythonStrategyActor, PythonStrategyEngine};
 pub use risk::{
-    DEFAULT_ACK_TIMEOUT, DEFAULT_MAX_IN_FLIGHT, EXIT_CHECK_TIMEOUT, PendingExit, RiskActor,
+    DEFAULT_ACK_TIMEOUT, DEFAULT_EXIT_CHECK_MIN_INTERVAL, DEFAULT_MAX_IN_FLIGHT,
+    DEFAULT_UNKNOWN_ABSENT_GRACE, EXIT_CHECK_TIMEOUT, PendingExit, RiskActor,
 };
 pub use sizing::PositionSizingActor;
 pub use strategy::{Strategy, StrategyActor};

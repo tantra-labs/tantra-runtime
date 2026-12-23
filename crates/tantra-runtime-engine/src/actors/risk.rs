@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tantra_core::{InstrumentId, OrderRequest, OrderSide};
 use tantra_exec_core::BrokerError;
-use tantra_risk::{RiskRefusal, SharedRiskEngine};
+use tantra_risk::{GateRefusal, RiskRefusal, SharedRiskEngine};
 use tantra_runtime_persistence::SqliteAuditLedger;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant as TokioInstant;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -30,6 +31,17 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 256;
 /// Longest wait for the exit check before the first refusal stands.
 pub const EXIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Default minimum gap between broker reads of the exit check for one (account, instrument, side).
+pub const DEFAULT_EXIT_CHECK_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Default time an unknown-outcome order must be reported absent before its hold is released.
+pub const DEFAULT_UNKNOWN_ABSENT_GRACE: Duration = Duration::from_secs(60);
+
+/// Cap on remembered exit-check throttle keys before stale ones are dropped.
+const MAX_THROTTLE_KEYS: usize = 1024;
+
+type ThrottleKey = (String, InstrumentId, OrderSide);
+
 /// An order forwarded to execution whose broker ack is still pending.
 ///
 /// Its quantity is held back from the next exit check, because the broker's order
@@ -45,7 +57,15 @@ pub struct PendingExit {
     pub side: OrderSide,
     /// Quantity of the closing order.
     pub quantity: Decimal,
+    /// When the order's outcome became unknown; `None` while its ack is awaited.
+    pub unknown_since: Option<TokioInstant>,
+    /// First time the broker reported no such order; the hold is released only after
+    /// it stays absent for the whole `unknown_absent_grace` from here.
+    pub absent_since: Option<TokioInstant>,
 }
+
+/// Most unknown-outcome orders located in one exit check (all at once, one deadline).
+const MAX_LOCATES_PER_CHECK: usize = 8;
 
 /// Actor enforcing deterministic pre-trade risk controls and regulatory limits.
 ///
@@ -58,6 +78,9 @@ pub struct RiskActor {
     in_flight: Arc<Mutex<HashSet<Uuid>>>,
     exit_check: Option<Arc<dyn ExitCheck>>,
     exit_check_timeout: Duration,
+    exit_check_min_interval: Duration,
+    unknown_absent_grace: Duration,
+    last_exit_check: HashMap<ThrottleKey, TokioInstant>,
     pending_exits: Arc<Mutex<HashMap<Uuid, PendingExit>>>,
     rx: mpsc::Receiver<RiskMsg>,
     execution_tx: mpsc::Sender<ExecutionMsg>,
@@ -80,6 +103,9 @@ impl RiskActor {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             exit_check: None,
             exit_check_timeout: EXIT_CHECK_TIMEOUT,
+            exit_check_min_interval: DEFAULT_EXIT_CHECK_MIN_INTERVAL,
+            unknown_absent_grace: DEFAULT_UNKNOWN_ABSENT_GRACE,
+            last_exit_check: HashMap::new(),
             pending_exits: Arc::new(Mutex::new(HashMap::new())),
             rx,
             execution_tx,
@@ -128,14 +154,136 @@ impl RiskActor {
         self
     }
 
+    /// Override the minimum gap between exit checks per (account, instrument, side)
+    /// ([`DEFAULT_EXIT_CHECK_MIN_INTERVAL`]).
+    pub fn with_exit_check_min_interval(mut self, d: Duration) -> Self {
+        self.exit_check_min_interval = d;
+        self
+    }
+
+    /// Override how long the broker must report an unknown-outcome order absent
+    /// before its quantity stops being held back ([`DEFAULT_UNKNOWN_ABSENT_GRACE`]).
+    pub fn with_unknown_absent_grace(mut self, d: Duration) -> Self {
+        self.unknown_absent_grace = d;
+        self
+    }
+
+    /// Releases the hold of same-key unknown-outcome orders the broker can now account for.
+    ///
+    /// At most [`MAX_LOCATES_PER_CHECK`] orders are located, concurrently, under one
+    /// `exit_check_timeout`, so the actor loop waits at most that long here. An order the
+    /// broker shows is released at once; one it reports absent is released only after it
+    /// stayed absent for `unknown_absent_grace` from the first absent read (a lagging
+    /// order book must not release a working order). Errors and timeouts keep the hold.
+    async fn release_resolved_unknowns(&self, check: &Arc<dyn ExitCheck>, key: &ThrottleKey) {
+        let mut unknown: Vec<(Uuid, TokioInstant)> = self
+            .pending_exits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, p)| p.account == key.0 && p.instrument == key.1 && p.side == key.2)
+            .filter_map(|(id, p)| p.unknown_since.map(|t| (*id, t)))
+            .collect();
+        if unknown.is_empty() {
+            return;
+        }
+        unknown.sort_by_key(|(_, t)| *t);
+        unknown.truncate(MAX_LOCATES_PER_CHECK);
+        let lookups = futures::future::join_all(
+            unknown
+                .iter()
+                .map(|(id, _)| async move { (*id, check.locate(*id).await) }),
+        );
+        let results = match tokio::time::timeout(self.exit_check_timeout, lookups).await {
+            Ok(r) => r,
+            Err(_) => {
+                warn!("locating unknown-outcome orders timed out; holds stay");
+                return;
+            }
+        };
+        let now = TokioInstant::now();
+        let mut pending = self.pending_exits.lock().unwrap_or_else(|p| p.into_inner());
+        for (id, located) in results {
+            let located = match located {
+                Ok(l) => l,
+                Err(e) => {
+                    warn!(client_order_id = %id, error = %e, "locating unknown-outcome order failed; hold stays");
+                    continue;
+                }
+            };
+            let release = match (located, pending.get_mut(&id)) {
+                (_, None) => false,
+                (Some(true), Some(_)) => true,
+                (Some(false), Some(entry)) => match entry.absent_since {
+                    Some(t) => now.duration_since(t) >= self.unknown_absent_grace,
+                    None => {
+                        entry.absent_since = Some(now);
+                        false
+                    }
+                },
+                (None, Some(_)) => false,
+            };
+            if release {
+                pending.remove(&id);
+                info!(client_order_id = %id, found = ?located, "unknown-outcome order resolved; its quantity is no longer held back");
+            }
+        }
+    }
+
     /// Second look at a halt refusal: lets the order through when it only closes
-    /// held quantity. `None` means the first refusal stands.
+    /// held quantity. `None` means the first refusal stands (the caller records it).
+    ///
+    /// Throttled per (account, instrument, side): after a check that did not approve,
+    /// the next `exit_check_min_interval` refuses without reading the broker (gap 0062
+    /// item 4). An approved exit leaves no throttle, so a position closed in parts is
+    /// not slowed down.
     async fn exit_verdict(
-        &self,
+        &mut self,
         request: &OrderRequest,
         now: chrono::DateTime<Utc>,
     ) -> Option<Result<(), Box<RiskRefusal>>> {
-        let check = self.exit_check.as_ref()?;
+        let check = Arc::clone(self.exit_check.as_ref()?);
+        let account = request.client_id.clone().unwrap_or_default();
+        let key: ThrottleKey = (account, request.instrument.clone(), request.side);
+        let at = TokioInstant::now();
+        if let Some(last) = self.last_exit_check.get(&key)
+            && at.duration_since(*last) < self.exit_check_min_interval
+        {
+            return None;
+        }
+        let verdict = self.exit_verdict_now(&check, &key, request, now).await;
+        if matches!(verdict, Some(Ok(()))) {
+            self.last_exit_check.remove(&key);
+        } else {
+            if self.last_exit_check.len() >= MAX_THROTTLE_KEYS {
+                let interval = self.exit_check_min_interval;
+                self.last_exit_check
+                    .retain(|_, t| at.duration_since(*t) < interval);
+                // Still full within one interval: drop the oldest so the map stays bounded.
+                if self.last_exit_check.len() >= MAX_THROTTLE_KEYS
+                    && let Some(oldest) = self
+                        .last_exit_check
+                        .iter()
+                        .min_by_key(|(_, t)| **t)
+                        .map(|(k, _)| k.clone())
+                {
+                    self.last_exit_check.remove(&oldest);
+                }
+            }
+            self.last_exit_check.insert(key, at);
+        }
+        verdict
+    }
+
+    /// The unthrottled exit check behind [`Self::exit_verdict`].
+    async fn exit_verdict_now(
+        &self,
+        check: &Arc<dyn ExitCheck>,
+        key: &ThrottleKey,
+        request: &OrderRequest,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<Result<(), Box<RiskRefusal>>> {
+        self.release_resolved_unknowns(check, key).await;
         let closable =
             match tokio::time::timeout(self.exit_check_timeout, check.closable(request)).await {
                 Ok(Ok(q)) => q,
@@ -148,15 +296,12 @@ impl RiskActor {
                     return None;
                 }
             };
-        let account = request.client_id.clone().unwrap_or_default();
         let unresolved: Decimal = self
             .pending_exits
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .values()
-            .filter(|p| {
-                p.account == account && p.instrument == request.instrument && p.side == request.side
-            })
+            .filter(|p| p.account == key.0 && p.instrument == key.1 && p.side == key.2)
             .map(|p| p.quantity)
             .sum();
         if request.quantity.as_decimal() > closable - unresolved {
@@ -238,20 +383,23 @@ impl RiskActor {
 
                     // 1. Synchronous, deterministic pre-trade risk evaluation with latency measurement
                     let eval_start = Instant::now();
-                    let mut risk_result = self
-                        .risk_engine
-                        .with(|e| e.check_order(&request, now).map_err(Box::new));
-                    if let Err(first) = &risk_result
-                        && matches!(
-                            **first,
-                            RiskRefusal::DailyLossExceeded { .. }
-                                | RiskRefusal::GlobalHalted { .. }
-                                | RiskRefusal::AlgoHalted { .. }
-                        )
-                        && let Some(verdict) = self.exit_verdict(&request, now).await
-                    {
-                        risk_result = verdict;
-                    }
+                    let risk_result = match self.risk_engine.with(|e| {
+                        e.check_order_deferring_exit(&request, now)
+                            .map_err(Box::new)
+                    }) {
+                        Ok(()) => Ok(()),
+                        Err(gate) => match *gate {
+                            GateRefusal::Final(r) => Err(Box::new(r)),
+                            GateRefusal::LiftableByExit(d) => {
+                                match self.exit_verdict(&request, now).await {
+                                    Some(verdict) => verdict,
+                                    None => Err(Box::new(
+                                        self.risk_engine.with(|e| e.record_deferred_refusal(d)),
+                                    )),
+                                }
+                            }
+                        },
+                    };
                     let eval_duration = eval_start.elapsed();
                     let eval_duration_us = eval_duration.as_micros() as u64;
 
@@ -375,6 +523,8 @@ impl RiskActor {
                                     instrument: request.instrument.clone(),
                                     side: request.side,
                                     quantity: request.quantity.as_decimal(),
+                                    unknown_since: None,
+                                    absent_since: None,
                                 },
                             );
                     }
@@ -402,6 +552,14 @@ impl RiskActor {
                             }
                             Err(_) => {
                                 warn!(client_order_id = %client_uuid, "no broker ack within timeout");
+                                // Mark the outcome unknown now: the late ack below may never come.
+                                if let Some(entry) = pending_exits
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .get_mut(&client_uuid)
+                                {
+                                    entry.unknown_since.get_or_insert_with(TokioInstant::now);
+                                }
                                 if let Some(ref m) = metrics {
                                     m.record_actor_error("risk", "ack_timeout");
                                 }
@@ -424,14 +582,15 @@ impl RiskActor {
                             .remove(&client_uuid);
                         // A closing order whose outcome is unknown may still be at the broker
                         // without showing in its order book: keep holding its quantity back
-                        // from later exits (fail closed, until a restart).
+                        // from later exits (fail closed, until the broker shows or disowns it).
                         let mut pending = pending_exits.lock().unwrap_or_else(|p| p.into_inner());
                         if resolved {
                             pending.remove(&client_uuid);
-                        } else if pending.contains_key(&client_uuid) {
+                        } else if let Some(entry) = pending.get_mut(&client_uuid) {
+                            entry.unknown_since.get_or_insert_with(TokioInstant::now);
                             warn!(
                                 client_order_id = %client_uuid,
-                                "closing order outcome unknown; its quantity stays held back from later exits"
+                                "closing order outcome unknown; its quantity stays held back until the broker accounts for it"
                             );
                         }
                     });

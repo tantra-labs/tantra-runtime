@@ -346,4 +346,12 @@ impl ExitCheck for AccountRouter {
     async fn closable(&self, order: &OrderRequest) -> Result<Decimal, BrokerError> {
         AccountRouter::closable(self, order).await
     }
+
+    async fn locate(&self, client_order_id: Uuid) -> Result<Option<bool>, BrokerError> {
+        Ok(Some(
+            BrokerExecutor::find_by_client_order_id(self, client_order_id)
+                .await?
+                .is_some(),
+        ))
+    }
 }
