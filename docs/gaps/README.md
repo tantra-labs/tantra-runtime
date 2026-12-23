@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0066](0066-claimed-not-submitted-order-state.md) | A claimed order that never reached the venue is replayed as accepted (claim, re-read and release all failed) | `tantra-runtime-server`, `tantra-runtime-persistence` | Open (2026-12-23); from gap 0065 item 20 |
 | [0065](0065-durable-order-state-leftovers.md) | Durable order state leftovers: claim committed but reported failed, corrupt rows stall settling, small items | `tantra-runtime-server`, `tantra-runtime-engine` (`exec`) | Open (2026-12-22); items 1, 2, 3, 7, 12, 13 done 2026-12-23 (`dfc5291`, `9dabef8`, `0947140`, `aabd97b`) |
 | [0064](0064-daily-loss-limit-across-replicas.md) | Daily-loss and order-to-trade limits are counted per replica; limit halts do not reach other replicas; replicas overwrite one risk snapshot row | `tantra-runtime-server` (`risk_persistence.rs`), `tantra-runtime-persistence`, provider `tantra-risk` | Open (2026-12-22) |
 | [0061](0061-short-positions-in-portfolio-risk-and-impact.md) | Portfolio risk and impact do not use the signed concentration API | `tantra-runtime-server` (`portfolio.rs`) | Open (2026-12-21) |
