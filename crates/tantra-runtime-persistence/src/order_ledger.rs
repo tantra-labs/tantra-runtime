@@ -101,12 +101,6 @@ pub trait OrderLedgerRepository: Send + Sync {
         &self,
         since: DateTime<Utc>,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError>;
-    /// Delete terminal rows updated before `cutoff`, filled ones included; superseded by
-    /// `terminal_before` + `settle` (gap 0065), removed once the server uses them.
-    async fn prune_terminal_before(
-        &self,
-        cutoff: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError>;
     /// Terminal rows updated before `cutoff`, oldest first, at most `limit`.
     async fn terminal_before(
         &self,
@@ -275,19 +269,6 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
             }
         }
         Ok(out)
-    }
-
-    async fn prune_terminal_before(
-        &self,
-        cutoff: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError> {
-        Ok(with_executor!(&self.db, |ex| {
-            sqlx::query("DELETE FROM order_ledger WHERE terminal = TRUE AND updated_at < $1")
-                .bind(cutoff)
-                .execute(ex)
-                .await
-                .map(|r| r.rows_affected())
-        })?)
     }
 
     async fn terminal_before(

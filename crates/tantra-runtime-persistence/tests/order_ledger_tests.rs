@@ -102,22 +102,6 @@ async fn load_since_returns_open_and_recent_terminal_in_order() {
 }
 
 #[tokio::test]
-async fn prune_deletes_only_old_terminal_rows() {
-    let (db, _) = file_db().await;
-    let s = SqlxOrderLedgerStore::new(&db);
-    let day = Duration::days(1);
-    s.claim(&row("open", "a", false, t0())).await.unwrap();
-    s.claim(&row("old", "a", true, t0())).await.unwrap();
-    s.claim(&row("new", "a", true, t0() + day * 10))
-        .await
-        .unwrap();
-    assert_eq!(s.prune_terminal_before(t0() + day * 5).await.unwrap(), 1);
-    assert!(s.get("old").await.unwrap().is_none());
-    assert!(s.get("open").await.unwrap().is_some());
-    assert!(s.get("new").await.unwrap().is_some());
-}
-
-#[tokio::test]
 async fn save_never_reopens_a_terminal_row() {
     let (db, _) = file_db().await;
     let s = SqlxOrderLedgerStore::new(&db);

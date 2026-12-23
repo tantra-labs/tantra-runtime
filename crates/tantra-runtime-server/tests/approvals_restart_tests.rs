@@ -319,9 +319,6 @@ impl OrderLedgerRepository for DownLedger {
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
         Ok(Vec::new())
     }
-    async fn prune_terminal_before(&self, _: DateTime<Utc>) -> Result<u64, OrderLedgerStoreError> {
-        Ok(0)
-    }
     async fn terminal_before(
         &self,
         _: DateTime<Utc>,

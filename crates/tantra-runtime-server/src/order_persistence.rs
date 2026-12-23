@@ -193,7 +193,8 @@ pub(crate) async fn save_outcome(
 
 /// Loads the stored rows into the per-caller ledgers and returns how many were restored.
 /// With `paper_venue`, a non-terminal row is cancelled (the venue lost it) and saved so.
-/// `Ok(0)` without a store.
+/// Settled positions (rows folded away by retention) are restored too. `Ok(0)` without a
+/// store.
 ///
 /// # Errors
 /// On a load, JSON, claim-conflict or save failure.
@@ -202,8 +203,11 @@ pub async fn restore_order_ledger(state: &AppState, paper_venue: bool) -> anyhow
         return Ok(0);
     };
     let now = state.clock.now();
+    // Every row still stored, also finished rows past the retention window that no pass has
+    // settled yet: settled rows are already deleted, so nothing is counted twice, and a row
+    // skipped here would be in neither the ledger nor the settled positions (gap 0065).
     let rows = store
-        .load_since(now - ORDER_LEDGER_RETENTION)
+        .load_since(DateTime::<Utc>::UNIX_EPOCH)
         .await
         .context("loading stored order ledger rows")?;
     let mut restored = 0;
@@ -242,6 +246,19 @@ pub async fn restore_order_ledger(state: &AppState, paper_venue: bool) -> anyhow
             }
         }
         restored += 1;
+    }
+    let positions = store
+        .load_positions()
+        .await
+        .context("loading settled order ledger positions")?;
+    for p in positions {
+        let instrument: tantra_core::InstrumentId = serde_json::from_str(&p.instrument_json)
+            .with_context(|| format!("stored settled position for {} is corrupt", p.owner))?;
+        let account = state
+            .paper_accounts
+            .for_caller(&p.owner)
+            .map_err(|e| anyhow::anyhow!("account for {}: {}", p.owner, e.message))?;
+        account.orders.add_settled(instrument, p.quantity);
     }
     Ok(restored)
 }

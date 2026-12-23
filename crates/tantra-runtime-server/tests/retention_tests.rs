@@ -126,8 +126,13 @@ async fn old_finished_orders_leave_the_store_and_memory() {
 
     // Both rows leave memory; the filled one's quantity stays as a settled total (gap 0065).
     assert_eq!(report.memory_rows_pruned, 2);
-    assert!(report.ledger_rows_pruned >= 1);
+    assert_eq!(report.ledger_rows_pruned, 2);
     assert!(store.get("c-old").await.unwrap().is_none());
+    assert!(store.get("f-old").await.unwrap().is_none());
+    let positions = store.load_positions().await.unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].owner, "alice");
+    assert_eq!(positions[0].quantity, dec!(10));
     assert!(alice.orders.get("c-old").is_none());
     assert!(alice.orders.get("f-old").is_none());
     let x = InstrumentId::try_new(Exchange::Nse, "X").unwrap();
@@ -136,6 +141,75 @@ async fn old_finished_orders_leave_the_store_and_memory() {
     let (status, body) = call(&state, Method::GET, "/orders", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["data"]["orders"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn settled_positions_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_at(dir.path()).await;
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let state = base_state().with_order_ledger_store(store.clone());
+    let old = Utc::now() - Duration::days(40);
+    let filled = order("f-old", OrderStatus::Filled, old).with_fill(dec!(10), dec!(90));
+    store.claim(&stored(&filled, old)).await.unwrap();
+    store.save(&stored(&filled, old)).await.unwrap();
+    state
+        .paper_account("alice")
+        .unwrap()
+        .orders
+        .record(filled.clone());
+    retention_pass(&state).await;
+
+    let fresh = base_state().with_order_ledger_store(Arc::new(SqlxOrderLedgerStore::new(&db)));
+    tantra_runtime_server::order_persistence::restore_order_ledger(&fresh, true)
+        .await
+        .unwrap();
+    let x = InstrumentId::try_new(Exchange::Nse, "X").unwrap();
+    let orders = &fresh.paper_account("alice").unwrap().orders;
+    assert_eq!(orders.position(&x), dec!(10));
+    assert_eq!(orders.closable(&x, OrderSide::Sell), dec!(10));
+}
+
+/// A finished row past the retention window that no pass has settled yet must still count
+/// after a restart (it is in neither the recent rows nor the settled positions otherwise).
+#[tokio::test]
+async fn an_old_row_not_yet_settled_still_counts_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_at(dir.path()).await;
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let old = Utc::now() - Duration::days(40);
+    let filled = order("f-old", OrderStatus::Filled, old).with_fill(dec!(10), dec!(90));
+    store.claim(&stored(&filled, old)).await.unwrap();
+    store.save(&stored(&filled, old)).await.unwrap();
+
+    let fresh = base_state().with_order_ledger_store(Arc::new(SqlxOrderLedgerStore::new(&db)));
+    tantra_runtime_server::order_persistence::restore_order_ledger(&fresh, true)
+        .await
+        .unwrap();
+    let x = InstrumentId::try_new(Exchange::Nse, "X").unwrap();
+    assert_eq!(
+        fresh.paper_account("alice").unwrap().orders.position(&x),
+        dec!(10)
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_row_is_kept_and_the_rest_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_at(dir.path()).await;
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let state = base_state().with_order_ledger_store(store.clone());
+    let old = Utc::now() - Duration::days(40);
+    let filled = order("f-old", OrderStatus::Filled, old).with_fill(dec!(10), dec!(90));
+    let mut bad = stored(&order("bad", OrderStatus::Cancelled, old), old);
+    bad.order_json = "{}".into();
+    for r in [bad, stored(&filled, old)] {
+        store.claim(&r).await.unwrap();
+        store.save(&r).await.unwrap();
+    }
+    retention_pass(&state).await;
+    assert!(store.get("bad").await.unwrap().is_some());
+    assert!(store.get("f-old").await.unwrap().is_none());
 }
 
 #[tokio::test]
