@@ -935,14 +935,32 @@ async fn approve_with(state: Arc<AppState>, id: String) -> Response {
                 .client_order_id
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            post_orders_direct(
+            let response = post_orders_direct(
                 state.clone(),
                 req,
                 order_id,
                 &approved.owner,
                 approved.close_only,
             )
-            .await
+            .await;
+            // A 503 means the order was never placed: give the approval back so it can be
+            // retried. A 422 risk refusal is a real outcome and stays consumed.
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                && let Some(store) = &state.approval_store
+            {
+                match store.reopen(&id).await {
+                    Ok(true) => {}
+                    Ok(false) => tracing::error!(
+                        queue_id = %id,
+                        "approval not reopened after a 503: row was not in the approved state"
+                    ),
+                    Err(err) => tracing::error!(
+                        queue_id = %id, error = %err,
+                        "reopening the approval after a 503 failed; it stays consumed"
+                    ),
+                }
+            }
+            response
         } else {
             failure(
                 StatusCode::NOT_FOUND,
@@ -1062,9 +1080,14 @@ async fn gate_and_record(
             // The key is stored before the order reaches the venue (plan 0018 B2).
             match claim_key(state, &account.owner, &order, None).await {
                 ClaimOutcome::Claimed => {}
-                ClaimOutcome::Replay(r)
-                | ClaimOutcome::Conflict(r)
-                | ClaimOutcome::Unavailable(r) => return Err(r),
+                ClaimOutcome::Replay(r) | ClaimOutcome::Conflict(r) => return Err(r),
+                ClaimOutcome::Unavailable(r) => {
+                    // Free the in-memory claim so a retry (or another owner) is not blocked.
+                    state
+                        .paper_accounts
+                        .release_client_order_ids(&account.owner, &[order.order_id().to_string()]);
+                    return Err(r);
+                }
             }
             let account_id = account.shared_account_id();
             account.orders.record(order.clone());
@@ -1106,7 +1129,13 @@ async fn gate_and_record(
                     ClaimOutcome::Replay(r) | ClaimOutcome::Conflict(r) => return Err(r),
                     // A refusal the server could not record is not a first answer it can
                     // repeat: a later retry could place the order. Refuse with 503 instead.
-                    ClaimOutcome::Unavailable(r) => return Err(r),
+                    ClaimOutcome::Unavailable(r) => {
+                        state.paper_accounts.release_client_order_ids(
+                            &account.owner,
+                            &[order.order_id().to_string()],
+                        );
+                        return Err(r);
+                    }
                 }
             }
             Err(refuse(&account.orders, record, &detail))

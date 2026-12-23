@@ -225,3 +225,46 @@ async fn a_refusal_while_the_store_is_down_is_a_503_not_an_unrecorded_422() {
     );
     assert_eq!(row_count(&state).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_requests_with_one_key_place_one_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = state_at(dir.path()).await;
+    let ((s1, b1), (s2, b2)) = tokio::join!(
+        call(&state, Method::POST, "/orders", Some(placement("C", 25.0))),
+        call(&state, Method::POST, "/orders", Some(placement("C", 25.0))),
+    );
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(b1["data"]["order_id"], b2["data"]["order_id"]);
+    assert_eq!(b1, b2);
+    assert_eq!(row_count(&state).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_replicas_racing_one_key_place_one_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path()).await;
+    let a = base_state().with_order_ledger_store(store.clone());
+    let b = base_state().with_order_ledger_store(store_at(dir.path()).await);
+    let ((s1, b1), (s2, b2)) = tokio::join!(
+        call(&a, Method::POST, "/orders", Some(placement("C", 25.0))),
+        call(&b, Method::POST, "/orders", Some(placement("C", 25.0))),
+    );
+    assert!(!s1.is_server_error(), "{s1} {b1}");
+    assert!(!s2.is_server_error(), "{s2} {b2}");
+    // The loser replays the winner's stored answer (and lists it), so both agree.
+    assert_eq!(b1["data"]["order_id"], b2["data"]["order_id"]);
+    assert_eq!(b1["data"]["quantity"], b2["data"]["quantity"]);
+    assert_eq!(row_count(&a).await, 1);
+    assert_eq!(row_count(&b).await, 1);
+    assert!(store.get("C").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_503_releases_the_key_for_another_owner() {
+    let state = base_state().with_order_ledger_store(Arc::new(DownStore));
+    let (status, _) = call(&state, Method::POST, "/orders", Some(placement("R", 25.0))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.check_client_order_id("R", "someone-else").is_ok());
+}

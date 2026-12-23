@@ -188,9 +188,20 @@ impl TradingStateEventRepository for FailingStore {
 }
 
 #[tokio::test]
-async fn a_failing_store_does_not_fail_the_put() {
+async fn a_failed_append_is_503_and_the_state_still_applies_locally() {
     let a = base_state().with_trading_state_events(Arc::new(FailingStore));
-    assert_eq!(put(&a, "halted").await, StatusCode::OK);
+    let (status, body) = call(
+        &a,
+        Method::PUT,
+        "/trading-state",
+        Some(json!({"state": "halted", "reason": "test"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("trading_state_not_replicated")
+    );
     assert_eq!(current(&a).await, "halted");
     assert_eq!(apply_remote_trading_state(&a).await, 0);
 }

@@ -139,6 +139,9 @@ pub trait ApprovalRepository: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Option<StoredApproval>, ApprovalStoreError>;
 
+    /// Put an approved item back to pending when its order was never placed.
+    async fn reopen(&self, queue_id: &str) -> Result<bool, ApprovalStoreError>;
+
     /// Mark pending rows queued before `cutoff` as expired; returns how many.
     async fn expire_pending_before(
         &self,
@@ -191,6 +194,10 @@ impl ApprovalRepository for ApprovalStore {
         now: DateTime<Utc>,
     ) -> Result<Option<StoredApproval>, ApprovalStoreError> {
         ApprovalStore::decide(self, queue_id, decision, now).await
+    }
+
+    async fn reopen(&self, queue_id: &str) -> Result<bool, ApprovalStoreError> {
+        ApprovalStore::reopen(self, queue_id).await
     }
 
     async fn expire_pending_before(
@@ -380,6 +387,22 @@ impl ApprovalStore {
             return Ok(None);
         }
         self.get(queue_id).await
+    }
+
+    /// Put an approved item back to pending when its order was never placed; `true` when a row
+    /// changed.
+    pub async fn reopen(&self, queue_id: &str) -> Result<bool, ApprovalStoreError> {
+        let affected = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "UPDATE approval_queue SET status = 'pending', decided_at = NULL \
+                 WHERE queue_id = $1 AND status = 'approved'",
+            )
+            .bind(queue_id)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?;
+        Ok(affected > 0)
     }
 
     /// Mark pending rows queued before `cutoff` as expired; returns how many.

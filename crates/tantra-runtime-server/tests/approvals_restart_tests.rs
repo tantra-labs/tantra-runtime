@@ -15,7 +15,7 @@ use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_runtime_engine::runtime::clock::FixedWallClock;
 use tantra_runtime_persistence::{
     ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, Database,
-    StoredApproval, migrate,
+    OrderLedgerRepository, OrderLedgerStoreError, StoredApproval, StoredLedgerRow, migrate,
 };
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
@@ -221,6 +221,9 @@ impl ApprovalRepository for FailingStore {
     ) -> Result<Option<StoredApproval>, ApprovalStoreError> {
         Err(down())
     }
+    async fn reopen(&self, _: &str) -> Result<bool, ApprovalStoreError> {
+        Err(down())
+    }
     async fn expire_pending_before(
         &self,
         _: DateTime<Utc>,
@@ -294,4 +297,44 @@ async fn a_decided_key_is_refused_as_decided_not_pending() {
     assert_eq!(body["error"]["context"]["reason"], json!("already_decided"));
     assert_eq!(body["error"]["context"]["status"], json!("rejected"));
     assert!(queue_ids(&state).await.is_empty());
+}
+
+struct DownLedger;
+
+#[async_trait]
+impl OrderLedgerRepository for DownLedger {
+    async fn claim(&self, _: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn save(&self, _: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn get(&self, _: &str) -> Result<Option<StoredLedgerRow>, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn load_since(
+        &self,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        Ok(Vec::new())
+    }
+    async fn prune_terminal_before(&self, _: DateTime<Utc>) -> Result<u64, OrderLedgerStoreError> {
+        Ok(0)
+    }
+}
+
+#[tokio::test]
+async fn an_approval_refused_with_503_goes_back_to_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = state_at(dir.path(), 10).await;
+    let (status, _) = call(&first, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    drop(first);
+
+    let second = state_at(dir.path(), 10)
+        .await
+        .with_order_ledger_store(Arc::new(DownLedger));
+    let (status, _) = call(&second, Method::POST, "/approvals/K/approve", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(queue_ids(&second).await, ["K"]);
 }

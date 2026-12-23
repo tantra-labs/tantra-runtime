@@ -78,6 +78,7 @@ pub(crate) async fn put_trading_state(
         }
     };
     let reason = request.reason.as_deref().unwrap_or("");
+    let mut not_replicated = false;
     // Every request is logged, also a no-op, so the intent reaches replicas whose state differs.
     if let Some(store) = &state.trading_state_events {
         let actor = token.as_ref().map(|t| t.token_id.as_str());
@@ -92,6 +93,7 @@ pub(crate) async fn put_trading_state(
             .await
         {
             tracing::error!(error = %err, "appending the trading-state event failed");
+            not_replicated = true;
         }
     }
     if changed {
@@ -120,6 +122,24 @@ pub(crate) async fn put_trading_state(
         }
     } else {
         info!(state = ?request.state, reason, "trading state unchanged");
+    }
+    if not_replicated {
+        // Applied here (a halt must bite even when replication fails), but the caller must know
+        // the other replicas were not told.
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorDetail::new(
+                ErrorCode::ServiceUnavailable,
+                "trading state changed on this replica only; other replicas were not told",
+            )
+            .with_context(json!({
+                "reason": "trading_state_not_replicated",
+                "state": state_name(request.state),
+                "previous": previous,
+                "applied_locally": true,
+                "hint": "repeat the request to replicate it",
+            })),
+        );
     }
     success(TradingStateChange {
         state: request.state,
