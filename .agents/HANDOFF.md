@@ -3,10 +3,16 @@
 **Date**: 2026-12-23 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: durable order state leftovers, wave 1 (gap 0065 items 3, 7, 12, 13), 2026-12-23
+## Latest Batch: settled positions (gap 0065 items 1, 2, wave 2), 2026-12-23
+
+- `9dabef8` engine: `OrderLedger::fold_terminal_before` folds old finished rows into per-instrument settled totals (`settled_qty`); `position`, `positions`, `closable` include them. `0947140` store: migration 024 `order_ledger_positions`; `terminal_before`, `settle` (delete + add in one transaction, a row counts once across replicas), `load_positions`. `aabd97b` server: retention settles through the store (blind `prune_terminal_before` removed); restore loads every stored row plus the settled positions.
+- Run: SQLite and PostgreSQL 17 ledger, migration and postgres tests; server `retention_tests` (7), `order_ledger_restore_tests`, `orders_restart_tests`, `approvals_restart_tests`; engine ledger tests; clippy; `make prod`. `/tmp` (tmpfs) was full of other sessions' scratchpads: tests ran with `TMPDIR=target/test-tmp`.
+- Next: wave 3 (items 4–6, 8–11, 14–16).
+
+## Prior batch: durable order state leftovers, wave 1 (gap 0065 items 3, 7, 12, 13), 2026-12-23
 
 - `dfc5291`: a failed order-ledger claim (503) frees the in-memory key; an approval answered with 503 goes back to pending (`ApprovalRepository::reopen`); a failed `trading_state_events` append is a 503 `trading_state_not_replicated` (state kept on this replica). Tests for concurrent requests with one key on one and two replicas.
-- Run: `orders_restart_tests` (3 times), `approvals_restart_tests`, `trading_state_replicas_tests`, `trading_state`, persistence `approvals_tests`; clippy; `make prod`. Next: wave 2 (items 1, 2: position aggregate), then wave 3.
+- Run: `orders_restart_tests` (3 times), `approvals_restart_tests`, `trading_state_replicas_tests`, `trading_state`, persistence `approvals_tests`; clippy; `make prod`. 
 
 ## Prior batch: reconciled fills (gap 0063 closed), 2026-12-23
 

@@ -1,6 +1,6 @@
 # 0065 — Durable order state leftovers
 
-**Status**: open (2026-12-22); items 3, 7, 12 and 13 done 2026-12-23 (`dfc5291`) · **Severity**: low to medium
+**Status**: open (2026-12-22); items 1, 2, 3, 7, 12 and 13 done 2026-12-23 (`dfc5291`, `9dabef8`, `0947140`, `aabd97b`) · **Severity**: low to medium
 **Origin**: gap 0021 and plan 0018 (both closed 2026-12-22; root plan 0027 step 4). Known limits found in review.
 **Area**: `tantra-runtime-server` (`orders.rs`, `approvals.rs`, `order_persistence.rs`, `trading_state.rs`), `tantra-runtime-engine` (`exec/order_ledger.rs`, `exec/paper_exchange.rs`)
 
@@ -8,9 +8,15 @@
 
 - 2026-12-23 (`dfc5291`): a failed claim (503) frees the in-memory key (item 3); an approval answered with 503 goes back to pending, a 422 stays consumed (item 7); a failed `trading_state_events` append is a 503 `trading_state_not_replicated` with the change kept on this replica (item 12); tests for two concurrent requests with one key, on one replica and on two (item 13). OpenAPI lists only 200 for these routes, so the new 503 is not in the contract (root plan 0027 step 20).
 
+- 2026-12-23 wave 2 (`9dabef8` engine, `0947140` store, `aabd97b` server; design below): finished rows are folded into settled positions in memory (`fold_terminal_before`) and in the store (`settle`, migration 024 `order_ledger_positions`), so the ledger stops growing and positions survive retention and restarts (items 1, 2). Restore loads every stored row, so an old row no pass has settled yet still counts (review finding). Run: SQLite and PostgreSQL 17 (`order_ledger_tests`, `postgres_tests`, `migrations_tests`), server `retention_tests`, `order_ledger_restore_tests`, `orders_restart_tests`, `approvals_restart_tests`, engine ledger tests; clippy; `make prod`.
+
 ## Open items
 
-Wave 2: items 1 and 2 (position aggregate, design below). Wave 3: items 4–6, 8–11.
+Wave 3: items 4–6, 8–11, and the wave 2 review leftovers below.
+
+14. **Corrupt rows stall settling.** A row whose order does not parse is kept and returned first by every `terminal_before` page; 500 of them stop the retention pass from reaching later rows. A corrupt position quantity fails every `settle` that touches it. Restore already refuses to boot on either. Page by a `(updated_at, ledger_id)` cursor and quarantine corrupt rows.
+15. **Decimal `+` can panic on overflow** in `OrderLedger` (`add_to`, `position`, `positions`) and in `settle`. Not reachable with real quantities; use `checked_add` and a typed error.
+16. **A key resent after its row was settled is placed again**: nothing in the store remembers it (true before wave 2 with the blind prune too). Keep a key-only tombstone, or document a 30-day key lifetime in the API.
 
 ### Wave 2 design (2026-12-23)
 
