@@ -427,3 +427,119 @@ async fn release_claim_deletes_only_an_unchanged_row() {
     assert!(!s.release_claim("b", "alice", "{\"o\":1}").await.unwrap());
     assert!(s.get("b").await.unwrap().is_some());
 }
+
+fn settled_on(id: &str, owner: &str, instrument: &str, qty: i64) -> SettledRow {
+    SettledRow {
+        instrument_json: instrument.into(),
+        ..settled(id, owner, qty)
+    }
+}
+
+#[tokio::test]
+async fn concurrent_settles_of_the_same_rows_count_each_once() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    let s2 = s.clone();
+    let rows: Vec<SettledRow> = ["cc1", "cc2", "cc3"]
+        .iter()
+        .map(|id| settled_on(id, "conc", "CC", 2))
+        .collect();
+    for r in &rows {
+        s.claim(&row(&r.ledger_id, "conc", true, t0()))
+            .await
+            .unwrap();
+    }
+    let (a, b) = tokio::join!(s.settle(&rows, t0()), s2.settle(&rows, t0()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.deleted + b.deleted, 3);
+    let ps = s.load_positions().await.unwrap();
+    let p = ps
+        .iter()
+        .find(|p| p.owner == "conc" && p.instrument_json == "CC")
+        .unwrap();
+    assert_eq!(p.quantity, Decimal::from(6));
+}
+
+#[tokio::test]
+async fn a_skip_or_miss_leaves_no_placeholder_position() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    let max = |id: &str, inst: &str| SettledRow {
+        signed_qty: Decimal::MAX,
+        ..settled_on(id, "ph", inst, 1)
+    };
+    // Overflow skip: the first row fills the position, the second overflows.
+    s.claim(&row("ph1", "ph", true, t0())).await.unwrap();
+    s.claim(&row("ph2", "ph", true, t0())).await.unwrap();
+    s.settle(&[max("ph1", "PH")], t0()).await.unwrap();
+    let out = s.settle(&[max("ph2", "PH")], t0()).await.unwrap();
+    assert_eq!(out.skipped.len(), 1);
+
+    // Delete miss: settle a row to zero (position removed), then settle it again.
+    s.claim(&row("ph3", "ph", true, t0())).await.unwrap();
+    let r3 = settled_on("ph3", "ph", "MISS", 4);
+    assert_eq!(
+        s.settle(std::slice::from_ref(&r3), t0())
+            .await
+            .unwrap()
+            .deleted,
+        1
+    );
+    s.claim(&row("ph4", "ph", true, t0())).await.unwrap();
+    assert_eq!(
+        s.settle(&[settled_on("ph4", "ph", "MISS", -4)], t0())
+            .await
+            .unwrap()
+            .deleted,
+        1
+    );
+    let out = s.settle(&[r3], t0()).await.unwrap();
+    assert_eq!(out.deleted, 0);
+    let ps = s.load_positions().await.unwrap();
+    assert!(
+        !ps.iter()
+            .any(|p| p.owner == "ph" && p.instrument_json == "MISS")
+    );
+}
+
+#[tokio::test]
+async fn an_already_settled_row_is_not_reported_as_skipped() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("done1", "dn", true, t0())).await.unwrap();
+    let r = settled("done1", "dn", 5);
+    assert_eq!(
+        s.settle(std::slice::from_ref(&r), t0())
+            .await
+            .unwrap()
+            .deleted,
+        1
+    );
+    // Corrupt that instrument's position, then settle the same row again.
+    let sql = "UPDATE order_ledger_positions SET quantity = 'garbage' \
+               WHERE owner = $1 AND instrument_json = 'X'";
+    match &db {
+        Database::Sqlite(p) => {
+            sqlx::query(sql).bind("dn").execute(p).await.unwrap();
+        }
+        Database::Postgres(p) => {
+            sqlx::query(sql).bind("dn").execute(p).await.unwrap();
+        }
+    }
+    let out = s.settle(&[r], t0()).await.unwrap();
+    assert_eq!(out.deleted, 0);
+    assert!(out.skipped.is_empty());
+}
+
+#[tokio::test]
+async fn claim_after_settle_is_refused_and_a_fresh_key_claims() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("cs1", "cs", true, t0())).await.unwrap();
+    s.settle(&[settled("cs1", "cs", 1)], t0()).await.unwrap();
+    assert!(matches!(
+        s.claim(&row("cs1", "cs", false, t0())).await,
+        Err(OrderLedgerStoreError::Settled { .. })
+    ));
+    s.claim(&row("cs2", "cs", false, t0())).await.unwrap();
+}

@@ -410,6 +410,62 @@ impl OrderLedgerRepository for CommitsThenBlind {
     }
 }
 
+/// Like `CommitsThenBlind`, but `release_claim` fails too, so the row stays claimed.
+struct CommitsThenDark(Arc<SqlxOrderLedgerStore>);
+
+#[async_trait]
+impl OrderLedgerRepository for CommitsThenDark {
+    async fn claim(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.claim(r).await?;
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn get(&self, _: &str) -> Result<Option<StoredLedgerRow>, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+
+    async fn save(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.save(r).await
+    }
+    async fn load_since(
+        &self,
+        s: DateTime<Utc>,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.load_since(s).await
+    }
+    async fn terminal_before(
+        &self,
+        c: DateTime<Utc>,
+        a: Option<&LedgerCursor>,
+        l: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.terminal_before(c, a, l).await
+    }
+    async fn settle(
+        &self,
+        r: &[SettledRow],
+        n: DateTime<Utc>,
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
+        self.0.settle(r, n).await
+    }
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
+        self.0.load_positions().await
+    }
+    async fn prune_settled_keys_before(
+        &self,
+        c: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        self.0.prune_settled_keys_before(c).await
+    }
+    async fn release_claim(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+}
+
 #[tokio::test]
 async fn a_claim_that_committed_but_reported_failure_is_still_placed() {
     let dir = tempfile::tempdir().unwrap();
@@ -475,4 +531,21 @@ async fn a_key_resent_after_settling_is_refused_not_placed_again() {
     );
     assert_eq!(row_count(&second).await, 0);
     assert!(store.get("K").await.unwrap().is_none());
+}
+
+/// Known limit, filed as runtime gap 0066: when the claim committed but neither `get` nor
+/// `release_claim` can reach the store, the unsubmitted row stays behind, and a retry would
+/// replay it as if the order had been placed.
+#[tokio::test]
+async fn a_claim_that_cannot_be_confirmed_or_released_leaves_the_row_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = store_at(dir.path()).await;
+    let dark = base_state().with_order_ledger_store(Arc::new(CommitsThenDark(inner.clone())));
+    let (status, body) = call(&dark, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("order_ledger_unavailable")
+    );
+    assert!(inner.get("K").await.unwrap().is_some());
 }

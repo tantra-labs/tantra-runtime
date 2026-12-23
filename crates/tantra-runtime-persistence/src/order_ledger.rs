@@ -137,7 +137,9 @@ pub struct SettleOutcome {
 /// Port over the durable order ledger.
 #[async_trait]
 pub trait OrderLedgerRepository: Send + Sync {
-    /// Atomic insert; `Duplicate` if the key exists, whatever the owner.
+    /// Atomic insert; `Duplicate` if the key exists, whatever the owner; `Settled` if a
+    /// settled-key tombstone exists. The tombstone check is part of the insert statement, and
+    /// on PostgreSQL it runs under the key's advisory lock so it waits for a concurrent settle.
     async fn claim(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError>;
     /// Update outcome fields of an existing row owned by `row.owner`.
     async fn save(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError>;
@@ -160,7 +162,9 @@ pub trait OrderLedgerRepository: Send + Sync {
     /// transaction. A row already gone or not terminal (e.g. settled by another replica)
     /// deletes and adds nothing, so a row counts once. A row whose stored position quantity is
     /// corrupt, or whose sum would overflow, is skipped (kept, nothing added) and reported;
-    /// the rest of the batch still settles.
+    /// the rest of the batch still settles. Rows are processed in `(owner, instrument,
+    /// ledger_id)` order and, on PostgreSQL, every key's advisory lock is taken up front in
+    /// `ledger_id` order, so concurrent settles and claims cannot deadlock.
     async fn settle(
         &self,
         rows: &[SettledRow],
@@ -235,36 +239,57 @@ impl SqlxOrderLedgerStore {
 #[async_trait]
 impl OrderLedgerRepository for SqlxOrderLedgerStore {
     async fn claim(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
-        let settled: Option<String> = with_executor!(&self.db, |ex| {
-            sqlx::query_scalar("SELECT owner FROM order_ledger_settled_keys WHERE ledger_id = $1")
+        let pg = !self.db.is_sqlite();
+        let res: Result<u64, sqlx::Error> = with_executor!(&self.db, |ex| {
+            async {
+                let mut tx = ex.begin().await?;
+                if pg {
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(&row.ledger_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                let n = sqlx::query(
+                    "INSERT INTO order_ledger \
+                     (ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at) \
+                     SELECT $1, $2, $3, $4, $5, $6, $7 \
+                     WHERE NOT EXISTS \
+                     (SELECT 1 FROM order_ledger_settled_keys WHERE ledger_id = $1)",
+                )
                 .bind(&row.ledger_id)
-                .fetch_optional(ex)
-                .await
-        })?;
-        if let Some(owner) = settled {
-            return Err(OrderLedgerStoreError::Settled {
-                ledger_id: row.ledger_id.clone(),
-                owner,
-            });
-        }
-        let res = with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "INSERT INTO order_ledger \
-                 (ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            )
-            .bind(&row.ledger_id)
-            .bind(&row.owner)
-            .bind(&row.order_json)
-            .bind(&row.refusal_json)
-            .bind(row.terminal)
-            .bind(row.created_at)
-            .bind(row.updated_at)
-            .execute(ex)
+                .bind(&row.owner)
+                .bind(&row.order_json)
+                .bind(&row.refusal_json)
+                .bind(row.terminal)
+                .bind(row.created_at)
+                .bind(row.updated_at)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                tx.commit().await?;
+                Ok(n)
+            }
             .await
-            .map(|r| r.rows_affected())
         });
         match res {
+            Ok(0) => {
+                let owner: Option<String> = with_executor!(&self.db, |ex| {
+                    sqlx::query_scalar(
+                        "SELECT owner FROM order_ledger_settled_keys WHERE ledger_id = $1",
+                    )
+                    .bind(&row.ledger_id)
+                    .fetch_optional(ex)
+                    .await
+                })?;
+                match owner {
+                    Some(owner) => Err(OrderLedgerStoreError::Settled {
+                        ledger_id: row.ledger_id.clone(),
+                        owner,
+                    }),
+                    // Tombstone pruned between the insert and the lookup: the caller may retry.
+                    None => Err(OrderLedgerStoreError::Duplicate(row.ledger_id.clone())),
+                }
+            }
             Ok(_) => Ok(()),
             Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
                 Err(OrderLedgerStoreError::Duplicate(row.ledger_id.clone()))
@@ -447,10 +472,34 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 .await?
             };
         }
+        let mut sorted: Vec<&SettledRow> = rows.iter().collect();
+        sorted.sort_by(|a, b| {
+            (&a.owner, &a.instrument_json, &a.ledger_id).cmp(&(
+                &b.owner,
+                &b.instrument_json,
+                &b.ledger_id,
+            ))
+        });
+        let mut lock_ids: Vec<&str> = rows.iter().map(|r| r.ledger_id.as_str()).collect();
+        lock_ids.sort_unstable();
+        lock_ids.dedup();
+        let pg = !self.db.is_sqlite();
+        let check = format!(
+            "SELECT 1 FROM order_ledger WHERE ledger_id = $1 AND owner = $2 \
+             AND terminal = TRUE{lock}"
+        );
         with_executor!(&self.db, |ex| {
             let mut tx = ex.begin().await?;
             let mut outcome = SettleOutcome::default();
-            for r in rows {
+            if pg {
+                for id in &lock_ids {
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(*id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            for r in sorted.iter().copied() {
                 if r.signed_qty.is_zero() {
                     let n = delete_ledger_row!(tx, r);
                     if n > 0 {
@@ -469,6 +518,18 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 .bind(now)
                 .execute(&mut *tx)
                 .await?;
+                let live: Option<i32> = sqlx::query_scalar(&check)
+                    .bind(&r.ledger_id)
+                    .bind(&r.owner)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                if live.is_none() {
+                    // Already settled (or not terminal): nothing to add, nothing to report.
+                    {
+                        clean_placeholder!(tx, r);
+                    }
+                    continue;
+                }
                 let old: String = sqlx::query_scalar(&select)
                     .bind(&r.owner)
                     .bind(&r.instrument_json)
