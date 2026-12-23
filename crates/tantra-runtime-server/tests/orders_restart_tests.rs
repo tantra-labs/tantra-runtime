@@ -93,6 +93,51 @@ async fn row_count(state: &AppState) -> usize {
 }
 
 #[tokio::test]
+async fn a_key_memory_already_folded_replays_without_reloading_the_row() {
+    use rust_decimal_macros::dec;
+    use tantra_core::{OrderSide, TimeInForce};
+    use tantra_runtime_engine::exec::order_ledger::{Order, OrderStatus, OrderType};
+    use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) = state_at(dir.path()).await;
+    let old = Utc::now() - chrono::Duration::days(40);
+    let order = Order::new(
+        "OLD",
+        InstrumentId::try_new(Exchange::Nse, "X").unwrap(),
+        OrderSide::Buy,
+        OrderType::Limit,
+        dec!(10),
+        Some(dec!(90)),
+        TimeInForce::Day,
+        old,
+    )
+    .with_status(OrderStatus::Cancelled);
+    store
+        .claim(&StoredLedgerRow {
+            ledger_id: "OLD".into(),
+            owner: DEFAULT_USER_ID.into(),
+            order_json: order.to_stored_json().unwrap(),
+            refusal_json: None,
+            terminal: true,
+            created_at: old,
+            updated_at: old,
+        })
+        .await
+        .unwrap();
+
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        "/orders",
+        Some(placement("OLD", 25.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row_count(&state).await, 0, "a folded row is not reloaded");
+}
+
+#[tokio::test]
 async fn a_key_placed_before_a_restart_replays_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let (first, _) = state_at(dir.path()).await;

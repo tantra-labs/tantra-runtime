@@ -314,6 +314,8 @@ pub struct ServeOrdersConfig {
     pub approval_queue_size: Option<usize>,
     /// How long a held placement may wait for an operator; 30 minutes when `None`.
     pub approval_ttl: Option<std::time::Duration>,
+    /// How long finished orders stay replayable and restorable; 30 days when `None`.
+    pub order_retention: Option<std::time::Duration>,
 }
 
 impl ServeOrdersConfig {
@@ -330,6 +332,14 @@ impl ServeOrdersConfig {
                 (std::time::Duration::from_secs(60)..=std::time::Duration::from_secs(86_400))
                     .contains(&ttl),
                 "approval ttl must be within 1 minute..=24 hours, got {ttl:?}"
+            );
+        }
+        if let Some(d) = self.order_retention {
+            anyhow::ensure!(
+                (std::time::Duration::from_secs(86_400)
+                    ..=std::time::Duration::from_secs(365 * 86_400))
+                    .contains(&d),
+                "order retention must be within 1..=365 days, got {d:?}"
             );
         }
         Ok(())
@@ -649,6 +659,12 @@ pub async fn prepare_server_with_database(
     };
     let state = match config.orders.approval_ttl {
         Some(ttl) => state.with_approval_ttl(ttl),
+        None => state,
+    };
+    let state = match config.orders.order_retention {
+        Some(d) => state.with_order_ledger_retention(
+            chrono::Duration::from_std(d).context("order retention is out of range")?,
+        ),
         None => state,
     };
     // Block/bulk-deal projections back `GET /block-deals` and the chat

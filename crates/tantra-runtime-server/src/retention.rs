@@ -1,5 +1,5 @@
 //! Scheduled clean-up (gap 0021, plan 0018 D): drops decided approvals and finished orders
-//! older than [`ORDER_LEDGER_RETENTION`] from the stores and from memory, so neither grows
+//! older than `AppState::order_ledger_retention` from the stores and from memory, so neither grows
 //! without bound. A finished order's fills are folded into its ledger's settled totals first
 //! (gap 0065). A row that cannot be settled (corrupt order, corrupt or overflowing stored
 //! position) is kept and counted; the page cursor moves past it, so it never stalls later rows.
@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::AppState;
-use crate::order_persistence::{ORDER_LEDGER_RETENTION, SETTLED_KEY_RETENTION};
+use crate::order_persistence::SETTLED_KEY_RETENTION;
 
 /// How often the clean-up runs.
 pub const RETENTION_INTERVAL: Duration = Duration::from_secs(600);
@@ -44,7 +44,7 @@ pub struct RetentionReport {
 /// Runs one clean-up pass. Store errors are logged and the pass carries on.
 pub async fn retention_pass(state: &AppState) -> RetentionReport {
     let mut report = RetentionReport::default();
-    let cutoff = state.clock.now() - ORDER_LEDGER_RETENTION;
+    let cutoff = state.clock.now() - state.order_ledger_retention;
 
     if let Some(queue) = &state.approval_queue {
         report.approvals_expired_ok = match crate::approvals::expire(state, queue).await {

@@ -16,7 +16,9 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
-use tantra_runtime_engine::exec::order_ledger::{ORDER_EVENT_CAPACITY, Order, OrderStatus};
+use tantra_runtime_engine::exec::order_ledger::{
+    ORDER_EVENT_CAPACITY, Order, OrderStatus, RejectReason, folds_before,
+};
 use tantra_runtime_persistence::{OrderLedgerStoreError, StoredLedgerRow};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -25,7 +27,7 @@ use crate::AppState;
 use crate::market::{failure, success};
 use crate::orders::order_json;
 
-/// How long terminal rows stay restorable. Phase D makes it configurable.
+/// Default for how long terminal rows stay restorable (`ServeOrdersConfig::order_retention`).
 pub const ORDER_LEDGER_RETENTION: chrono::Duration = chrono::Duration::days(30);
 
 /// How long a settled key is remembered after settling. A key is replayed for 30 days
@@ -190,6 +192,14 @@ async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ClaimOutcome 
             return unavailable();
         }
     };
+    // Memory already folded this row into its settled totals; loading it again would count its
+    // fill twice (gap 0065 item 10).
+    if folds_before(&order, state.clock.now() - state.order_ledger_retention) {
+        return ClaimOutcome::Replay(match refusal {
+            Some(detail) => failure(StatusCode::UNPROCESSABLE_ENTITY, detail),
+            None => success(order_json(&order)),
+        });
+    }
     let account = match state.paper_accounts.for_caller(owner) {
         Ok(account) => account,
         Err(detail) => return ClaimOutcome::Replay(crate::market::error(detail)),
@@ -270,14 +280,20 @@ pub async fn restore_order_ledger(state: &AppState, paper_venue: bool) -> anyhow
             .paper_accounts
             .claim_client_order_id(&row.ledger_id, &row.owner)
             .map_err(|e| anyhow::anyhow!("claiming {}: {}", row.ledger_id, e.message))?;
+        let order =
+            if paper_venue && !row.terminal {
+                order.with_status(OrderStatus::Cancelled).with_reject_reason(RejectReason::new(
+                ErrorCode::ServiceUnavailable,
+                "cancelled at restart: the paper venue does not keep orders across a restart",
+            ))
+            } else {
+                order
+            };
         match &refusal {
             Some(detail) => account.orders.record_refusal(order, detail.clone()),
             None => account.orders.record(order),
         }
         if paper_venue && !row.terminal {
-            account
-                .orders
-                .set_status(&row.ledger_id, OrderStatus::Cancelled);
             if let Some(current) = account.orders.get(&row.ledger_id) {
                 let updated =
                     stored_row(&row.owner, &current, refusal.as_ref(), row.created_at, now)?;

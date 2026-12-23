@@ -230,6 +230,8 @@ pub struct AppState {
     pub(crate) approval_store: Option<Arc<dyn tantra_runtime_persistence::ApprovalRepository>>,
     /// Pending approvals older than this are expired.
     pub(crate) approval_ttl: std::time::Duration,
+    /// How long finished orders stay replayable and restorable before the retention pass settles them.
+    pub(crate) order_ledger_retention: chrono::Duration,
     /// Trade-performance journal repository backing `/trade-journal/*`. `None` until configured
     /// with [`AppState::with_journal_repository`] (durable) or [`AppState::with_journal_store`]
     /// (in-memory).
@@ -376,6 +378,7 @@ impl AppState {
             approval_queue: None,
             approval_store: None,
             approval_ttl: crate::approvals::DEFAULT_APPROVAL_TTL,
+            order_ledger_retention: crate::order_persistence::ORDER_LEDGER_RETENTION,
             journal: None,
             trade_journal_writer: None,
             orders: orders.clone(),
@@ -636,6 +639,12 @@ impl AppState {
         store: Arc<dyn tantra_runtime_persistence::ApprovalRepository>,
     ) -> Self {
         self.approval_store = Some(store);
+        self
+    }
+
+    /// Sets how long finished orders stay replayable and restorable.
+    pub fn with_order_ledger_retention(mut self, retention: chrono::Duration) -> Self {
+        self.order_ledger_retention = retention;
         self
     }
 

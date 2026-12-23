@@ -93,6 +93,11 @@ async fn paper_restore_cancels_open_rows_and_keeps_refusals() {
     let saved = store.get("open-1").await.unwrap().unwrap();
     assert!(saved.terminal);
     assert!(saved.order_json.contains("cancelled"));
+    let reason = alice.orders.get("open-1").unwrap();
+    assert_eq!(
+        reason.reject_reason().map(|r| r.message.as_str()),
+        Some("cancelled at restart: the paper venue does not keep orders across a restart")
+    );
 }
 
 #[tokio::test]

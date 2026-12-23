@@ -238,6 +238,17 @@ fn orders_config_validates_range() {
     assert!(ServeOrdersConfig::default().validate().is_ok());
 }
 
+#[test]
+fn orders_config_validates_the_order_retention() {
+    let with_days = |days: u64| ServeOrdersConfig {
+        order_retention: Some(std::time::Duration::from_secs(days * 86_400)),
+        ..Default::default()
+    };
+    assert!(with_days(0).validate().is_err());
+    assert!(with_days(400).validate().is_err());
+    assert!(with_days(30).validate().is_ok());
+}
+
 #[tokio::test]
 async fn restaging_a_pending_basket_is_409_and_queues_nothing_more() {
     let app = api_router_with(state().with_approval_queue(10));

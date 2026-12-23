@@ -324,8 +324,37 @@ async fn gateway_maps_hold_only_open_orders() {
     let (status, _) = call(&state, Method::POST, "/orders/rest/cancel", Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
 
+    // The mapping stays until the next drain, so an undrained fill is not skipped.
+    assert_eq!(account.exec.tracked_orders(), 1);
+    state.advance_market(&[bar(2_000, 101.0)]).unwrap();
+
     assert_eq!(account.exec.tracked_orders(), 0);
     assert_eq!(account.exec.tracked_fill_totals(), 0);
+}
+
+#[tokio::test]
+async fn a_shorter_retention_settles_a_row_the_default_would_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_at(dir.path()).await;
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let state = base_state()
+        .with_order_ledger_store(store.clone())
+        .with_order_ledger_retention(Duration::days(7));
+    let old = Utc::now() - Duration::days(10);
+    let cancelled = order("c-10d", OrderStatus::Cancelled, old);
+    store.claim(&stored(&cancelled, old)).await.unwrap();
+    store.save(&stored(&cancelled, old)).await.unwrap();
+    state
+        .paper_account("alice")
+        .unwrap()
+        .orders
+        .record(cancelled);
+
+    let report = retention_pass(&state).await;
+
+    assert_eq!(report.memory_rows_pruned, 1);
+    assert_eq!(report.ledger_rows_pruned, 1);
+    assert!(store.get("c-10d").await.unwrap().is_none());
 }
 
 fn bar(ts: u64, open: f64) -> tantra_core::Bar {

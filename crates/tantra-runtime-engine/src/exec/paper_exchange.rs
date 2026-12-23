@@ -519,6 +519,9 @@ impl ExecGateway {
 
     /// Withdraws a working order from the exchange (the ledger row's own cancellation is the
     /// caller's job; see `orders::delete_order`).
+    ///
+    /// The gateway id mapping stays until the next `drain_fills`, so a fill the exchange produced
+    /// but not yet drained when a concurrent cancel ran is not skipped.
     pub fn cancel(&self, ledger: &OrderLedger, order_id: &str) {
         let Some(broker_id) = self
             .ids
@@ -556,14 +559,6 @@ impl ExecGateway {
                 tracing::warn!(order_id, error = %e, "paper exchange cancel failed");
             }
         }
-        self.ids
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove_ledger(order_id);
-        self.cum_qty
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(order_id);
     }
 
     /// Total fills recorded by the exchange, drained or not (the `paper serve` daemon's exit

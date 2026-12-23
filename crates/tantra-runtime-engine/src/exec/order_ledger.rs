@@ -384,6 +384,11 @@ pub fn exposure(order: &Order) -> Decimal {
     }
 }
 
+/// True when the retention fold would have removed this row.
+pub fn folds_before(order: &Order, cutoff: DateTime<Utc>) -> bool {
+    order.status().is_terminal() && order.filled_at().unwrap_or(order.created_at()) < cutoff
+}
+
 /// The signed filled quantity of row `order` (buys positive, sells negative): a `Filled` row
 /// counts its full quantity, any other row what filled so far.
 ///
@@ -718,9 +723,7 @@ impl OrderLedger {
         let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
         let doomed: Vec<String> = guard
             .values()
-            .filter(|o| {
-                o.status().is_terminal() && o.filled_at().unwrap_or(o.created_at()) < cutoff
-            })
+            .filter(|o| folds_before(o, cutoff))
             .map(|o| o.order_id().to_owned())
             .collect();
         let mut removed = Vec::with_capacity(doomed.len());
