@@ -106,8 +106,9 @@ where
 #[async_trait]
 pub trait ApprovalRepository: Send + Sync {
     /// Queue one placement unless `max_pending` rows are already pending. Returns the item's
-    /// exact 1-based rank among pending items, in the `ORDER BY queued_at ASC, queue_id ASC`
-    /// order `list_pending` uses, computed in the insert's transaction.
+    /// 1-based rank among pending items, in the `ORDER BY queued_at ASC, queue_id ASC` order
+    /// `list_pending` uses, counted in the insert's transaction: exact at that moment, though an
+    /// earlier-stamped enqueue on another replica that commits later can still move it back.
     async fn enqueue(
         &self,
         queue_id: &str,
@@ -236,8 +237,8 @@ impl ApprovalStore {
         Self { db: db.clone() }
     }
 
-    /// Queue a placement unless `max_pending` rows are already pending. Returns the exact
-    /// 1-based pending rank, computed in the same transaction as the insert.
+    /// Queue a placement unless `max_pending` rows are already pending. Returns the 1-based
+    /// pending rank, counted in the same transaction as the insert (see the trait method).
     pub async fn enqueue(
         &self,
         queue_id: &str,

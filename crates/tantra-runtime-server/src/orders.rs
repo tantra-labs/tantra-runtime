@@ -493,8 +493,9 @@ pub(crate) async fn post_orders_basket(
             );
         }
         // Gap 0065 item 6: the durable ledger also holds keys the in-memory account no longer
-        // knows (after a restart). A settled key (row already deleted) is still refused only
-        // when its leg is approved.
+        // knows (after a restart). This is an early answer, not the guard: a key claimed between
+        // this read and the enqueue, or a settled key (row already deleted), is refused by the
+        // claim when its leg is approved.
         if let Some(store) = state.order_ledger_store.as_ref() {
             match store.get(key.as_str()).await {
                 Ok(Some(row)) if row.owner == owner => {
