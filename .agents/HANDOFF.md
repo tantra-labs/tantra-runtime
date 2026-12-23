@@ -3,7 +3,12 @@
 **Date**: 2026-12-23 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: reconciled fills (gap 0063 closed), 2026-12-23
+## Latest Batch: durable order state leftovers, wave 1 (gap 0065 items 3, 7, 12, 13), 2026-12-23
+
+- `dfc5291`: a failed order-ledger claim (503) frees the in-memory key; an approval answered with 503 goes back to pending (`ApprovalRepository::reopen`); a failed `trading_state_events` append is a 503 `trading_state_not_replicated` (state kept on this replica). Tests for concurrent requests with one key on one and two replicas.
+- Run: `orders_restart_tests` (3 times), `approvals_restart_tests`, `trading_state_replicas_tests`, `trading_state`, persistence `approvals_tests`; clippy; `make prod`. Next: wave 2 (items 1, 2: position aggregate), then wave 3.
+
+## Prior batch: reconciled fills (gap 0063 closed), 2026-12-23
 
 - `067832d` (root plan 0027 step 3 leftovers): `seed_stream` seeds each restored order's stored algo id, so fills rebuilt by reconcile after a restart carry it. Migration 023 adds `fills.source`; the execution actor stores each fill's `EventSource`, and a `reconciled_estimate` fill is logged, counted (`fill_price_estimated`) and audited as `fill_estimated` once stored or queued. Trade book for other brokers moved to gap 0053.
 - Run: `fills_tests`, `oms_restore_tests`, `migrations_tests`, `positions_tests`, `decisions_tests`, `orders_tests` (SQLite); `postgres_tests`, `fills_tests`, `oms_restore_tests`, `migrations_tests` (PostgreSQL 17); engine `actors_restart_recovery_tests`, `actors_unknown_outcome_tests`, `actors_supervision_tests`; workspace clippy; `make prod`.
