@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{Currency, Money};
 use tantra_risk::{RiskEngine, SharedRiskEngine};
@@ -54,6 +54,11 @@ impl LossReporter {
             .accounts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The injected clock's current instant.
+    pub fn now(&self) -> DateTime<Utc> {
+        (self.inner.clock)()
     }
 
     /// Today's IST trading day by the injected clock.

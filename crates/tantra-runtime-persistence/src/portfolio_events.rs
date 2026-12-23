@@ -53,6 +53,8 @@ pub struct PortfolioEventRow {
     pub payload_json: String,
     /// Whether a journal archive already covers this event.
     pub archived: bool,
+    /// When the event was applied (injected clock); `None` for rows written before it was stored.
+    pub applied_at: Option<DateTime<Utc>>,
 }
 
 /// Portfolio event store errors.
@@ -106,33 +108,32 @@ impl PortfolioEventStore {
         kind: PortfolioEventKind,
         event_key: Option<&str>,
         payload: &T,
+        applied_at: Option<DateTime<Utc>>,
     ) -> Result<i64, PortfolioEventError> {
         let json = serde_json::to_string(payload)?;
         let res: Result<i64, sqlx::Error> = match &self.db {
-            Database::Postgres(pool) => {
-                sqlx::query_scalar(
-                    "INSERT INTO portfolio_events (scope, kind, event_key, payload_json) \
-                     VALUES ($1, $2, $3, $4) RETURNING id",
-                )
-                .bind(scope)
-                .bind(kind.as_str())
-                .bind(event_key)
-                .bind(&json)
-                .fetch_one(pool)
-                .await
-            }
-            Database::Sqlite(pool) => {
-                sqlx::query_scalar(
-                    "INSERT INTO portfolio_events (scope, kind, event_key, payload_json) \
-                     VALUES (?, ?, ?, ?) RETURNING id",
-                )
-                .bind(scope)
-                .bind(kind.as_str())
-                .bind(event_key)
-                .bind(&json)
-                .fetch_one(pool)
-                .await
-            }
+            Database::Postgres(pool) => sqlx::query_scalar(
+                "INSERT INTO portfolio_events (scope, kind, event_key, payload_json, applied_at) \
+                     VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            )
+            .bind(scope)
+            .bind(kind.as_str())
+            .bind(event_key)
+            .bind(&json)
+            .bind(applied_at)
+            .fetch_one(pool)
+            .await,
+            Database::Sqlite(pool) => sqlx::query_scalar(
+                "INSERT INTO portfolio_events (scope, kind, event_key, payload_json, applied_at) \
+                     VALUES (?, ?, ?, ?, ?) RETURNING id",
+            )
+            .bind(scope)
+            .bind(kind.as_str())
+            .bind(event_key)
+            .bind(&json)
+            .bind(applied_at)
+            .fetch_one(pool)
+            .await,
         };
         match res {
             Ok(id) => Ok(id),
@@ -157,7 +158,7 @@ impl PortfolioEventStore {
         match &self.db {
             Database::Postgres(pool) => {
                 let rows = sqlx::query(
-                    "SELECT id, kind, event_key, payload_json, archived FROM portfolio_events \
+                    "SELECT id, kind, event_key, payload_json, archived, applied_at FROM portfolio_events \
                      WHERE scope = $1 AND id > $2 ORDER BY id ASC LIMIT $3",
                 )
                 .bind(scope)
@@ -173,12 +174,13 @@ impl PortfolioEventStore {
                         event_key: r.try_get("event_key")?,
                         payload_json: r.try_get("payload_json")?,
                         archived: r.try_get("archived")?,
+                        applied_at: r.try_get("applied_at")?,
                     });
                 }
             }
             Database::Sqlite(pool) => {
                 let rows = sqlx::query(
-                    "SELECT id, kind, event_key, payload_json, archived FROM portfolio_events \
+                    "SELECT id, kind, event_key, payload_json, archived, applied_at FROM portfolio_events \
                      WHERE scope = ? AND id > ? ORDER BY id ASC LIMIT ?",
                 )
                 .bind(scope)
@@ -195,6 +197,7 @@ impl PortfolioEventStore {
                         event_key: r.try_get("event_key")?,
                         payload_json: r.try_get("payload_json")?,
                         archived: archived != 0,
+                        applied_at: r.try_get("applied_at")?,
                     });
                 }
             }

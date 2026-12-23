@@ -277,7 +277,7 @@ async fn lost_reply_is_a_duplicate_and_applies_exactly_once() {
         .unwrap();
     let f2 = fill(2, OrderSide::Buy, 1, "100.00");
     PortfolioEventStore::new(&db)
-        .append(SCOPE, PortfolioEventKind::Fill, Some(&key(&f2)), &f2)
+        .append(SCOPE, PortfolioEventKind::Fill, Some(&key(&f2)), &f2, None)
         .await
         .unwrap();
     let err = a.process_fill_logged(&f2).await.unwrap_err();
@@ -359,7 +359,13 @@ async fn corrupt_payload_fails_run_and_rebuild_keeps_state() {
         .await
         .unwrap();
     PortfolioEventStore::new(&db)
-        .append(SCOPE, PortfolioEventKind::Fill, Some("junk"), &"garbage")
+        .append(
+            SCOPE,
+            PortfolioEventKind::Fill,
+            Some("junk"),
+            &"garbage",
+            None,
+        )
         .await
         .unwrap();
     let err = a.rebuild().await.unwrap_err();

@@ -495,7 +495,7 @@ async fn missing_from_portfolio_log_filters_orders_and_honours_cursor() {
     // A logged fill is skipped, for that scope only.
     let key = format!("{m}:M-2");
     events
-        .append("scope", PortfolioEventKind::Fill, Some(&key), &f2)
+        .append("scope", PortfolioEventKind::Fill, Some(&key), &f2, None)
         .await
         .unwrap();
     let rest = fills

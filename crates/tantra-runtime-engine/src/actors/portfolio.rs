@@ -67,6 +67,7 @@ type HistoryEntry = (
 struct Replayed {
     algo: String,
     at: DateTime<Utc>,
+    applied_at: Option<DateTime<Utc>>,
     realized: Money,
 }
 
@@ -339,6 +340,7 @@ impl Book {
                 replayed = Some(Replayed {
                     algo: fill.algo_id.as_str().to_string(),
                     at: fill.timestamp,
+                    applied_at: row.applied_at,
                     realized: update.realized_pnl,
                 });
             }
@@ -772,7 +774,8 @@ impl PortfolioActor {
     }
 
     /// Replay the whole log into `book`; returns the book, the last event id, the count and
-    /// (when `today` is given) the losses per algo of fills dated `today` or later.
+    /// (when `today` is given) the losses per algo of fills dated or applied `today` or later
+    /// (a late fill dated earlier but applied today still counts, gap 0062 item 1).
     /// The replayed journal itself is unbounded; `journal_capacity` applies to new fills.
     async fn replay_into(
         &self,
@@ -800,7 +803,9 @@ impl PortfolioActor {
                     let amount = r.realized.amount();
                     if amount < Decimal::ZERO
                         && r.realized.currency() == tantra_core::Currency::Inr
-                        && RiskEngine::trading_day(r.at) >= day
+                        && (RiskEngine::trading_day(r.at) >= day
+                            || r.applied_at
+                                .is_some_and(|a| RiskEngine::trading_day(a) >= day))
                     {
                         let held = losses.entry(r.algo).or_default();
                         *held = held.saturating_add(-amount);
@@ -845,10 +850,17 @@ impl PortfolioActor {
         }
         let plan = self.book.plan_fill(fill, false)?;
         let tx_id = plan.tx_id.clone();
+        let applied_at = self.loss_reporter.as_ref().map(|(r, _)| r.now());
         let appended = match self.events.as_ref() {
             Some((store, scope)) => {
                 store
-                    .append(scope, PortfolioEventKind::Fill, Some(&tx_id), fill)
+                    .append(
+                        scope,
+                        PortfolioEventKind::Fill,
+                        Some(&tx_id),
+                        fill,
+                        applied_at,
+                    )
                     .await
             }
             None => return Err(PortfolioError::EventLog("no event log attached".into())),
@@ -889,10 +901,17 @@ impl PortfolioActor {
         if self.stale {
             self.rebuild().await?;
         }
+        let applied_at = self.loss_reporter.as_ref().map(|(r, _)| r.now());
         let appended = match self.events.as_ref() {
             Some((store, scope)) => {
                 store
-                    .append(scope, PortfolioEventKind::CorporateActions, None, &actions)
+                    .append(
+                        scope,
+                        PortfolioEventKind::CorporateActions,
+                        None,
+                        &actions,
+                        applied_at,
+                    )
                     .await
             }
             None => return Err(PortfolioError::EventLog("no event log attached".into())),

@@ -1,0 +1,1 @@
+ALTER TABLE portfolio_events ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;

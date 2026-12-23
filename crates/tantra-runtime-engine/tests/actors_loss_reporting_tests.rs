@@ -278,7 +278,7 @@ async fn a_logged_loss_reaches_the_gate_without_another_message() {
     let sell = fill_at(2, OrderSide::Sell, 10, "90.00", start_time());
     let key = format!("{}:{}", sell.client_order_id, sell.fill_id);
     store
-        .append("acct", PortfolioEventKind::Fill, Some(&key), &sell)
+        .append("acct", PortfolioEventKind::Fill, Some(&key), &sell, None)
         .await
         .unwrap();
     assert!(send(&sell).await.is_err());
@@ -424,4 +424,42 @@ async fn the_loss_at_the_limit_stops_orders_until_the_next_day() {
     assert!(!risk.with(|e| e.check_order(&buy_order(), now).is_ok()));
     let next = now + Duration::days(1);
     assert!(risk.with(|e| e.check_order(&buy_order(), next).is_ok()));
+}
+
+/// A late fill dated yesterday but applied today counts today, also after a restart.
+#[tokio::test]
+async fn a_late_fill_applied_today_is_counted_by_a_rebuild() {
+    let clock = Clock::new();
+    let db = db().await;
+    let first = open_gate();
+    let r1 = LossReporter::new(first.clone(), clock.live());
+    let mut logger = actor(&db, Some(&r1));
+    losing_round_trip(&mut logger, 1, start_time() - Duration::days(1)).await;
+    drop(logger);
+
+    let risk = open_gate();
+    let r = LossReporter::new(risk.clone(), clock.live());
+    let mut a = actor(&db, Some(&r));
+    a.rebuild().await.unwrap();
+    assert_eq!(by_algo(&risk, "ALGO-1"), dec(100));
+}
+
+/// A fill dated and applied yesterday is not counted on the next day.
+#[tokio::test]
+async fn a_fill_applied_yesterday_is_not_counted_today() {
+    let clock = Clock::new();
+    let db = db().await;
+    let yesterday = start_time() - Duration::days(1);
+    let past = Clock::new();
+    past.advance(Duration::days(-1));
+    let r1 = LossReporter::new(open_gate(), past.live());
+    let mut logger = actor(&db, Some(&r1));
+    losing_round_trip(&mut logger, 1, yesterday).await;
+    drop(logger);
+
+    let risk = open_gate();
+    let r = LossReporter::new(risk.clone(), clock.live());
+    let mut a = actor(&db, Some(&r));
+    a.rebuild().await.unwrap();
+    assert_eq!(total(&risk), Decimal::ZERO);
 }
