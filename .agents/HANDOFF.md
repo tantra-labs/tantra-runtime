@@ -3,12 +3,12 @@
 **Date**: 2026-12-23 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest Batch: corrupt rows and overflow in settling (gap 0065 items 14, 15, wave 3a), 2026-12-23
+## Latest Batch: settled-key tombstones and claim re-read (gap 0065 items 16, 4, wave 3b), 2026-12-23
 
-- `3cce6f7`: `terminal_before` pages by an `(updated_at, ledger_id)` cursor; the retention pass moves past kept rows, and pages that settle nothing do not count against the page cap. `settle` returns `SettleOutcome` (per-row skip for a corrupt or overflowing stored position, typed `SettleSkipReason`); `RetentionReport::ledger_rows_kept`. Engine: `add_settled` returns `SettledOverflow` (restore fails boot), `fold_terminal_before` keeps a row that would overflow, `position`/`positions`/`closable`/`exposure` saturate.
-- Run: `order_ledger_tests` on SQLite and PostgreSQL 17, `migrations`; engine `order_ledger_retention_tests`; server `retention_tests`, `order_ledger_restore_tests`, `orders_restart_tests`, `approvals_restart_tests`; clippy; `make prod`.
-- Next: wave 3b (items 16 and 4: a key resent after settling, a claim committed but reported failed), then 3c (items 5, 6, 8–11, 17–19).
-- Earlier waves of 0065: wave 1 `dfc5291` (503 frees the key, approval reopened, unreplicated trading-state change is a 503); wave 2 `9dabef8`, `0947140`, `aabd97b` (settled positions, migration 024).
+- `2d49379`: migration 025 `order_ledger_settled_keys`; `settle` tombstones every deleted row, `claim` returns `Settled` (409 `client_order_id_expired` to the owner, `client_order_id_in_use` to others), retention prunes tombstones after 365 days (`SETTLED_KEY_RETENTION`). `claim_key` re-reads after a claim error: a committed claim is placed, a missing row is a 503 with the key free, an unreadable row is released (`release_claim`), then 503.
+- Run: `order_ledger_tests`, `migrations_tests` on SQLite and PostgreSQL 17, `postgres_tests`; server `orders_restart_tests` (12), `approvals_restart_tests`, `retention_tests`, `order_ledger_restore_tests`; clippy; `make prod`.
+- Next: wave 3c (items 5, 6, 8–11, 17–21), then gap 0065 closes.
+- Earlier waves of 0065: wave 1 `dfc5291` (503 frees the key, approval reopened, unreplicated trading-state change is a 503); wave 2 `9dabef8`, `0947140`, `aabd97b` (settled positions, migration 024); wave 3a `3cce6f7` (corrupt rows no longer stall settling, settled totals cannot overflow).
 
 ## Prior batch: reconciled fills (gap 0063 closed), 2026-12-23
 
