@@ -41,7 +41,7 @@
 - **Engine** (`7e44fe7`): one `LossReporter` shared by all live accounts reports each committed fill's realized result to the gate; a rebuild adds up today's (IST) losses from every account's event log and only ever raises the gate. After an uncertain write the portfolio actor rebuilds at once.
 - **Server** (`baa4aef`): the order route gives the gate the server clock; after a daily-loss halt an order that only closes filled, held quantity passes (`OrderLedger::closable`); one async lock per account covers check, record and submit; `/positions/close` orders are close-only, also through the approval queue; an operator halt over a limit halt becomes the operator's; the snapshotter rolls the day.
 - **Live exits** (`a8fa3d6`, `c5471d3`): after a daily-loss refusal the risk actor checks the order against the broker's order book and positions (`ExitCheck`, implemented by `AccountRouter`), less every order still awaiting its ack; the router lets an order through a daily-loss halt only when it fits. `tantra-exec` `RiskGatedExecutor` does the same (`3560a60`); nothing uses it in production.
-- Leftovers: gap 0062. Under an operator halt or an order-to-trade halt nothing but cancels passes.
+- Leftovers: gap 0062 closed 2026-12-23 (`b3ba905`, `2bc28cb`); its broker-dependent items 3 and 6 are in gap 0053. Under an operator halt or an order-to-trade halt nothing but cancels passes.
 - Not run (changed paths are compiled by lint): server test binaries `orders_gateway`, `dispatch`, `route_registry`, `malformed_bodies`, `profile`, `bar_ingest`, `bootstrap`, `chat_remaining_t7_tests`, `live_execution_serve`.
 
 ## Prior batch: exact quotes and trades, 2026-12-21

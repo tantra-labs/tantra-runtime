@@ -23,6 +23,9 @@
 - The order book is compared only when a stream opens or reconnects. An event that a healthy stream drops silently stays unnoticed until then; add a periodic comparison.
 - Fills recovered from the order book carry no fee or algo id, and a derived price (`tantra-exec` gap 0019).
 - Not run: any real broker. The PostgreSQL paths are gap 0060.
+- From gap 0062 (closed 2026-12-23), checks that need a connected broker:
+  - Positions lagging the order book: the exit check (`AccountRouter::closable`) reads the order book, then positions, and assumes the broker updates positions no later than the book. Check this for each broker connected (first: Dhan, read-only), or subtract the account's own fills until positions catch up.
+  - REST route, refused remainder (`OrderLedger::closable`): a partly filled order whose remainder the venue refused counts only its filled part; if the venue fills the remainder anyway while a close is checked, the close can sell too much. Matters once REST orders reach a live venue (gap 0055).
 
 ## How to close it
 
