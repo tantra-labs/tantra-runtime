@@ -14,7 +14,13 @@
 
 ## Open items
 
-Wave 3 is split: **3b** items 16 and 4 (the claim path); **3c** items 5, 6, 8–11 and 17–19. The wave 2 design (settled positions) is in git `cbb7117`; one known limit from it stays as item 10: memory folds by fill time, the store by `updated_at`, so a key resent after memory folded its row but before the store did is counted twice until a restart.
+Wave 3 is split: **3b** items 16 and 4 (the claim path, design below); **3c** items 5, 6, 8–11 and 17–19. The wave 2 design (settled positions) is in git `cbb7117`; one known limit from it stays as item 10: memory folds by fill time, the store by `updated_at`, so a key resent after memory folded its row but before the store did is counted twice until a restart.
+
+### Wave 3b design (2026-12-23)
+
+- **Settled-key tombstones** (item 16): migration 025 `order_ledger_settled_keys (ledger_id PK, owner, settled_at)`. `settle` writes one for every ledger row it deletes (filled or not), in the same transaction. `claim` checks it first and returns `OrderLedgerStoreError::Settled { ledger_id, owner }`. The server answers 409 `client_order_id_expired` to the same owner (its answer is no longer kept) and 409 `client_order_id_in_use` to another. The retention pass prunes tombstones older than `SETTLED_KEY_RETENTION` (365 days), so a key is replayed for 30 days and refused for a year after that. Known limit: a claim that runs while another replica's `settle` is committing can miss the tombstone (read committed). That needs a key resent at the very moment its row is settled, 30 days on.
+- **Claim committed but reported failed** (item 4): on a claim error other than `Duplicate` or `Settled`, `claim_key` re-reads the row. If it holds this owner's exact `order_json`, the insert committed and the order is placed (`Claimed`). If there is no row, the answer is 503 and the key is free. If the re-read fails too, `release_claim(ledger_id, owner, order_json)` deletes the row only if it still holds that exact claim-time `order_json` (a submitted order's saved JSON differs, so it is never deleted), and the answer is 503. If the release fails as well, the old limit remains: a retry replays a row that was never submitted. On the paper venue, the next restart cancels it.
+
 
 4. **Claim committed but reported as failed.** If the driver reports an error after the INSERT committed, a retry replays a row that was never submitted. On the paper venue the next restart cancels it. Since `dfc5291` a 503 also gives the approval back, so an approval retried after such a 503 reaches the same replay. Fix: on a claim error, re-read the row before answering, or store a "claimed, not submitted" state that a replay submits.
 5. **Restored open rows have no reason.** They become `Cancelled` with no text, because `Order` has no reason setter for cancels.
