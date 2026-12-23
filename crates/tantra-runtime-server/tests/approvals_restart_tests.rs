@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_runtime_engine::runtime::clock::FixedWallClock;
 use tantra_runtime_persistence::{
-    ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, Database,
-    OrderLedgerRepository, OrderLedgerStoreError, SettledRow, StoredApproval, StoredLedgerPosition,
-    StoredLedgerRow, migrate,
+    ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, Database, LedgerCursor,
+    OrderLedgerRepository, OrderLedgerStoreError, SettleOutcome, SettledRow, StoredApproval,
+    StoredLedgerPosition, StoredLedgerRow, migrate,
 };
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
@@ -322,6 +322,7 @@ impl OrderLedgerRepository for DownLedger {
     async fn terminal_before(
         &self,
         _: DateTime<Utc>,
+        _: Option<&LedgerCursor>,
         _: u32,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
         Ok(Vec::new())
@@ -330,8 +331,8 @@ impl OrderLedgerRepository for DownLedger {
         &self,
         _: &[SettledRow],
         _: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError> {
-        Ok(0)
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
+        Ok(SettleOutcome::default())
     }
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
         Ok(Vec::new())

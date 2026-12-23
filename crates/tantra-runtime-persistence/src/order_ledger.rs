@@ -87,6 +87,45 @@ pub struct StoredLedgerRow {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Position in the `(updated_at, ledger_id)` order of `terminal_before`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerCursor {
+    /// `updated_at` of the last row seen.
+    pub updated_at: DateTime<Utc>,
+    /// `ledger_id` of the last row seen.
+    pub ledger_id: String,
+}
+
+/// Why `settle` skipped a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettleSkipReason {
+    /// The stored position quantity is not a decimal.
+    CorruptQuantity {
+        /// The stored text.
+        value: String,
+    },
+    /// Adding the row would overflow `Decimal`.
+    Overflow,
+}
+
+/// A row `settle` left in the ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettleSkip {
+    /// Idempotency key of the skipped row.
+    pub ledger_id: String,
+    /// Why it was skipped.
+    pub reason: SettleSkipReason,
+}
+
+/// Result of one `settle` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettleOutcome {
+    /// Ledger rows deleted.
+    pub deleted: u64,
+    /// Rows skipped and kept in the ledger.
+    pub skipped: Vec<SettleSkip>,
+}
+
 /// Port over the durable order ledger.
 #[async_trait]
 pub trait OrderLedgerRepository: Send + Sync {
@@ -101,21 +140,24 @@ pub trait OrderLedgerRepository: Send + Sync {
         &self,
         since: DateTime<Utc>,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError>;
-    /// Terminal rows updated before `cutoff`, oldest first, at most `limit`.
+    /// Terminal rows updated before `cutoff`, oldest first, strictly after `after` when given,
+    /// at most `limit`.
     async fn terminal_before(
         &self,
         cutoff: DateTime<Utc>,
+        after: Option<&LedgerCursor>,
         limit: u32,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError>;
     /// Fold `rows` into settled positions and delete them from the ledger, all in one
-    /// transaction (either every row is settled or none). A row already gone or not terminal
-    /// (e.g. settled by another replica) deletes and adds nothing, so a row counts once.
-    /// Returns the number of ledger rows deleted.
+    /// transaction. A row already gone or not terminal (e.g. settled by another replica)
+    /// deletes and adds nothing, so a row counts once. A row whose stored position quantity is
+    /// corrupt, or whose sum would overflow, is skipped (kept, nothing added) and reported;
+    /// the rest of the batch still settles.
     async fn settle(
         &self,
         rows: &[SettledRow],
         now: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError>;
+    ) -> Result<SettleOutcome, OrderLedgerStoreError>;
     /// Every settled position, ordered by owner then instrument.
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError>;
 }
@@ -274,31 +316,45 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
     async fn terminal_before(
         &self,
         cutoff: DateTime<Utc>,
+        after: Option<&LedgerCursor>,
         limit: u32,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
-        let sql = format!(
-            "SELECT {COLUMNS} FROM order_ledger WHERE terminal = TRUE AND updated_at < $1 \
-             ORDER BY updated_at ASC, ledger_id ASC LIMIT $2"
-        );
+        let sql = match after {
+            None => format!(
+                "SELECT {COLUMNS} FROM order_ledger WHERE terminal = TRUE AND updated_at < $1 \
+                 ORDER BY updated_at ASC, ledger_id ASC LIMIT $2"
+            ),
+            Some(_) => format!(
+                "SELECT {COLUMNS} FROM order_ledger WHERE terminal = TRUE AND updated_at < $1 \
+                 AND (updated_at > $2 OR (updated_at = $2 AND ledger_id > $3)) \
+                 ORDER BY updated_at ASC, ledger_id ASC LIMIT $4"
+            ),
+        };
         let mut out = Vec::new();
         match &self.db {
             Database::Postgres(p) => {
-                for r in sqlx::query(&sql)
-                    .bind(cutoff)
-                    .bind(i64::from(limit))
-                    .fetch_all(p)
-                    .await?
-                {
+                let q = sqlx::query(&sql).bind(cutoff);
+                let q = match after {
+                    None => q.bind(i64::from(limit)),
+                    Some(c) => q
+                        .bind(c.updated_at)
+                        .bind(&c.ledger_id)
+                        .bind(i64::from(limit)),
+                };
+                for r in q.fetch_all(p).await? {
                     out.push(from_row(&r)?);
                 }
             }
             Database::Sqlite(p) => {
-                for r in sqlx::query(&sql)
-                    .bind(cutoff)
-                    .bind(i64::from(limit))
-                    .fetch_all(p)
-                    .await?
-                {
+                let q = sqlx::query(&sql).bind(cutoff);
+                let q = match after {
+                    None => q.bind(i64::from(limit)),
+                    Some(c) => q
+                        .bind(c.updated_at)
+                        .bind(&c.ledger_id)
+                        .bind(i64::from(limit)),
+                };
+                for r in q.fetch_all(p).await? {
                     out.push(from_row(&r)?);
                 }
             }
@@ -310,7 +366,7 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         &self,
         rows: &[SettledRow],
         now: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError> {
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
         let lock = if self.db.is_sqlite() {
             ""
         } else {
@@ -319,24 +375,37 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         let select = format!(
             "SELECT quantity FROM order_ledger_positions WHERE owner = $1 AND instrument_json = $2{lock}"
         );
-        with_executor!(&self.db, |ex| {
-            let mut tx = ex.begin().await?;
-            let mut deleted = 0u64;
-            for r in rows {
-                let gone = sqlx::query(
+        macro_rules! delete_ledger_row {
+            ($tx:ident, $r:ident) => {
+                sqlx::query(
                     "DELETE FROM order_ledger WHERE ledger_id = $1 AND owner = $2 \
                      AND terminal = TRUE",
                 )
-                .bind(&r.ledger_id)
-                .bind(&r.owner)
-                .execute(&mut *tx)
+                .bind(&$r.ledger_id)
+                .bind(&$r.owner)
+                .execute(&mut *$tx)
                 .await?
-                .rows_affected();
-                if gone != 1 {
-                    continue;
-                }
-                deleted += 1;
+                .rows_affected()
+            };
+        }
+        macro_rules! clean_placeholder {
+            ($tx:ident, $r:ident) => {
+                sqlx::query(
+                    "DELETE FROM order_ledger_positions WHERE owner = $1 \
+                     AND instrument_json = $2 AND quantity = '0'",
+                )
+                .bind(&$r.owner)
+                .bind(&$r.instrument_json)
+                .execute(&mut *$tx)
+                .await?
+            };
+        }
+        with_executor!(&self.db, |ex| {
+            let mut tx = ex.begin().await?;
+            let mut outcome = SettleOutcome::default();
+            for r in rows {
                 if r.signed_qty.is_zero() {
+                    outcome.deleted += delete_ledger_row!(tx, r);
                     continue;
                 }
                 sqlx::query(
@@ -354,7 +423,33 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                     .bind(&r.instrument_json)
                     .fetch_one(&mut *tx)
                     .await?;
-                let total = parse_qty(&r.owner, &r.instrument_json, &old)? + r.signed_qty;
+                let Ok(old_qty) = Decimal::from_str(&old) else {
+                    outcome.skipped.push(SettleSkip {
+                        ledger_id: r.ledger_id.clone(),
+                        reason: SettleSkipReason::CorruptQuantity { value: old },
+                    });
+                    {
+                        clean_placeholder!(tx, r);
+                    }
+                    continue;
+                };
+                let Some(total) = old_qty.checked_add(r.signed_qty) else {
+                    outcome.skipped.push(SettleSkip {
+                        ledger_id: r.ledger_id.clone(),
+                        reason: SettleSkipReason::Overflow,
+                    });
+                    {
+                        clean_placeholder!(tx, r);
+                    }
+                    continue;
+                };
+                if delete_ledger_row!(tx, r) != 1 {
+                    {
+                        clean_placeholder!(tx, r);
+                    }
+                    continue;
+                }
+                outcome.deleted += 1;
                 if total.is_zero() {
                     sqlx::query(
                         "DELETE FROM order_ledger_positions \
@@ -378,7 +473,7 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 }
             }
             tx.commit().await?;
-            Ok::<u64, OrderLedgerStoreError>(deleted)
+            Ok::<SettleOutcome, OrderLedgerStoreError>(outcome)
         })
     }
 

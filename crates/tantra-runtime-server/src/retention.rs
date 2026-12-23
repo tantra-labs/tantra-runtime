@@ -1,13 +1,16 @@
 //! Scheduled clean-up (gap 0021, plan 0018 D): drops decided approvals and finished orders
 //! older than [`ORDER_LEDGER_RETENTION`] from the stores and from memory, so neither grows
 //! without bound. A finished order's fills are folded into its ledger's settled totals first
-//! (gap 0065).
+//! (gap 0065). A row that cannot be settled (corrupt order, corrupt or overflowing stored
+//! position) is kept and counted; the page cursor moves past it, so it never stalls later rows.
 
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tantra_runtime_engine::exec::order_ledger::{Order, settled_qty};
-use tantra_runtime_persistence::{OrderLedgerRepository, OrderStore, SettledRow};
+use tantra_runtime_persistence::{
+    LedgerCursor, OrderLedgerRepository, OrderStore, SettleSkipReason, SettledRow,
+};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -26,6 +29,8 @@ pub struct RetentionReport {
     pub approvals_purged: u64,
     /// Terminal rows settled into positions and deleted from the order ledger store.
     pub ledger_rows_pruned: u64,
+    /// Old terminal rows left in the order ledger store because they could not be settled.
+    pub ledger_rows_kept: u64,
     /// Old trading-state events deleted (the newest is kept).
     pub trading_state_events_pruned: u64,
     /// Terminal orders deleted from the live OMS store.
@@ -55,7 +60,9 @@ pub async fn retention_pass(state: &AppState) -> RetentionReport {
         }
     }
     if let Some(store) = &state.order_ledger_store {
-        report.ledger_rows_pruned = settle_ledger(store.as_ref(), cutoff, state.clock.now()).await;
+        let (pruned, kept) = settle_ledger(store.as_ref(), cutoff, state.clock.now()).await;
+        report.ledger_rows_pruned = pruned;
+        report.ledger_rows_kept = kept;
     }
     if let Some(store) = &state.trading_state_events {
         match store.prune_before(cutoff).await {
@@ -86,33 +93,45 @@ pub async fn retention_pass(state: &AppState) -> RetentionReport {
 
 /// Rows read per page when settling the order ledger.
 const SETTLE_PAGE: u32 = 500;
-/// Pages settled per pass; the next pass continues.
+/// Pages that settle at least one row, per pass; the next pass continues. Pages of kept rows
+/// only (corrupt, skipped) do not count, so any number of them never hides a later valid row.
 const SETTLE_MAX_PAGES: usize = 20;
 
-/// Folds old terminal ledger rows into stored positions and deletes them; returns rows deleted.
+/// Folds old terminal ledger rows into stored positions and deletes them; returns `(rows deleted, rows kept)`.
 async fn settle_ledger(
     store: &dyn OrderLedgerRepository,
     cutoff: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> u64 {
+) -> (u64, u64) {
     let mut total = 0u64;
-    for _ in 0..SETTLE_MAX_PAGES {
-        let page = match store.terminal_before(cutoff, SETTLE_PAGE).await {
+    let mut kept = 0u64;
+    let mut cursor: Option<LedgerCursor> = None;
+    let mut settling_pages = 0usize;
+    while settling_pages < SETTLE_MAX_PAGES {
+        let page = match store
+            .terminal_before(cutoff, cursor.as_ref(), SETTLE_PAGE)
+            .await
+        {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, "retention: reading old order ledger rows failed");
                 break;
             }
         };
-        if page.is_empty() {
+        let Some(last) = page.last() else {
             break;
-        }
+        };
+        cursor = Some(LedgerCursor {
+            updated_at: last.updated_at,
+            ledger_id: last.ledger_id.clone(),
+        });
         let mut rows = Vec::with_capacity(page.len());
         for row in &page {
             let order = match Order::from_stored_json(&row.order_json) {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::warn!(ledger_id = %row.ledger_id, error = %e, "retention: stored order is corrupt; kept");
+                    kept += 1;
                     continue;
                 }
             };
@@ -120,6 +139,7 @@ async fn settle_ledger(
                 Ok(j) => j,
                 Err(e) => {
                     tracing::warn!(ledger_id = %row.ledger_id, error = %e, "retention: instrument not serialisable; kept");
+                    kept += 1;
                     continue;
                 }
             };
@@ -130,19 +150,35 @@ async fn settle_ledger(
                 signed_qty: settled_qty(&order),
             });
         }
-        let deleted = match store.settle(&rows, now).await {
-            Ok(n) => n,
+        let outcome = match store.settle(&rows, now).await {
+            Ok(o) => o,
             Err(e) => {
                 tracing::warn!(error = %e, "retention: settling the order ledger failed");
                 break;
             }
         };
-        total += deleted;
-        if deleted == 0 || page.len() < SETTLE_PAGE as usize {
+        total += outcome.deleted;
+        if outcome.deleted > 0 {
+            settling_pages += 1;
+        }
+        for skip in &outcome.skipped {
+            match &skip.reason {
+                SettleSkipReason::CorruptQuantity { value } => tracing::warn!(
+                    ledger_id = %skip.ledger_id, value = %value,
+                    "retention: stored position quantity is corrupt; row kept"
+                ),
+                SettleSkipReason::Overflow => tracing::warn!(
+                    ledger_id = %skip.ledger_id,
+                    "retention: settling would overflow the stored position; row kept"
+                ),
+            }
+        }
+        kept += outcome.skipped.len() as u64;
+        if page.len() < SETTLE_PAGE as usize {
             break;
         }
     }
-    total
+    (total, kept)
 }
 
 /// Handle on the running clean-up task.

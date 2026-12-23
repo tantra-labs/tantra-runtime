@@ -258,7 +258,10 @@ pub async fn restore_order_ledger(state: &AppState, paper_venue: bool) -> anyhow
             .paper_accounts
             .for_caller(&p.owner)
             .map_err(|e| anyhow::anyhow!("account for {}: {}", p.owner, e.message))?;
-        account.orders.add_settled(instrument, p.quantity);
+        account
+            .orders
+            .add_settled(instrument, p.quantity)
+            .map_err(|e| anyhow::anyhow!("restoring settled position for {}: {e}", p.owner))?;
     }
     Ok(restored)
 }

@@ -5,8 +5,8 @@ mod support;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_runtime_persistence::{
-    Database, OrderLedgerRepository, OrderLedgerStoreError, SettledRow, SqlxOrderLedgerStore,
-    StoredLedgerRow, migrate,
+    Database, LedgerCursor, OrderLedgerRepository, OrderLedgerStoreError, SettleSkipReason,
+    SettledRow, SqlxOrderLedgerStore, StoredLedgerRow, migrate,
 };
 
 async fn file_db() -> (Database, String) {
@@ -145,7 +145,8 @@ async fn settle_moves_terminal_rows_into_positions() {
         .settle(&[settled("s1", "a", 10), settled("s2", "a", -4)], t0())
         .await
         .unwrap();
-    assert_eq!(n, 2);
+    assert_eq!(n.deleted, 2);
+    assert!(n.skipped.is_empty());
     assert!(s.get("s1").await.unwrap().is_none());
     assert!(s.get("s2").await.unwrap().is_none());
     assert!(s.get("s3").await.unwrap().is_some());
@@ -166,8 +167,20 @@ async fn settle_counts_a_row_once() {
     let s = SqlxOrderLedgerStore::new(&db);
     s.claim(&row("o1", "once", true, t0())).await.unwrap();
     let r = settled("o1", "once", 7);
-    assert_eq!(s.settle(std::slice::from_ref(&r), t0()).await.unwrap(), 1);
-    assert_eq!(s.settle(std::slice::from_ref(&r), t0()).await.unwrap(), 0);
+    assert_eq!(
+        s.settle(std::slice::from_ref(&r), t0())
+            .await
+            .unwrap()
+            .deleted,
+        1
+    );
+    assert_eq!(
+        s.settle(std::slice::from_ref(&r), t0())
+            .await
+            .unwrap()
+            .deleted,
+        0
+    );
     let p = s.load_positions().await.unwrap();
     let p = p.iter().find(|p| p.owner == "once").unwrap();
     assert_eq!(p.quantity, Decimal::from(7));
@@ -197,7 +210,10 @@ async fn settle_skips_open_rows() {
     let s = SqlxOrderLedgerStore::new(&db);
     s.claim(&row("p1", "open", false, t0())).await.unwrap();
     assert_eq!(
-        s.settle(&[settled("p1", "open", 3)], t0()).await.unwrap(),
+        s.settle(&[settled("p1", "open", 3)], t0())
+            .await
+            .unwrap()
+            .deleted,
         0
     );
     assert!(s.get("p1").await.unwrap().is_some());
@@ -223,7 +239,7 @@ async fn terminal_before_lists_old_terminal_rows_only() {
     s.claim(&row("tb-new", "tb", true, t0())).await.unwrap();
     let cutoff = t0() - Duration::days(300);
     let all: Vec<_> = s
-        .terminal_before(cutoff, 100)
+        .terminal_before(cutoff, None, 100)
         .await
         .unwrap()
         .into_iter()
@@ -231,6 +247,105 @@ async fn terminal_before_lists_old_terminal_rows_only() {
         .collect();
     let ids: Vec<_> = all.iter().map(|r| r.ledger_id.as_str()).collect();
     assert_eq!(ids, ["tb-old1", "tb-old2"]);
-    let one = s.terminal_before(cutoff, 1).await.unwrap();
+    let one = s.terminal_before(cutoff, None, 1).await.unwrap();
     assert_eq!(one.len(), 1);
+}
+
+#[tokio::test]
+async fn terminal_before_pages_by_cursor() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    let base = Utc.with_ymd_and_hms(2001, 1, 1, 0, 0, 0).unwrap();
+    for (i, id) in ["cur-1", "cur-2", "cur-3"].iter().enumerate() {
+        s.claim(&row(id, "cur", true, base + Duration::seconds(i as i64)))
+            .await
+            .unwrap();
+    }
+    let cutoff = Utc.with_ymd_and_hms(2002, 1, 1, 0, 0, 0).unwrap();
+    let mut cursor: Option<LedgerCursor> = None;
+    let mut seen = Vec::new();
+    loop {
+        let page = s.terminal_before(cutoff, cursor.as_ref(), 1).await.unwrap();
+        let Some(last) = page.last() else { break };
+        seen.push(last.ledger_id.clone());
+        cursor = Some(LedgerCursor {
+            updated_at: last.updated_at,
+            ledger_id: last.ledger_id.clone(),
+        });
+    }
+    assert_eq!(seen, ["cur-1", "cur-2", "cur-3"]);
+}
+
+async fn insert_corrupt_position(db: &Database, owner: &str, quantity: &str) {
+    let sql = "INSERT INTO order_ledger_positions (owner, instrument_json, quantity, updated_at) \
+               VALUES ($1, 'X', $2, $3)";
+    match db {
+        Database::Sqlite(p) => {
+            sqlx::query(sql)
+                .bind(owner)
+                .bind(quantity)
+                .bind(t0())
+                .execute(p)
+                .await
+                .unwrap();
+        }
+        Database::Postgres(p) => {
+            sqlx::query(sql)
+                .bind(owner)
+                .bind(quantity)
+                .bind(t0())
+                .execute(p)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn settle_skips_a_corrupt_position_and_settles_the_rest() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    insert_corrupt_position(&db, "bad", "garbage").await;
+    s.claim(&row("bad1", "bad", true, t0())).await.unwrap();
+    s.claim(&row("bad2", "bad", true, t0())).await.unwrap();
+    let mut good = settled("bad2", "bad", 3);
+    good.instrument_json = "Y".into();
+    let out = s
+        .settle(&[settled("bad1", "bad", 5), good], t0())
+        .await
+        .unwrap();
+    assert_eq!(out.deleted, 1);
+    assert_eq!(out.skipped.len(), 1);
+    assert_eq!(out.skipped[0].ledger_id, "bad1");
+    assert_eq!(
+        out.skipped[0].reason,
+        SettleSkipReason::CorruptQuantity {
+            value: "garbage".into()
+        }
+    );
+    assert!(s.get("bad1").await.unwrap().is_some());
+    assert!(s.get("bad2").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn settle_skips_a_row_whose_sum_would_overflow() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    let max = |id: &str| SettledRow {
+        ledger_id: id.into(),
+        owner: "ovf".into(),
+        instrument_json: "X".into(),
+        signed_qty: Decimal::MAX,
+    };
+    s.claim(&row("ovf1", "ovf", true, t0())).await.unwrap();
+    s.claim(&row("ovf2", "ovf", true, t0())).await.unwrap();
+    assert_eq!(s.settle(&[max("ovf1")], t0()).await.unwrap().deleted, 1);
+    let out = s.settle(&[max("ovf2")], t0()).await.unwrap();
+    assert_eq!(out.deleted, 0);
+    assert_eq!(out.skipped.len(), 1);
+    assert_eq!(out.skipped[0].reason, SettleSkipReason::Overflow);
+    assert!(s.get("ovf2").await.unwrap().is_some());
+    let ps = s.load_positions().await.unwrap();
+    let p = ps.iter().find(|p| p.owner == "ovf").unwrap();
+    assert_eq!(p.quantity, Decimal::MAX);
 }

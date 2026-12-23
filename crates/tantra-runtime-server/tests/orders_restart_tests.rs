@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_runtime_api::TradingState;
 use tantra_runtime_persistence::{
-    Database, OrderLedgerRepository, OrderLedgerStoreError, SettledRow, SqlxOrderLedgerStore,
-    StoredLedgerPosition, StoredLedgerRow, migrate,
+    Database, LedgerCursor, OrderLedgerRepository, OrderLedgerStoreError, SettleOutcome,
+    SettledRow, SqlxOrderLedgerStore, StoredLedgerPosition, StoredLedgerRow, migrate,
 };
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
@@ -185,6 +185,7 @@ impl OrderLedgerRepository for DownStore {
     async fn terminal_before(
         &self,
         _: DateTime<Utc>,
+        _: Option<&LedgerCursor>,
         _: u32,
     ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
         Ok(Vec::new())
@@ -193,8 +194,8 @@ impl OrderLedgerRepository for DownStore {
         &self,
         _: &[SettledRow],
         _: DateTime<Utc>,
-    ) -> Result<u64, OrderLedgerStoreError> {
-        Ok(0)
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
+        Ok(SettleOutcome::default())
     }
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
         Ok(Vec::new())

@@ -1,10 +1,13 @@
 //! Retention on the in-memory ledger and the approval queue (gap 0021, plan 0018 D).
 
 use chrono::{DateTime, Duration, Utc};
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tantra_core::{Exchange, InstrumentId, OrderSide, TimeInForce};
 use tantra_runtime_api::{ErrorCode, ErrorDetail, OrdersRequest};
-use tantra_runtime_engine::exec::order_ledger::{Order, OrderLedger, OrderStatus, OrderType};
+use tantra_runtime_engine::exec::order_ledger::{
+    Order, OrderLedger, OrderStatus, OrderType, SettledOverflow,
+};
 use tantra_runtime_engine::runtime::approval::ApprovalQueue;
 
 fn iid() -> InstrumentId {
@@ -105,14 +108,44 @@ fn fold_keeps_rows_filled_after_the_cutoff() {
 #[test]
 fn add_settled_shows_in_position_positions_and_closable() {
     let ledger = OrderLedger::new();
-    ledger.add_settled(iid(), dec!(7));
+    ledger.add_settled(iid(), dec!(7)).unwrap();
     assert_eq!(ledger.position(&iid()), dec!(7));
     assert_eq!(ledger.positions(), vec![(iid(), dec!(7))]);
     assert_eq!(ledger.closable(&iid(), OrderSide::Sell), dec!(7));
-    ledger.add_settled(iid(), dec!(-7));
+    ledger.add_settled(iid(), dec!(-7)).unwrap();
     assert!(ledger.settled().is_empty());
     assert!(ledger.positions().is_empty());
     assert_eq!(ledger.position(&iid()), dec!(0));
+}
+
+#[test]
+fn add_settled_overflow_is_an_error_and_changes_nothing() {
+    let ledger = OrderLedger::new();
+    ledger.add_settled(iid(), Decimal::MAX).unwrap();
+    let err = ledger.add_settled(iid(), Decimal::MAX).unwrap_err();
+    assert_eq!(
+        err,
+        SettledOverflow {
+            instrument_id: iid()
+        }
+    );
+    assert_eq!(ledger.settled(), vec![(iid(), Decimal::MAX)]);
+}
+
+#[test]
+fn fold_keeps_a_row_whose_fold_would_overflow() {
+    let now = Utc::now();
+    let old = now - Duration::days(40);
+    let ledger = OrderLedger::new();
+    ledger.add_settled(iid(), Decimal::MAX).unwrap();
+    ledger.record(row("big", old, OrderStatus::Filled).with_fill(dec!(10), dec!(100)));
+    assert!(
+        ledger
+            .fold_terminal_before(now - Duration::days(30))
+            .is_empty()
+    );
+    assert!(ledger.get("big").is_some());
+    assert_eq!(ledger.settled(), vec![(iid(), Decimal::MAX)]);
 }
 
 fn request() -> OrdersRequest {

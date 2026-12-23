@@ -213,6 +213,34 @@ async fn a_corrupt_row_is_kept_and_the_rest_settle() {
 }
 
 #[tokio::test]
+async fn a_page_of_corrupt_rows_does_not_block_a_later_valid_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_at(dir.path()).await;
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let state = base_state().with_order_ledger_store(store.clone());
+    let old = Utc::now() - Duration::days(60);
+    for i in 0..501 {
+        let mut bad = stored(
+            &order(&format!("bad-{i:04}"), OrderStatus::Cancelled, old),
+            old,
+        );
+        bad.order_json = "not json".into();
+        store.claim(&bad).await.unwrap();
+    }
+    let later = old + Duration::days(1);
+    let filled = order("good", OrderStatus::Filled, later).with_fill(dec!(10), dec!(90));
+    store.claim(&stored(&filled, later)).await.unwrap();
+    let report = retention_pass(&state).await;
+    assert!(report.ledger_rows_kept >= 501);
+    assert_eq!(report.ledger_rows_pruned, 1);
+    assert!(store.get("good").await.unwrap().is_none());
+    assert!(store.get("bad-0000").await.unwrap().is_some());
+    let positions = store.load_positions().await.unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].quantity, dec!(10));
+}
+
+#[tokio::test]
 async fn old_decided_approvals_are_purged_and_the_key_is_free() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_at(dir.path()).await;

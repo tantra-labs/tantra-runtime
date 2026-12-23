@@ -368,11 +368,13 @@ pub fn json_number(decimal: &Decimal) -> serde_json::Value {
 /// plus the part that may still fill (see [`OrderLedger::position`]).
 pub fn exposure(order: &Order) -> Decimal {
     let filled = order.filled_qty();
-    let remaining = (order.quantity() - filled).max(Decimal::ZERO);
+    let remaining = order.quantity().saturating_sub(filled).max(Decimal::ZERO);
     match order.status() {
         OrderStatus::Filled => order.quantity().max(filled),
-        OrderStatus::Submitted | OrderStatus::Accepted => filled + remaining,
-        OrderStatus::PartiallyFilled if order.reject_reason().is_none() => filled + remaining,
+        OrderStatus::Submitted | OrderStatus::Accepted => filled.saturating_add(remaining),
+        OrderStatus::PartiallyFilled if order.reject_reason().is_none() => {
+            filled.saturating_add(remaining)
+        }
         // A refused remainder, a cancelled/expired/rejected row: only what filled.
         OrderStatus::PartiallyFilled
         | OrderStatus::Cancelled
@@ -407,13 +409,25 @@ fn signed_exposure(order: &Order) -> Decimal {
     }
 }
 
-fn add_to(map: &mut BTreeMap<InstrumentId, Decimal>, id: InstrumentId, qty: Decimal) {
-    let total = map.get(&id).copied().unwrap_or(Decimal::ZERO) + qty;
+fn add_to(
+    map: &mut BTreeMap<InstrumentId, Decimal>,
+    id: InstrumentId,
+    qty: Decimal,
+) -> Result<(), SettledOverflow> {
+    let Some(total) = map
+        .get(&id)
+        .copied()
+        .unwrap_or(Decimal::ZERO)
+        .checked_add(qty)
+    else {
+        return Err(SettledOverflow { instrument_id: id });
+    };
     if total.is_zero() {
         map.remove(&id);
     } else {
         map.insert(id, total);
     }
+    Ok(())
 }
 
 /// The in-memory order store behind the write ledger (ADR 0019 decision 3).
@@ -461,6 +475,14 @@ pub struct OrderEventsPage {
     pub next_after: u64,
     /// True when events newer than `after` were evicted: resync open orders from `GET /orders`.
     pub dropped: bool,
+}
+
+/// A settled total would overflow `Decimal` (gap 0065 item 15).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("settled quantity overflow for {instrument_id:?}")]
+pub struct SettledOverflow {
+    /// The instrument whose total would overflow.
+    pub instrument_id: InstrumentId,
 }
 
 /// An order-event cursor newer than any event issued so far.
@@ -686,7 +708,8 @@ impl OrderLedger {
 
     /// Folds every terminal row whose `filled_at` (else `created_at`) is before `cutoff` out of
     /// the ledger, with its refusal, and adds its signed filled quantity ([`settled_qty`]) to
-    /// the per-instrument settled totals; returns the removed ids.
+    /// the per-instrument settled totals; returns the removed ids. A row whose fold would
+    /// overflow the settled total is kept (with its refusal) and not returned.
     ///
     /// [`OrderLedger::position`] and [`OrderLedger::closable`] are unchanged by the fold.
     pub fn fold_terminal_before(&self, cutoff: DateTime<Utc>) -> Vec<String> {
@@ -700,23 +723,35 @@ impl OrderLedger {
             })
             .map(|o| o.order_id().to_owned())
             .collect();
-        for id in &doomed {
-            if let Some(order) = guard.remove(id) {
-                let qty = settled_qty(&order);
-                if !qty.is_zero() {
-                    add_to(&mut settled, order.instrument_id().clone(), qty);
+        let mut removed = Vec::with_capacity(doomed.len());
+        for id in doomed {
+            if let Some(order) = guard.get(&id) {
+                let qty = settled_qty(order);
+                if !qty.is_zero()
+                    && add_to(&mut settled, order.instrument_id().clone(), qty).is_err()
+                {
+                    continue;
                 }
+                guard.remove(&id);
             }
-            refusals.remove(id);
+            refusals.remove(&id);
+            removed.push(id);
         }
-        doomed
+        removed
     }
 
     /// Adds `qty` (signed) to the settled total of `instrument_id`; a total reaching zero is
     /// removed. Used to restore folded history.
-    pub fn add_settled(&self, instrument_id: InstrumentId, qty: Decimal) {
+    ///
+    /// # Errors
+    /// [`SettledOverflow`] when the new total does not fit a `Decimal`; nothing is changed.
+    pub fn add_settled(
+        &self,
+        instrument_id: InstrumentId,
+        qty: Decimal,
+    ) -> Result<(), SettledOverflow> {
         let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
-        add_to(&mut settled, instrument_id, qty);
+        add_to(&mut settled, instrument_id, qty)
     }
 
     /// The non-zero settled totals, in instrument order.
@@ -741,6 +776,7 @@ impl OrderLedger {
     /// The quantity an order on `side` may close: what is actually held (filled) on the opposite
     /// side, less what working orders on `side` would already close. A sell closes a filled
     /// long, a buy a filled short; an unfilled resting order holds nothing. Never negative.
+    /// Sums saturate at the `Decimal` bounds rather than panic.
     pub fn closable(&self, instrument_id: &InstrumentId, side: OrderSide) -> Decimal {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut filled_net = self
@@ -760,22 +796,24 @@ impl OrderLedger {
                 _ => order.filled_qty(),
             };
             match order.side() {
-                OrderSide::Buy => filled_net += filled,
-                OrderSide::Sell => filled_net -= filled,
+                OrderSide::Buy => filled_net = filled_net.saturating_add(filled),
+                OrderSide::Sell => filled_net = filled_net.saturating_sub(filled),
             }
             if order.side() == side {
-                working += (exposure(order) - filled).max(Decimal::ZERO);
+                working = working
+                    .saturating_add(exposure(order).saturating_sub(filled).max(Decimal::ZERO));
             }
         }
         let held = match side {
             OrderSide::Sell => filled_net.max(Decimal::ZERO),
             OrderSide::Buy => (-filled_net).max(Decimal::ZERO),
         };
-        (held - working).max(Decimal::ZERO)
+        held.saturating_sub(working).max(Decimal::ZERO)
     }
 
     /// Signed position of `instrument_id` implied by the ledger: buys positive, sells negative,
-    /// summed over each row's exposure ([`exposure`]).
+    /// summed over each row's exposure ([`exposure`]). Returns a plain `Decimal`: sums saturate
+    /// at the `Decimal` bounds rather than panic.
     pub fn position(&self, instrument_id: &InstrumentId) -> Decimal {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let settled = self
@@ -785,24 +823,24 @@ impl OrderLedger {
             .get(instrument_id)
             .copied()
             .unwrap_or(Decimal::ZERO);
-        let open: Decimal = guard
+        guard
             .values()
             .filter(|o| o.instrument_id() == instrument_id)
             .map(signed_exposure)
-            .sum();
-        settled + open
+            .fold(settled, Decimal::saturating_add)
     }
 
     /// The non-zero signed position of every instrument in the ledger, in instrument order (see
-    /// [`OrderLedger::position`] for the netting rules).
+    /// [`OrderLedger::position`] for the netting rules). Sums saturate like `position`.
     pub fn positions(&self) -> Vec<(InstrumentId, Decimal)> {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
         let mut totals: BTreeMap<InstrumentId, Decimal> = settled.clone();
         for order in guard.values() {
-            *totals
+            let total = totals
                 .entry(order.instrument_id().clone())
-                .or_insert(Decimal::ZERO) += signed_exposure(order);
+                .or_insert(Decimal::ZERO);
+            *total = total.saturating_add(signed_exposure(order));
         }
         totals.into_iter().filter(|(_, q)| !q.is_zero()).collect()
     }
