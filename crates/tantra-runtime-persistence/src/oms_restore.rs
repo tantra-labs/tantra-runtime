@@ -84,6 +84,8 @@ pub struct KnownOrderSeed {
     pub filled: Quantity,
     /// Volume-weighted average fill price, if any fill exists.
     pub average_price: Option<Price>,
+    /// Stored SEBI algo id; may be empty for legacy rows.
+    pub algo_id: String,
 }
 
 /// Result of [`restore_oms`].
@@ -141,6 +143,7 @@ pub async fn restore_oms(
                 status: entry.state(),
                 filled: entry.filled_quantity(),
                 average_price: entry.avg_fill_price(),
+                algo_id: row.algo_id.clone(),
             });
         } else if entry.state() == OrderStatus::PendingNew {
             restored

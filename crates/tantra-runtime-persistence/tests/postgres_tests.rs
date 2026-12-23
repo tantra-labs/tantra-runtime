@@ -11,14 +11,14 @@ async fn all_migrations_apply_roll_back_and_reapply() {
         return;
     }
     let db = support::test_db().await;
-    let all: Vec<i64> = (1..=21).collect();
+    let all: Vec<i64> = (1..=23).collect();
     assert_eq!(migrate(&db).await.expect("first migrate"), all);
     assert_eq!(
         migrate(&db).await.expect("second migrate"),
         Vec::<i64>::new()
     );
 
-    for v in (1..=21).rev() {
+    for v in (1..=23).rev() {
         assert_eq!(rollback_last(&db).await.expect("rollback"), Some(v));
     }
     assert_eq!(rollback_last(&db).await.expect("rollback empty"), None);

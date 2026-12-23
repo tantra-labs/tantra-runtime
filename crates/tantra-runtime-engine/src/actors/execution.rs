@@ -45,6 +45,7 @@ struct PendingFill {
     account: String,
     fill: Box<tantra_core::FillReport>,
     at: chrono::DateTime<Utc>,
+    source: tantra_exec_core::EventSource,
 }
 
 /// Outcome of one attempt to store a fill.
@@ -69,6 +70,7 @@ enum PendingAudit {
         latency_us: u64,
     },
     RiskBreach(tantra_runtime_persistence::RiskBreachEvent),
+    EstimatedFill(Box<tantra_core::FillReport>),
 }
 
 impl PendingAudit {
@@ -101,6 +103,7 @@ impl PendingAudit {
                     .await
             }
             Self::RiskBreach(event) => audit.record_risk_breach_event(event).await,
+            Self::EstimatedFill(fill) => audit.record_estimated_fill(fill).await,
         }
     }
 }
@@ -355,7 +358,19 @@ impl ExecutionActor {
         account: &str,
         fill: &tantra_core::FillReport,
         now: chrono::DateTime<Utc>,
+        source: tantra_exec_core::EventSource,
     ) {
+        // The OMS has booked the fill either way, so an estimated price is always reported
+        // (gap 0063). Its audit row is written only once the fill is stored or queued.
+        let estimated = source == tantra_exec_core::EventSource::ReconciledEstimate;
+        if estimated {
+            warn!(
+                fill_id = %fill.fill_id,
+                broker_order_id = %fill.order_id,
+                "price estimated; check against contract note"
+            );
+            self.record_error("fill_price_estimated");
+        }
         if self.orders_db.is_none() {
             return;
         }
@@ -363,11 +378,20 @@ impl ExecutionActor {
             account: account.to_string(),
             fill: Box::new(fill.clone()),
             at: now,
+            source,
         };
         // Behind anything already queued, so storage order is preserved.
-        if self.fill_retry.is_empty() && !matches!(self.store_fill(&entry).await, FillStored::Retry)
-        {
-            return;
+        if self.fill_retry.is_empty() {
+            match self.store_fill(&entry).await {
+                FillStored::Stored => {
+                    if estimated {
+                        self.audit_estimated_fill(fill).await;
+                    }
+                    return;
+                }
+                FillStored::Dropped => return,
+                FillStored::Retry => {}
+            }
         }
         if self.fill_retry.len() >= FILL_RETRY_CAPACITY {
             error!(fill_id = %entry.fill.fill_id, "fill retry queue full; fill dropped");
@@ -379,6 +403,14 @@ impl ExecutionActor {
             return;
         }
         self.fill_retry.push_back(entry);
+        if estimated {
+            self.audit_estimated_fill(fill).await;
+        }
+    }
+
+    async fn audit_estimated_fill(&mut self, fill: &tantra_core::FillReport) {
+        self.audit_or_queue(PendingAudit::EstimatedFill(Box::new(fill.clone())))
+            .await;
     }
 
     async fn store_fill(&self, entry: &PendingFill) -> FillStored {
@@ -396,7 +428,10 @@ impl ExecutionActor {
                 return FillStored::Dropped;
             }
         };
-        match fills.insert(&entry.fill, &json, entry.at).await {
+        match fills
+            .insert_sourced(&entry.fill, &json, entry.at, entry.source)
+            .await
+        {
             Ok(_) => {
                 if let Some(n) = self.fill_notifiers.get(&entry.account) {
                     n.notify_one();
@@ -452,8 +487,12 @@ impl ExecutionActor {
                         tantra_core::OrderStatus::New,
                         Utc::now(),
                     );
-                    self.handle_broker_event(&account, BrokerExecutionEvent::OrderAck(ack))
-                        .await;
+                    self.handle_broker_event(
+                        &account,
+                        BrokerExecutionEvent::OrderAck(ack),
+                        tantra_exec_core::EventSource::Stream,
+                    )
+                    .await;
                     // Fills arrive through the stream; only close out orders that never filled.
                     if !snap.filled_quantity.is_positive() {
                         let end = match snap.status {
@@ -473,7 +512,12 @@ impl ExecutionActor {
                             _ => None,
                         };
                         if let Some(ev) = end {
-                            self.handle_broker_event(&account, ev).await;
+                            self.handle_broker_event(
+                                &account,
+                                ev,
+                                tantra_exec_core::EventSource::Stream,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -493,6 +537,7 @@ impl ExecutionActor {
         &mut self,
         account: &str,
         event: BrokerExecutionEvent,
+        source: tantra_exec_core::EventSource,
     ) -> BrokerEventOutcome {
         let now = Utc::now();
         if self.oms.is_none() {
@@ -528,7 +573,7 @@ impl ExecutionActor {
                 match res {
                     Ok(FillOutcome::Applied { state, .. }) => {
                         self.index_order(account, &fill.order_id, cid);
-                        self.persist_fill(account, &fill, now).await;
+                        self.persist_fill(account, &fill, now, source).await;
                         if is_terminal(state) {
                             self.broker_index.remove(account, &fill.order_id);
                         }
@@ -545,7 +590,7 @@ impl ExecutionActor {
                         // (quantity, VWAP, fees) but the terminal state stays.
                         // Persist it so a restart dedupes a broker replay.
                         warn!(fill_id = %fill.fill_id, ?state, "late fill on terminal order");
-                        self.persist_fill(account, &fill, now).await;
+                        self.persist_fill(account, &fill, now, source).await;
                         BrokerEventOutcome::FillLate {
                             client_order_id: cid,
                             state,
@@ -1042,7 +1087,7 @@ impl ExecutionActor {
                 reply_to,
             } => {
                 debug!(?source, %account, "broker event");
-                let outcome = self.handle_broker_event(&account, *event).await;
+                let outcome = self.handle_broker_event(&account, *event, source).await;
                 if let Some(tx) = reply_to {
                     let _ = tx.send(outcome);
                 }

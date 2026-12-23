@@ -13,7 +13,7 @@ use tantra_runtime_persistence::{Database, PositionStore, PositionStoreError, mi
 async fn setup() -> Database {
     let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=23).collect::<Vec<i64>>());
     db
 }
 

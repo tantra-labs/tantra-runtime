@@ -1,0 +1,1 @@
+ALTER TABLE fills ADD COLUMN source TEXT NOT NULL DEFAULT 'stream';

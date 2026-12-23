@@ -112,6 +112,13 @@ pub fn seed_stream<'a, S: ExecutionStream>(
     seeds: impl IntoIterator<Item = &'a KnownOrderSeed>,
 ) {
     for seed in seeds {
+        match tantra_core::AlgoId::parse(&seed.algo_id) {
+            Ok(id) => stream.seed_algo_id(seed.broker_order_id.clone(), id),
+            Err(_) => tracing::warn!(
+                broker_order_id = %seed.broker_order_id,
+                "restored order has no valid stored algo id; recovered fills may lack it"
+            ),
+        }
         stream.seed_known(
             seed.broker_order_id.clone(),
             seed.status,

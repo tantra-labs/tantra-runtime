@@ -44,7 +44,7 @@ pub use dossiers::{
     DossierError, DossierMeta, DossierServerCheck, MAX_DOSSIER_JSON_BYTES, MAX_DOSSIERS_PER_USER,
     ResearchDossierRepository, SqlxDossierStore, StoredDossier,
 };
-pub use fills::{FillStore, FillStoreError, PersistedFill};
+pub use fills::{FillStore, FillStoreError, PersistedFill, fill_source_str};
 pub use messages::RiskBreachEvent;
 pub use migrations::{
     MigrationError, MigrationOutcome, connect_and_migrate, migrate, rollback_last,

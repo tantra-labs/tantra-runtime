@@ -238,13 +238,16 @@ async fn restart_replays_are_deduped_and_cancel_reaches_owner() {
         row.filled_quantity.parse::<Decimal>().unwrap(),
         Decimal::from(60)
     );
-    assert!(
-        FillStore::new(&db)
-            .get_by_trade_id("B1:60")
-            .await
-            .unwrap()
-            .is_some()
-    );
+    // Reconcile runs before the first live event, so the recovered fill's algo id can only
+    // come from the restored seed (gap 0063 item 1). No trade book here: the price is an
+    // estimate and is stored as such (item 2).
+    let recovered = FillStore::new(&db)
+        .get_by_trade_id("B1:60")
+        .await
+        .unwrap()
+        .expect("recovered fill stored");
+    assert_eq!(recovered.algo_id, "ALGO-1");
+    assert_eq!(recovered.source, "reconciled_estimate");
 
     let (r, rx) = oneshot::channel();
     exec_tx
@@ -378,6 +381,65 @@ async fn fill_with_mismatched_client_id_is_unattributed() {
         .unwrap();
     let entry = rx.await.unwrap().expect("owner order");
     assert_eq!(entry.filled_quantity(), Quantity::ZERO);
+    exec_tx.send(ExecutionMsg::Shutdown).await.unwrap();
+    actor_task.await.unwrap();
+}
+
+/// Gap 0063: an estimated fill is stored with its provenance. The audit ledger is not wired
+/// in this harness, so only the fills row is asserted (the `fill_estimated` audit row is not).
+#[tokio::test(flavor = "multi_thread")]
+async fn estimated_fill_is_stored_with_reconciled_estimate_source() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    migrate(&db).await.unwrap();
+    let uuid = Uuid::from_u128(64);
+    let broker = Arc::new(ScriptedBroker {
+        book: Arc::new(Mutex::new(Vec::new())),
+    });
+    let (exec_tx, exec_rx) = mpsc::channel(64);
+    let actor = ExecutionActor::new(broker, exec_rx, None, None)
+        .with_oms(OrderStateMachine::new())
+        .with_order_persistence(&db);
+    let actor_task = tokio::spawn(actor.run());
+    let request = OrderRequest::with_id(
+        uuid,
+        instr(),
+        OrderSide::Buy,
+        OrderType::Limit(price("2850")),
+        Quantity::from_u64(100),
+        "ALGO-1",
+    )
+    .with_client_id(ACCOUNT);
+    let (r, rx) = oneshot::channel();
+    exec_tx
+        .send(ExecutionMsg::ExecuteOrder {
+            request,
+            reply_to: r,
+        })
+        .await
+        .unwrap();
+    rx.await.unwrap().unwrap();
+
+    let (r, rx) = oneshot::channel();
+    exec_tx
+        .send(ExecutionMsg::BrokerEvent {
+            account: ACCOUNT.to_string(),
+            event: Box::new(BrokerExecutionEvent::Fill(fill(uuid, "B1:est", 40, "2850"))),
+            source: EventSource::ReconciledEstimate,
+            reply_to: Some(r),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.await.unwrap(),
+        BrokerEventOutcome::FillApplied { .. }
+    ));
+    let row = FillStore::new(&db)
+        .get_by_trade_id("B1:est")
+        .await
+        .unwrap()
+        .expect("fill stored");
+    assert_eq!(row.source, "reconciled_estimate");
+
     exec_tx.send(ExecutionMsg::Shutdown).await.unwrap();
     actor_task.await.unwrap();
 }

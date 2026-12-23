@@ -18,7 +18,7 @@ use tantra_runtime_persistence::{
 async fn setup() -> Database {
     let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=21).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=23).collect::<Vec<i64>>());
     db
 }
 
@@ -566,4 +566,58 @@ async fn high_precision_fill_and_aggregates_round_trip_exactly() {
     assert_eq!(stored.price(), dec!(0.000000001));
     let order = orders.get_by_client_order_id(&cid).await.unwrap().unwrap();
     assert_eq!(order.filled_quantity(), total);
+}
+
+#[tokio::test]
+async fn fill_source_round_trips_and_defaults_to_stream() {
+    use tantra_exec_core::EventSource;
+    let db = setup().await;
+    let fills = FillStore::new(&db);
+    let a = fill_report(
+        "SRC-1",
+        tantra_core::uuid::Uuid::from_u128(901),
+        10,
+        "100",
+        "algo-s",
+    );
+    let b = fill_report(
+        "SRC-2",
+        tantra_core::uuid::Uuid::from_u128(902),
+        10,
+        "100",
+        "algo-s",
+    );
+    let c = fill_report(
+        "SRC-3",
+        tantra_core::uuid::Uuid::from_u128(903),
+        10,
+        "100",
+        "algo-s",
+    );
+    let plain = fills.insert(&a, "{}", ts(1)).await.unwrap();
+    assert_eq!(plain.source, "stream");
+    let est = fills
+        .insert_sourced(&b, "{}", ts(2), EventSource::ReconciledEstimate)
+        .await
+        .unwrap();
+    assert_eq!(est.source, "reconciled_estimate");
+    fills
+        .insert_sourced(&c, "{}", ts(3), EventSource::Reconciled)
+        .await
+        .unwrap();
+    assert_eq!(
+        fills
+            .count_by_source(EventSource::ReconciledEstimate)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        fills
+            .count_by_source(EventSource::Reconciled)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(fills.count_by_source(EventSource::Stream).await.unwrap(), 1);
 }

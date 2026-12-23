@@ -533,6 +533,32 @@ impl AuditLedger {
         .await
     }
 
+    /// Persist a fill whose price was estimated during reconciliation.
+    pub async fn record_estimated_fill(&self, fill: &FillReport) -> Result<i64, AuditError> {
+        self.append(AuditRow {
+            timestamp_ms: fill.timestamp.timestamp_millis(),
+            timestamp_utc: fill.timestamp.to_rfc3339(),
+            event_type: "fill_estimated",
+            algo_id: fill.algo_id.as_str().to_string(),
+            client_id: fill.client_id_str().to_string(),
+            correlation_id: fill.correlation_id().to_string(),
+            client_order_id: fill.client_order_id.to_string(),
+            broker_order_id: Some(fill.order_id.clone()),
+            instrument: fill.instrument.to_string(),
+            side: format!("{:?}", fill.side),
+            order_type: "fill".into(),
+            quantity: fill.quantity.value().to_string(),
+            price: Some(fill.price.value().to_string()),
+            status: "filled".into(),
+            metadata_json: Some(
+                serde_json::json!({ "fill_id": fill.fill_id, "source": "reconciled_estimate" })
+                    .to_string(),
+            ),
+            ..AuditRow::default()
+        })
+        .await
+    }
+
     async fn query(
         &self,
         filter: &str,

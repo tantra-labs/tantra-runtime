@@ -245,3 +245,13 @@ async fn pending_new_orders_without_broker_id_are_listed_as_unacknowledged() {
     );
     assert_eq!(restored.seeds.len(), 1);
 }
+
+#[tokio::test]
+async fn restored_seed_carries_the_stored_algo_id() {
+    let db = setup().await;
+    place(&db, 7, 100, "B7", &[("B7:40", 40, "2850")], 3_000).await;
+    let restored = restore_oms(&db, ts(10_000), 16).await.expect("restore");
+    let seeds: Vec<_> = restored.seeds_for(ACCOUNT).collect();
+    assert_eq!(seeds.len(), 1);
+    assert_eq!(seeds[0].algo_id, "ALGO-1");
+}

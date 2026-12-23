@@ -46,7 +46,7 @@ const SELECT_FILLS: &str = "SELECT id, trade_id, client_order_id, broker_order_i
      instrument, side, \
      CAST(quantity AS TEXT) AS quantity, \
      CAST(price AS TEXT) AS price, \
-     fee_breakdown_json, algo_id, client_id, executed_at, created_at \
+     fee_breakdown_json, algo_id, client_id, executed_at, created_at, source \
      FROM fills";
 
 /// Persisted fill row with typed accessors.
@@ -78,6 +78,17 @@ pub struct PersistedFill {
     pub executed_at: DateTime<Utc>,
     /// Insertion timestamp.
     pub created_at: DateTime<Utc>,
+    /// Provenance: `stream`, `reconciled` or `reconciled_estimate`.
+    pub source: String,
+}
+
+/// Stable storage string for an event source.
+pub fn fill_source_str(s: tantra_exec_core::EventSource) -> &'static str {
+    match s {
+        tantra_exec_core::EventSource::Stream => "stream",
+        tantra_exec_core::EventSource::Reconciled => "reconciled",
+        tantra_exec_core::EventSource::ReconciledEstimate => "reconciled_estimate",
+    }
 }
 
 impl PersistedFill {
@@ -105,6 +116,7 @@ impl PersistedFill {
             client_id: row.try_get("client_id")?,
             executed_at: row.try_get("executed_at")?,
             created_at: row.try_get("created_at")?,
+            source: row.try_get("source")?,
         })
     }
 
@@ -168,6 +180,38 @@ impl FillStore {
         fee_breakdown_json: &str,
         ts: DateTime<Utc>,
     ) -> Result<PersistedFill, FillStoreError> {
+        self.insert_sourced(
+            fill,
+            fee_breakdown_json,
+            ts,
+            tantra_exec_core::EventSource::Stream,
+        )
+        .await
+    }
+
+    /// Count stored fills with the given provenance.
+    pub async fn count_by_source(
+        &self,
+        source: tantra_exec_core::EventSource,
+    ) -> Result<i64, FillStoreError> {
+        let n = with_executor!(&self.db, |ex| {
+            let row = sqlx::query("SELECT COUNT(*) AS n FROM fills WHERE source = $1")
+                .bind(fill_source_str(source))
+                .fetch_one(ex)
+                .await?;
+            row.try_get::<i64, _>("n")
+        })?;
+        Ok(n)
+    }
+
+    /// Like [`Self::insert`], recording the fill's provenance.
+    pub async fn insert_sourced(
+        &self,
+        fill: &FillReport,
+        fee_breakdown_json: &str,
+        ts: DateTime<Utc>,
+        source: tantra_exec_core::EventSource,
+    ) -> Result<PersistedFill, FillStoreError> {
         let incoming = fill.client_order_id.to_string();
         if let Some(existing) = self.get_by_trade_id(&fill.fill_id).await? {
             return same_order(existing, &fill.fill_id, &incoming);
@@ -190,8 +234,8 @@ impl FillStore {
                 "INSERT INTO fills (
                      trade_id, client_order_id, broker_order_id, instrument, side,
                      quantity, price, fee_breakdown_json, algo_id, client_id,
-                     executed_at, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, {qty_param}, {price_param}, $8, $9, $10, $11, $12)
+                     executed_at, created_at, source
+                 ) VALUES ($1, $2, $3, $4, $5, {qty_param}, {price_param}, $8, $9, $10, $11, $12, $13)
                  ON CONFLICT (trade_id) DO NOTHING"
             );
             sqlx::query(&insert_sql)
@@ -207,6 +251,7 @@ impl FillStore {
                 .bind(fill.client_id_str())
                 .bind(fill.timestamp)
                 .bind(ts)
+                .bind(fill_source_str(source))
                 .execute(&mut *tx)
                 .await?;
 
@@ -295,7 +340,7 @@ impl FillStore {
              f.broker_order_id AS broker_order_id, f.instrument AS instrument, f.side AS side, \
              CAST(f.quantity AS TEXT) AS quantity, CAST(f.price AS TEXT) AS price, \
              f.fee_breakdown_json AS fee_breakdown_json, f.algo_id AS algo_id, \
-             f.client_id AS client_id, f.executed_at AS executed_at, f.created_at AS created_at \
+             f.client_id AS client_id, f.executed_at AS executed_at, f.created_at AS created_at, f.source AS source \
              FROM fills f JOIN orders o ON o.client_order_id = f.client_order_id \
              WHERE o.client_id = $1 AND f.id > $2 AND NOT EXISTS (\
                SELECT 1 FROM portfolio_events e \
