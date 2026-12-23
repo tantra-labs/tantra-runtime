@@ -200,6 +200,20 @@ impl OrderLedgerRepository for DownStore {
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
         Ok(Vec::new())
     }
+    async fn prune_settled_keys_before(
+        &self,
+        _: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        Ok(0)
+    }
+    async fn release_claim(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
 }
 
 #[tokio::test]
@@ -282,4 +296,183 @@ async fn a_503_releases_the_key_for_another_owner() {
     let (status, _) = call(&state, Method::POST, "/orders", Some(placement("R", 25.0))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(state.check_client_order_id("R", "someone-else").is_ok());
+}
+
+/// Delegates everything to `inner`; `claim` commits, then reports a failure.
+struct CommitsThenFails(Arc<SqlxOrderLedgerStore>);
+
+/// Like `CommitsThenFails`, but `get` fails too, so the claim cannot be confirmed.
+struct CommitsThenBlind(Arc<SqlxOrderLedgerStore>);
+
+#[async_trait]
+impl OrderLedgerRepository for CommitsThenFails {
+    async fn claim(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.claim(r).await?;
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn get(&self, id: &str) -> Result<Option<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.get(id).await
+    }
+
+    async fn save(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.save(r).await
+    }
+    async fn load_since(
+        &self,
+        s: DateTime<Utc>,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.load_since(s).await
+    }
+    async fn terminal_before(
+        &self,
+        c: DateTime<Utc>,
+        a: Option<&LedgerCursor>,
+        l: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.terminal_before(c, a, l).await
+    }
+    async fn settle(
+        &self,
+        r: &[SettledRow],
+        n: DateTime<Utc>,
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
+        self.0.settle(r, n).await
+    }
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
+        self.0.load_positions().await
+    }
+    async fn prune_settled_keys_before(
+        &self,
+        c: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        self.0.prune_settled_keys_before(c).await
+    }
+    async fn release_claim(
+        &self,
+        i: &str,
+        o: &str,
+        j: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        self.0.release_claim(i, o, j).await
+    }
+}
+
+#[async_trait]
+impl OrderLedgerRepository for CommitsThenBlind {
+    async fn claim(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.claim(r).await?;
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+    async fn get(&self, _: &str) -> Result<Option<StoredLedgerRow>, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
+
+    async fn save(&self, r: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        self.0.save(r).await
+    }
+    async fn load_since(
+        &self,
+        s: DateTime<Utc>,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.load_since(s).await
+    }
+    async fn terminal_before(
+        &self,
+        c: DateTime<Utc>,
+        a: Option<&LedgerCursor>,
+        l: u32,
+    ) -> Result<Vec<StoredLedgerRow>, OrderLedgerStoreError> {
+        self.0.terminal_before(c, a, l).await
+    }
+    async fn settle(
+        &self,
+        r: &[SettledRow],
+        n: DateTime<Utc>,
+    ) -> Result<SettleOutcome, OrderLedgerStoreError> {
+        self.0.settle(r, n).await
+    }
+    async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
+        self.0.load_positions().await
+    }
+    async fn prune_settled_keys_before(
+        &self,
+        c: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        self.0.prune_settled_keys_before(c).await
+    }
+    async fn release_claim(
+        &self,
+        i: &str,
+        o: &str,
+        j: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        self.0.release_claim(i, o, j).await
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_committed_but_reported_failure_is_still_placed() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = store_at(dir.path()).await;
+    let state = base_state().with_order_ledger_store(Arc::new(CommitsThenFails(inner.clone())));
+    let (status, first) = call(&state, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row_count(&state).await, 1);
+    assert!(inner.get("K").await.unwrap().is_some());
+    // A fresh replica over the same store replays the stored answer and places nothing.
+    let fresh = base_state().with_order_ledger_store(inner);
+    let (status, again) = call(&fresh, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["data"]["order_id"], first["data"]["order_id"]);
+    assert_eq!(row_count(&fresh).await, 1);
+}
+
+#[tokio::test]
+async fn an_unconfirmable_claim_is_released_so_a_retry_places_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = store_at(dir.path()).await;
+    let blind = base_state().with_order_ledger_store(Arc::new(CommitsThenBlind(inner.clone())));
+    let (status, body) = call(&blind, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("order_ledger_unavailable")
+    );
+    assert!(inner.get("K").await.unwrap().is_none());
+
+    let retry = base_state().with_order_ledger_store(inner);
+    let (status, _) = call(&retry, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row_count(&retry).await, 1);
+}
+
+#[tokio::test]
+async fn a_key_resent_after_settling_is_refused_not_placed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, store) = state_at(dir.path()).await;
+    let (status, _) = call(&first, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    drop(first);
+
+    let mut row = store.get("K").await.unwrap().unwrap();
+    row.terminal = true;
+    store.save(&row).await.unwrap();
+    let settled = SettledRow {
+        ledger_id: "K".to_owned(),
+        owner: row.owner.clone(),
+        instrument_json: "X".to_owned(),
+        signed_qty: rust_decimal::Decimal::ZERO,
+    };
+    let outcome = store.settle(&[settled], Utc::now()).await.unwrap();
+    assert_eq!(outcome.deleted, 1);
+
+    let second = base_state().with_order_ledger_store(store.clone());
+    let (status, body) = call(&second, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("client_order_id_expired")
+    );
+    assert_eq!(row_count(&second).await, 0);
+    assert!(store.get("K").await.unwrap().is_none());
 }

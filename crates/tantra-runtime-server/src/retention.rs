@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::AppState;
-use crate::order_persistence::ORDER_LEDGER_RETENTION;
+use crate::order_persistence::{ORDER_LEDGER_RETENTION, SETTLED_KEY_RETENTION};
 
 /// How often the clean-up runs.
 pub const RETENTION_INTERVAL: Duration = Duration::from_secs(600);
@@ -31,6 +31,8 @@ pub struct RetentionReport {
     pub ledger_rows_pruned: u64,
     /// Old terminal rows left in the order ledger store because they could not be settled.
     pub ledger_rows_kept: u64,
+    /// Settled-key tombstones older than [`SETTLED_KEY_RETENTION`] deleted from the order ledger store.
+    pub settled_keys_pruned: u64,
     /// Old trading-state events deleted (the newest is kept).
     pub trading_state_events_pruned: u64,
     /// Terminal orders deleted from the live OMS store.
@@ -63,6 +65,13 @@ pub async fn retention_pass(state: &AppState) -> RetentionReport {
         let (pruned, kept) = settle_ledger(store.as_ref(), cutoff, state.clock.now()).await;
         report.ledger_rows_pruned = pruned;
         report.ledger_rows_kept = kept;
+        match store
+            .prune_settled_keys_before(state.clock.now() - SETTLED_KEY_RETENTION)
+            .await
+        {
+            Ok(n) => report.settled_keys_pruned = n,
+            Err(e) => tracing::warn!(error = %e, "retention: pruning settled order keys failed"),
+        }
     }
     if let Some(store) = &state.trading_state_events {
         match store.prune_before(cutoff).await {

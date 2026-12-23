@@ -28,6 +28,10 @@ use crate::orders::order_json;
 /// How long terminal rows stay restorable. Phase D makes it configurable.
 pub const ORDER_LEDGER_RETENTION: chrono::Duration = chrono::Duration::days(30);
 
+/// How long a settled key is remembered after settling. A key is replayed for 30 days
+/// ([`ORDER_LEDGER_RETENTION`]), then refused for a year from the day it was settled.
+pub const SETTLED_KEY_RETENTION: chrono::Duration = chrono::Duration::days(365);
+
 /// How often the writer saves changed rows.
 pub const ORDER_LEDGER_WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -79,7 +83,10 @@ fn unavailable() -> ClaimOutcome {
 /// Writes `order`'s key to the store before it reaches the venue (a refused order carries its
 /// `refusal`). On a key that is already stored, the first answer is loaded into the caller's
 /// memory ledger and replayed, so a retry after a crash or on another replica never places a
-/// second order. Without a store it is always `Claimed`.
+/// second order. A key whose row was settled is refused: `client_order_id_expired` for its
+/// owner, `client_order_id_in_use` for anyone else. A claim that errors is re-read: if the
+/// insert committed it counts as `Claimed`; if the row is unreadable, the unsubmitted claim
+/// is released so a retry can place the order. Without a store it is always `Claimed`.
 pub(crate) async fn claim_key(
     state: &AppState,
     owner: &str,
@@ -104,11 +111,50 @@ pub(crate) async fn claim_key(
     match store.claim(&row).await {
         Ok(()) => ClaimOutcome::Claimed,
         Err(OrderLedgerStoreError::Duplicate(_)) => replay(state, owner, &row.ledger_id).await,
+        Err(OrderLedgerStoreError::Settled { owner: o, .. }) if o == owner => {
+            ClaimOutcome::Conflict(failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(
+                    ErrorCode::Conflict,
+                    "client_order_id was settled more than 30 days ago and can no longer be replayed",
+                )
+                .with_context(json!({"reason": "client_order_id_expired"})),
+            ))
+        }
+        Err(OrderLedgerStoreError::Settled { .. }) => in_use(),
         Err(err) => {
             tracing::error!(error = %err, ledger_id = %row.ledger_id, "claiming an order key failed");
-            unavailable()
+            match store.get(&row.ledger_id).await {
+                Ok(Some(stored))
+                    if stored.owner == owner && stored.order_json == row.order_json =>
+                {
+                    tracing::warn!(ledger_id = %row.ledger_id, "the claim committed although it was reported as failed");
+                    ClaimOutcome::Claimed
+                }
+                Ok(Some(_)) => replay(state, owner, &row.ledger_id).await,
+                Ok(None) => unavailable(),
+                Err(get_err) => {
+                    match store
+                        .release_claim(&row.ledger_id, owner, &row.order_json)
+                        .await
+                    {
+                        Ok(released) => tracing::warn!(error = %get_err, ledger_id = %row.ledger_id, released, "releasing an unconfirmed order claim"),
+                        Err(release_err) => tracing::error!(error = %release_err, ledger_id = %row.ledger_id, "releasing an unconfirmed order claim failed"),
+                    }
+                    unavailable()
+                }
+            }
         }
     }
+}
+
+/// The 409 for a key another caller owns.
+fn in_use() -> ClaimOutcome {
+    ClaimOutcome::Conflict(failure(
+        StatusCode::CONFLICT,
+        ErrorDetail::new(ErrorCode::Conflict, "client_order_id is already in use")
+            .with_context(json!({"reason": "client_order_id_in_use"})),
+    ))
 }
 
 async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ClaimOutcome {
@@ -127,11 +173,7 @@ async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ClaimOutcome 
         }
     };
     if stored.owner != owner {
-        return ClaimOutcome::Conflict(failure(
-            StatusCode::CONFLICT,
-            ErrorDetail::new(ErrorCode::Conflict, "client_order_id is already in use")
-                .with_context(json!({"reason": "client_order_id_in_use"})),
-        ));
+        return in_use();
     }
     let parsed = Order::from_stored_json(&stored.order_json).and_then(|order| {
         let refusal = stored

@@ -349,3 +349,81 @@ async fn settle_skips_a_row_whose_sum_would_overflow() {
     let p = ps.iter().find(|p| p.owner == "ovf").unwrap();
     assert_eq!(p.quantity, Decimal::MAX);
 }
+
+#[tokio::test]
+async fn a_settled_key_cannot_be_claimed_again() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("filled", "alice", true, t0())).await.unwrap();
+    s.claim(&row("zero", "alice", true, t0())).await.unwrap();
+    let out = s
+        .settle(
+            &[settled("filled", "alice", 5), settled("zero", "alice", 0)],
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.deleted, 2);
+    for id in ["filled", "zero"] {
+        match s.claim(&row(id, "bob", false, t0())).await {
+            Err(OrderLedgerStoreError::Settled { ledger_id, owner }) => {
+                assert_eq!(ledger_id, id);
+                assert_eq!(owner, "alice");
+            }
+            other => panic!("expected Settled, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_skipped_row_leaves_no_tombstone() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    insert_corrupt_position(&db, "bad", "garbage").await;
+    s.claim(&row("bad1", "bad", true, t0())).await.unwrap();
+    let out = s.settle(&[settled("bad1", "bad", 5)], t0()).await.unwrap();
+    assert_eq!(out.skipped.len(), 1);
+    assert!(matches!(
+        s.claim(&row("bad1", "bad", false, t0())).await,
+        Err(OrderLedgerStoreError::Duplicate(_))
+    ));
+}
+
+#[tokio::test]
+async fn pruning_tombstones_deletes_only_older_ones_and_frees_the_key() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("old", "alice", true, t0())).await.unwrap();
+    s.claim(&row("new", "alice", true, t0())).await.unwrap();
+    s.settle(&[settled("old", "alice", 1)], t0()).await.unwrap();
+    s.settle(&[settled("new", "alice", 1)], t0() + Duration::days(10))
+        .await
+        .unwrap();
+    let n = s
+        .prune_settled_keys_before(t0() + Duration::days(5))
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    s.claim(&row("old", "alice", false, t0())).await.unwrap();
+    assert!(matches!(
+        s.claim(&row("new", "alice", false, t0())).await,
+        Err(OrderLedgerStoreError::Settled { .. })
+    ));
+}
+
+#[tokio::test]
+async fn release_claim_deletes_only_an_unchanged_row() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("a", "alice", false, t0())).await.unwrap();
+    assert!(!s.release_claim("a", "bob", "{\"o\":1}").await.unwrap());
+    assert!(s.release_claim("a", "alice", "{\"o\":1}").await.unwrap());
+    assert!(s.get("a").await.unwrap().is_none());
+
+    s.claim(&row("b", "alice", false, t0())).await.unwrap();
+    let mut saved = row("b", "alice", false, t0());
+    saved.order_json = "{\"o\":2}".into();
+    s.save(&saved).await.unwrap();
+    assert!(!s.release_claim("b", "alice", "{\"o\":1}").await.unwrap());
+    assert!(s.get("b").await.unwrap().is_some());
+}

@@ -30,6 +30,14 @@ pub enum OrderLedgerStoreError {
     /// A save for a key that was never claimed.
     #[error("ledger id not found: {0}")]
     NotFound(String),
+    /// The key was settled (its row deleted) and can no longer be claimed.
+    #[error("ledger id settled: {ledger_id}")]
+    Settled {
+        /// The settled key.
+        ledger_id: String,
+        /// The caller that owned the key when it settled.
+        owner: String,
+    },
     /// A stored position quantity is not a decimal.
     #[error("corrupt position quantity {value:?} for {owner}")]
     CorruptQuantity {
@@ -160,6 +168,20 @@ pub trait OrderLedgerRepository: Send + Sync {
     ) -> Result<SettleOutcome, OrderLedgerStoreError>;
     /// Every settled position, ordered by owner then instrument.
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError>;
+    /// Delete settled-key tombstones older than `cutoff`; returns how many were deleted.
+    async fn prune_settled_keys_before(
+        &self,
+        cutoff: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError>;
+    /// Delete a claimed row only if its owner and `order_json` still match (an unsubmitted
+    /// claim); returns whether a row was deleted. A submitted order's saved JSON differs, so
+    /// it is never deleted.
+    async fn release_claim(
+        &self,
+        ledger_id: &str,
+        owner: &str,
+        order_json: &str,
+    ) -> Result<bool, OrderLedgerStoreError>;
 }
 
 fn parse_qty(
@@ -213,6 +235,18 @@ impl SqlxOrderLedgerStore {
 #[async_trait]
 impl OrderLedgerRepository for SqlxOrderLedgerStore {
     async fn claim(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError> {
+        let settled: Option<String> = with_executor!(&self.db, |ex| {
+            sqlx::query_scalar("SELECT owner FROM order_ledger_settled_keys WHERE ledger_id = $1")
+                .bind(&row.ledger_id)
+                .fetch_optional(ex)
+                .await
+        })?;
+        if let Some(owner) = settled {
+            return Err(OrderLedgerStoreError::Settled {
+                ledger_id: row.ledger_id.clone(),
+                owner,
+            });
+        }
         let res = with_executor!(&self.db, |ex| {
             sqlx::query(
                 "INSERT INTO order_ledger \
@@ -388,6 +422,19 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 .rows_affected()
             };
         }
+        macro_rules! tombstone {
+            ($tx:ident, $r:ident) => {
+                sqlx::query(
+                    "INSERT INTO order_ledger_settled_keys (ledger_id, owner, settled_at) \
+                     VALUES ($1, $2, $3) ON CONFLICT (ledger_id) DO NOTHING",
+                )
+                .bind(&$r.ledger_id)
+                .bind(&$r.owner)
+                .bind(now)
+                .execute(&mut *$tx)
+                .await?
+            };
+        }
         macro_rules! clean_placeholder {
             ($tx:ident, $r:ident) => {
                 sqlx::query(
@@ -405,7 +452,11 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
             let mut outcome = SettleOutcome::default();
             for r in rows {
                 if r.signed_qty.is_zero() {
-                    outcome.deleted += delete_ledger_row!(tx, r);
+                    let n = delete_ledger_row!(tx, r);
+                    if n > 0 {
+                        tombstone!(tx, r);
+                    }
+                    outcome.deleted += n;
                     continue;
                 }
                 sqlx::query(
@@ -449,6 +500,7 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                     }
                     continue;
                 }
+                tombstone!(tx, r);
                 outcome.deleted += 1;
                 if total.is_zero() {
                     sqlx::query(
@@ -475,6 +527,41 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
             tx.commit().await?;
             Ok::<SettleOutcome, OrderLedgerStoreError>(outcome)
         })
+    }
+
+    async fn prune_settled_keys_before(
+        &self,
+        cutoff: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        let n = with_executor!(&self.db, |ex| {
+            sqlx::query("DELETE FROM order_ledger_settled_keys WHERE settled_at < $1")
+                .bind(cutoff)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected())
+        })?;
+        Ok(n)
+    }
+
+    async fn release_claim(
+        &self,
+        ledger_id: &str,
+        owner: &str,
+        order_json: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        let n = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "DELETE FROM order_ledger WHERE ledger_id = $1 AND owner = $2 \
+                 AND order_json = $3",
+            )
+            .bind(ledger_id)
+            .bind(owner)
+            .bind(order_json)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?;
+        Ok(n > 0)
     }
 
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {

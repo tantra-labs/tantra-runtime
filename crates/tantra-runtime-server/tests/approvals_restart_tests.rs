@@ -337,6 +337,20 @@ impl OrderLedgerRepository for DownLedger {
     async fn load_positions(&self) -> Result<Vec<StoredLedgerPosition>, OrderLedgerStoreError> {
         Ok(Vec::new())
     }
+    async fn prune_settled_keys_before(
+        &self,
+        _: DateTime<Utc>,
+    ) -> Result<u64, OrderLedgerStoreError> {
+        Ok(0)
+    }
+    async fn release_claim(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<bool, OrderLedgerStoreError> {
+        Err(OrderLedgerStoreError::Database(sqlx::Error::PoolClosed))
+    }
 }
 
 #[tokio::test]
