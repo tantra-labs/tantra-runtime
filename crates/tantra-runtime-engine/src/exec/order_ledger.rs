@@ -382,6 +382,40 @@ pub fn exposure(order: &Order) -> Decimal {
     }
 }
 
+/// The signed filled quantity of row `order` (buys positive, sells negative): a `Filled` row
+/// counts its full quantity, any other row what filled so far.
+///
+/// For a terminal row it equals the signed [`exposure`], so folding the row into
+/// [`OrderLedger::settled`] does not move [`OrderLedger::position`].
+pub fn settled_qty(order: &Order) -> Decimal {
+    let filled = if order.status() == OrderStatus::Filled {
+        order.quantity().max(order.filled_qty())
+    } else {
+        order.filled_qty()
+    };
+    match order.side() {
+        OrderSide::Buy => filled,
+        OrderSide::Sell => -filled,
+    }
+}
+
+fn signed_exposure(order: &Order) -> Decimal {
+    let qty = exposure(order);
+    match order.side() {
+        OrderSide::Buy => qty,
+        OrderSide::Sell => -qty,
+    }
+}
+
+fn add_to(map: &mut BTreeMap<InstrumentId, Decimal>, id: InstrumentId, qty: Decimal) {
+    let total = map.get(&id).copied().unwrap_or(Decimal::ZERO) + qty;
+    if total.is_zero() {
+        map.remove(&id);
+    } else {
+        map.insert(id, total);
+    }
+}
+
 /// The in-memory order store behind the write ledger (ADR 0019 decision 3).
 ///
 /// One row per client order id, in insertion order. The store starts empty and only records
@@ -393,6 +427,9 @@ pub struct OrderLedger {
     /// The full error envelope of every risk refusal recorded as a `Rejected` row, by order id,
     /// so a repeat of the id answers with the same 422 (context included).
     refusals: Arc<Mutex<BTreeMap<String, ErrorDetail>>>,
+    /// Signed filled quantity per instrument of terminal rows folded out of the ledger (buys
+    /// positive). Lock order: `inner` before `settled`; never `settled` then `inner`.
+    settled: Arc<Mutex<BTreeMap<InstrumentId, Decimal>>>,
     /// Bounded, monotonically numbered log of every row change, drained by a gateway through
     /// [`OrderLedger::events_after`] (gap 0055).
     events: Arc<Mutex<OrderEventLog>>,
@@ -647,30 +684,45 @@ impl OrderLedger {
             .cloned()
     }
 
-    /// Removes rows that ended unfilled (`Cancelled`, `Rejected` or `Expired`, no fill at all)
-    /// and were created before `cutoff`, with their refusals; returns the removed ids.
+    /// Folds every terminal row whose `filled_at` (else `created_at`) is before `cutoff` out of
+    /// the ledger, with its refusal, and adds its signed filled quantity ([`settled_qty`]) to
+    /// the per-instrument settled totals; returns the removed ids.
     ///
-    /// A row with any fill is never removed: positions and `closable` are summed from the
-    /// rows' fills.
-    pub fn prune_unfilled_terminal_before(&self, cutoff: DateTime<Utc>) -> Vec<String> {
+    /// [`OrderLedger::position`] and [`OrderLedger::closable`] are unchanged by the fold.
+    pub fn fold_terminal_before(&self, cutoff: DateTime<Utc>) -> Vec<String> {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
         let doomed: Vec<String> = guard
             .values()
             .filter(|o| {
-                matches!(
-                    o.status(),
-                    OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired
-                ) && o.filled_qty().is_zero()
-                    && o.created_at() < cutoff
+                o.status().is_terminal() && o.filled_at().unwrap_or(o.created_at()) < cutoff
             })
             .map(|o| o.order_id().to_owned())
             .collect();
         for id in &doomed {
-            guard.remove(id);
+            if let Some(order) = guard.remove(id) {
+                let qty = settled_qty(&order);
+                if !qty.is_zero() {
+                    add_to(&mut settled, order.instrument_id().clone(), qty);
+                }
+            }
             refusals.remove(id);
         }
         doomed
+    }
+
+    /// Adds `qty` (signed) to the settled total of `instrument_id`; a total reaching zero is
+    /// removed. Used to restore folded history.
+    pub fn add_settled(&self, instrument_id: InstrumentId, qty: Decimal) {
+        let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        add_to(&mut settled, instrument_id, qty);
+    }
+
+    /// The non-zero settled totals, in instrument order.
+    pub fn settled(&self) -> Vec<(InstrumentId, Decimal)> {
+        let settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        settled.iter().map(|(id, q)| (id.clone(), *q)).collect()
     }
 
     /// Looks up one row by client order id.
@@ -691,7 +743,13 @@ impl OrderLedger {
     /// long, a buy a filled short; an unfilled resting order holds nothing. Never negative.
     pub fn closable(&self, instrument_id: &InstrumentId, side: OrderSide) -> Decimal {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut filled_net = Decimal::ZERO;
+        let mut filled_net = self
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(instrument_id)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         let mut working = Decimal::ZERO;
         for order in guard
             .values()
@@ -720,33 +778,33 @@ impl OrderLedger {
     /// summed over each row's exposure ([`exposure`]).
     pub fn position(&self, instrument_id: &InstrumentId) -> Decimal {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        let settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(instrument_id)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        let open: Decimal = guard
             .values()
             .filter(|o| o.instrument_id() == instrument_id)
-            .map(|o| {
-                let qty = exposure(o);
-                match o.side() {
-                    OrderSide::Buy => qty,
-                    OrderSide::Sell => -qty,
-                }
-            })
-            .sum()
+            .map(signed_exposure)
+            .sum();
+        settled + open
     }
 
     /// The non-zero signed position of every instrument in the ledger, in instrument order (see
     /// [`OrderLedger::position`] for the netting rules).
     pub fn positions(&self) -> Vec<(InstrumentId, Decimal)> {
-        let ids: std::collections::BTreeSet<InstrumentId> = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.values().map(|o| o.instrument_id().clone()).collect()
-        };
-        ids.into_iter()
-            .map(|id| {
-                let qty = self.position(&id);
-                (id, qty)
-            })
-            .filter(|(_, qty)| !qty.is_zero())
-            .collect()
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut totals: BTreeMap<InstrumentId, Decimal> = settled.clone();
+        for order in guard.values() {
+            *totals
+                .entry(order.instrument_id().clone())
+                .or_insert(Decimal::ZERO) += signed_exposure(order);
+        }
+        totals.into_iter().filter(|(_, q)| !q.is_zero()).collect()
     }
 
     /// Every row, oldest insertion first.

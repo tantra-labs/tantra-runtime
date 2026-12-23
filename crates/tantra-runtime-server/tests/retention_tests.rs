@@ -124,11 +124,15 @@ async fn old_finished_orders_leave_the_store_and_memory() {
 
     let report = retention_pass(&state).await;
 
-    assert_eq!(report.memory_rows_pruned, 1);
+    // Both rows leave memory; the filled one's quantity stays as a settled total (gap 0065).
+    assert_eq!(report.memory_rows_pruned, 2);
     assert!(report.ledger_rows_pruned >= 1);
     assert!(store.get("c-old").await.unwrap().is_none());
     assert!(alice.orders.get("c-old").is_none());
-    assert!(alice.orders.get("f-old").is_some());
+    assert!(alice.orders.get("f-old").is_none());
+    let x = InstrumentId::try_new(Exchange::Nse, "X").unwrap();
+    assert_eq!(alice.orders.position(&x), dec!(10));
+    assert_eq!(alice.orders.settled(), vec![(x, dec!(10))]);
     let (status, body) = call(&state, Method::GET, "/orders", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["data"]["orders"].as_array().unwrap().is_empty());

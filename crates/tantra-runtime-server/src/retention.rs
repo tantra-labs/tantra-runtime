@@ -1,6 +1,7 @@
-//! Scheduled clean-up (gap 0021, plan 0018 D): drops decided approvals and finished, unfilled
-//! orders older than [`ORDER_LEDGER_RETENTION`] from the stores and from memory, so neither
-//! grows without bound.
+//! Scheduled clean-up (gap 0021, plan 0018 D): drops decided approvals and finished orders
+//! older than [`ORDER_LEDGER_RETENTION`] from the stores and from memory, so neither grows
+//! without bound. A finished order's fills are folded into its ledger's settled totals first
+//! (gap 0065).
 
 use std::time::Duration;
 
@@ -73,7 +74,7 @@ pub async fn retention_pass(state: &AppState) -> RetentionReport {
         }
     }
     for account in state.paper_accounts.accounts() {
-        let removed = account.orders.prune_unfilled_terminal_before(cutoff);
+        let removed = account.orders.fold_terminal_before(cutoff);
         if !removed.is_empty() {
             report.memory_rows_pruned += removed.len();
             state

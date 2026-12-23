@@ -25,40 +25,94 @@ fn row(id: &str, at: DateTime<Utc>, status: OrderStatus) -> Order {
     .with_status(status)
 }
 
+fn sell(id: &str, at: DateTime<Utc>, status: OrderStatus) -> Order {
+    Order::new(
+        id,
+        iid(),
+        OrderSide::Sell,
+        OrderType::Limit,
+        dec!(10),
+        Some(dec!(100)),
+        TimeInForce::Day,
+        at,
+    )
+    .with_status(status)
+}
+
 #[test]
-fn prune_drops_old_unfilled_terminal_rows_only() {
+fn fold_moves_fills_into_settled_without_moving_position() {
     let now = Utc::now();
     let old = now - Duration::days(40);
     let cutoff = now - Duration::days(30);
+    let ledger = OrderLedger::new();
+    ledger.record(row("filled-old", old, OrderStatus::Filled).with_fill(dec!(10), dec!(100)));
+    ledger.record(sell("sell-partial", old, OrderStatus::Cancelled).with_fill(dec!(4), dec!(100)));
+    ledger.record(row("open-old", old, OrderStatus::Accepted));
+    let position = ledger.position(&iid());
+    let closable = ledger.closable(&iid(), OrderSide::Sell);
+
+    let mut removed = ledger.fold_terminal_before(cutoff);
+    removed.sort();
+
+    assert_eq!(removed, ["filled-old", "sell-partial"]);
+    assert!(ledger.get("filled-old").is_none());
+    assert!(ledger.get("sell-partial").is_none());
+    assert!(ledger.get("open-old").is_some());
+    assert_eq!(ledger.position(&iid()), position);
+    assert_eq!(ledger.closable(&iid(), OrderSide::Sell), closable);
+    assert_eq!(ledger.settled(), vec![(iid(), dec!(6))]);
+}
+
+#[test]
+fn fold_removes_unfilled_rows_and_refusals_adding_nothing() {
+    let now = Utc::now();
+    let old = now - Duration::days(40);
     let ledger = OrderLedger::new();
     ledger.record(row("cancelled-old", old, OrderStatus::Cancelled));
     ledger.record_refusal(
         row("rejected-old", old, OrderStatus::Initialized),
         ErrorDetail::new(ErrorCode::Conflict, "no"),
     );
-    ledger.record(row("filled-old", old, OrderStatus::Filled).with_fill(dec!(10), dec!(100)));
-    ledger.record(
-        row("partial-cancelled-old", old, OrderStatus::Cancelled).with_fill(dec!(4), dec!(100)),
-    );
-    ledger.record(row("cancelled-new", now, OrderStatus::Cancelled));
-    ledger.record(row("open-old", old, OrderStatus::Accepted));
-    let before = ledger.position(&iid());
     assert!(ledger.refusal("rejected-old").is_some());
 
-    let mut removed = ledger.prune_unfilled_terminal_before(cutoff);
+    let mut removed = ledger.fold_terminal_before(now - Duration::days(30));
     removed.sort();
 
     assert_eq!(removed, ["cancelled-old", "rejected-old"]);
     assert!(ledger.refusal("rejected-old").is_none());
-    for kept in [
-        "filled-old",
-        "partial-cancelled-old",
-        "cancelled-new",
-        "open-old",
-    ] {
-        assert!(ledger.get(kept).is_some(), "{kept} must stay");
-    }
-    assert_eq!(ledger.position(&iid()), before);
+    assert!(ledger.settled().is_empty());
+}
+
+#[test]
+fn fold_keeps_rows_filled_after_the_cutoff() {
+    let now = Utc::now();
+    let old = now - Duration::days(40);
+    let ledger = OrderLedger::new();
+    ledger.record(
+        row("late-fill", old, OrderStatus::Filled)
+            .with_fill(dec!(10), dec!(100))
+            .with_filled_at(now),
+    );
+    assert!(
+        ledger
+            .fold_terminal_before(now - Duration::days(30))
+            .is_empty()
+    );
+    assert!(ledger.get("late-fill").is_some());
+    assert!(ledger.settled().is_empty());
+}
+
+#[test]
+fn add_settled_shows_in_position_positions_and_closable() {
+    let ledger = OrderLedger::new();
+    ledger.add_settled(iid(), dec!(7));
+    assert_eq!(ledger.position(&iid()), dec!(7));
+    assert_eq!(ledger.positions(), vec![(iid(), dec!(7))]);
+    assert_eq!(ledger.closable(&iid(), OrderSide::Sell), dec!(7));
+    ledger.add_settled(iid(), dec!(-7));
+    assert!(ledger.settled().is_empty());
+    assert!(ledger.positions().is_empty());
+    assert_eq!(ledger.position(&iid()), dec!(0));
 }
 
 fn request() -> OrdersRequest {
