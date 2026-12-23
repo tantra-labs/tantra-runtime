@@ -12,7 +12,14 @@
 
 ## Open items
 
-Wave 3: items 4–6, 8–11, and the wave 2 review leftovers below.
+Wave 3, split: **3a** items 14 and 15 (design below); **3b** items 16 and 4 (the claim path); **3c** items 5, 6, 8–11.
+
+### Wave 3a design (2026-12-23)
+
+- **Cursor paging** (item 14): `terminal_before(cutoff, after: Option<&LedgerCursor>, limit)` returns rows with `(updated_at, ledger_id)` after the cursor; the retention pass moves the cursor to the last row of each page whatever happened to it, so rows it keeps (corrupt order, skipped settle) never stall later rows. It stops on a short page or after `SETTLE_MAX_PAGES`, not on a page that deleted nothing.
+- **No quarantine table**: a corrupt row stays in the ledger and is logged and counted (`RetentionReport::ledger_rows_kept`). Restore still refuses to boot on it; that fail-closed signal for the operator stays.
+- **Per-row skip in `settle`** (items 14, 15): `settle` returns `SettleOutcome { deleted, skipped }`. A row whose position quantity is corrupt, or whose sum would overflow, is skipped (not deleted, nothing added) with a typed `SettleSkipReason`, and the rest of the batch settles. A placeholder `'0'` position left by a skipped or missed row is deleted.
+- **Engine overflow** (item 15): `add_settled` returns `Result<(), SettledOverflow>` (restore fails boot on it); `fold_terminal_before` keeps a row whose fold would overflow; `position`, `positions` and `closable` sum with saturating arithmetic, because they return a plain `Decimal` read by many callers (unreachable with real quantities).
 
 14. **Corrupt rows stall settling.** A row whose order does not parse is kept and returned first by every `terminal_before` page; 500 of them stop the retention pass from reaching later rows. A corrupt position quantity fails every `settle` that touches it. Restore already refuses to boot on either. Page by a `(updated_at, ledger_id)` cursor and quarantine corrupt rows.
 15. **Decimal `+` can panic on overflow** in `OrderLedger` (`add_to`, `position`, `positions`) and in `settle`. Not reachable with real quantities; use `checked_add` and a typed error.
