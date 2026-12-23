@@ -158,3 +158,59 @@ async fn enqueue_all_is_all_or_nothing() {
     assert_eq!(store.pending_count().await.unwrap(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn enqueue_returns_exact_pending_ranks() {
+    let (db, _url, dir) = file_db().await;
+    let store = ApprovalStore::new(&db);
+    for (i, id) in ["r1", "r2", "r3"].iter().enumerate() {
+        let now = t0() + Duration::seconds(i as i64);
+        let rank = store.enqueue(id, "a", "{}", 10, now).await.unwrap();
+        assert_eq!(rank, i + 1);
+    }
+    store
+        .decide("r1", ApprovalStatus::Approved, t0() + Duration::seconds(9))
+        .await
+        .unwrap();
+    let rank = store
+        .enqueue("r4", "a", "{}", 10, t0() + Duration::seconds(10))
+        .await
+        .unwrap();
+    assert_eq!(rank, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn enqueue_all_ranks_match_list_pending_order() {
+    let (db, _url, dir) = file_db().await;
+    let store = ApprovalStore::new(&db);
+    let ranks = store
+        .enqueue_all(&rows(&["c", "a", "b"]), "a", 10, t0())
+        .await
+        .unwrap();
+    assert_eq!(ranks.len(), 3);
+    let pending = store.list_pending().await.unwrap();
+    for (id, rank) in ["c", "a", "b"].iter().zip(&ranks) {
+        let pos = pending.iter().position(|r| r.queue_id == *id).unwrap();
+        assert_eq!(pos + 1, *rank, "rank of {id}");
+    }
+    let mut sorted = ranks.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn full_enqueue_inserts_nothing() {
+    let (db, _url, dir) = file_db().await;
+    let store = ApprovalStore::new(&db);
+    store.enqueue("f1", "a", "{}", 1, t0()).await.unwrap();
+    assert!(matches!(
+        store.enqueue("f2", "a", "{}", 1, t0()).await,
+        Err(ApprovalStoreError::Full(1))
+    ));
+    assert!(store.get("f2").await.unwrap().is_none());
+    assert_eq!(store.pending_count().await.unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

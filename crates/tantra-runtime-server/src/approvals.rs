@@ -181,13 +181,13 @@ pub(crate) async fn enqueue(
         .map_err(|d| failure(StatusCode::TOO_MANY_REQUESTS, d));
     };
     let json = encode(&request, close_only).map_err(|e| encode_failed(&e))?;
-    if let Err(e) = store
+    match store
         .enqueue(&id, owner, &json, queue.max_size(), now)
         .await
     {
-        return Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), None).await);
+        Ok(rank) => Ok(rank),
+        Err(e) => Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), None).await),
     }
-    Ok(store.pending_count().await.unwrap_or(1))
 }
 
 /// Queues a batch all-or-nothing; returns the 1-based positions.
@@ -215,12 +215,10 @@ pub(crate) async fn enqueue_batch(
             encode(request, false).map_err(|e| encode_failed(&e))?,
         ));
     }
-    if let Err(e) = store.enqueue_all(&rows, owner, queue.max_size(), now).await {
-        return Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), Some(rows.len())).await);
+    match store.enqueue_all(&rows, owner, queue.max_size(), now).await {
+        Ok(ranks) => Ok(ranks),
+        Err(e) => Err(map_enqueue_err(store.as_ref(), e, queue.max_size(), Some(rows.len())).await),
     }
-    let end = store.pending_count().await.unwrap_or(rows.len());
-    let start = end.saturating_sub(rows.len());
-    Ok((start + 1..=start + rows.len()).collect())
 }
 
 fn item_json(row: &StoredApproval, now: DateTime<Utc>) -> Value {

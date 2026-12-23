@@ -492,6 +492,39 @@ pub(crate) async fn post_orders_basket(
                     .with_context(json!({"index": i})),
             );
         }
+        // Gap 0065 item 6: the durable ledger also holds keys the in-memory account no longer
+        // knows (after a restart). A settled key (row already deleted) is still refused only
+        // when its leg is approved.
+        if let Some(store) = state.order_ledger_store.as_ref() {
+            match store.get(key.as_str()).await {
+                Ok(Some(row)) if row.owner == owner => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        ErrorDetail::new(ErrorCode::Conflict, "client_order_id already placed")
+                            .with_context(json!({"index": i})),
+                    );
+                }
+                Ok(Some(_)) => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        ErrorDetail::new(ErrorCode::Conflict, "client_order_id is already in use")
+                            .with_context(json!({"index": i, "reason": "client_order_id_in_use"})),
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(error = %e, "order ledger lookup failed while staging a basket");
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        ErrorDetail::new(
+                            ErrorCode::ServiceUnavailable,
+                            "order ledger store is unavailable",
+                        )
+                        .with_context(json!({"reason": "order_ledger_unavailable"})),
+                    );
+                }
+            }
+        }
         let mut queued = order.clone();
         queued.client_order_id = Some(key.clone());
         batch.push((key, queued));

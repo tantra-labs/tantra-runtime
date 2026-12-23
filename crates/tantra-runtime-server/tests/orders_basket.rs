@@ -275,3 +275,47 @@ fn orders_config_validates_the_approval_ttl() {
     assert!(with_ttl(30 * 60).validate().is_ok());
     assert!(with_ttl(86_400).validate().is_ok());
 }
+
+#[tokio::test]
+async fn a_leg_key_claimed_in_the_order_ledger_is_409_and_queues_nothing() {
+    use std::sync::Arc;
+    use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
+    use tantra_runtime_persistence::{
+        Database, OrderLedgerRepository, SqlxOrderLedgerStore, StoredLedgerRow, migrate,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    let db = Database::connect(&url).await.unwrap();
+    migrate(&db).await.unwrap();
+    let store = Arc::new(SqlxOrderLedgerStore::new(&db));
+    let now = chrono::Utc::now();
+    store
+        .claim(&StoredLedgerRow {
+            ledger_id: "taken".into(),
+            owner: DEFAULT_USER_ID.into(),
+            order_json: "{}".into(),
+            refusal_json: None,
+            terminal: false,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    let app = api_router_with(
+        state()
+            .with_approval_queue(10)
+            .with_order_ledger_store(store),
+    );
+    let mut second = leg("X");
+    second["client_order_id"] = json!("taken");
+    let (status, resp) = call(
+        app.clone(),
+        Method::POST,
+        "/orders/basket",
+        Some(basket("b1", vec![leg("X"), second])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(resp["error"]["context"]["index"], json!(1));
+    assert_eq!(queue_len(app).await, 0);
+}

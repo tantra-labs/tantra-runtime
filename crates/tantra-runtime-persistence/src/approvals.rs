@@ -105,7 +105,9 @@ where
 /// tests can inject a failing store.
 #[async_trait]
 pub trait ApprovalRepository: Send + Sync {
-    /// Queue one placement unless `max_pending` rows are already pending.
+    /// Queue one placement unless `max_pending` rows are already pending. Returns the item's
+    /// exact 1-based rank among pending items, in the `ORDER BY queued_at ASC, queue_id ASC`
+    /// order `list_pending` uses, computed in the insert's transaction.
     async fn enqueue(
         &self,
         queue_id: &str,
@@ -113,17 +115,18 @@ pub trait ApprovalRepository: Send + Sync {
         request_json: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError>;
+    ) -> Result<usize, ApprovalStoreError>;
 
     /// Queue a batch of `(queue_id, request_json)` rows in one transaction: all or nothing.
-    /// `Full` when the batch does not fit, `Duplicate` when any key already exists.
+    /// `Full` when the batch does not fit, `Duplicate` when any key already exists. Returns one
+    /// 1-based pending rank per row in input order (same ordering as `list_pending`).
     async fn enqueue_all(
         &self,
         rows: &[(String, String)],
         owner: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError>;
+    ) -> Result<Vec<usize>, ApprovalStoreError>;
 
     /// Number of pending rows.
     async fn pending_count(&self) -> Result<usize, ApprovalStoreError>;
@@ -165,7 +168,7 @@ impl ApprovalRepository for ApprovalStore {
         request_json: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
+    ) -> Result<usize, ApprovalStoreError> {
         ApprovalStore::enqueue(self, queue_id, owner, request_json, max_pending, now).await
     }
 
@@ -175,7 +178,7 @@ impl ApprovalRepository for ApprovalStore {
         owner: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
+    ) -> Result<Vec<usize>, ApprovalStoreError> {
         ApprovalStore::enqueue_all(self, rows, owner, max_pending, now).await
     }
 
@@ -223,13 +226,18 @@ pub struct ApprovalStore {
     db: Database,
 }
 
+/// 1-based pending rank of `(queued_at = $1, queue_id = $2)` in `list_pending` order.
+const RANK: &str = "SELECT COUNT(*) FROM approval_queue WHERE status = 'pending' \
+     AND (queued_at < $1 OR (queued_at = $1 AND queue_id <= $2))";
+
 impl ApprovalStore {
     /// Bind to a database handle.
     pub fn new(db: &Database) -> Self {
         Self { db: db.clone() }
     }
 
-    /// Queue a placement unless `max_pending` rows are already pending.
+    /// Queue a placement unless `max_pending` rows are already pending. Returns the exact
+    /// 1-based pending rank, computed in the same transaction as the insert.
     pub async fn enqueue(
         &self,
         queue_id: &str,
@@ -237,29 +245,44 @@ impl ApprovalStore {
         request_json: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
-        let res = with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "INSERT INTO approval_queue (queue_id, owner, request_json, status, queued_at) \
-                 SELECT $1, $2, $3, 'pending', $4 \
-                 WHERE (SELECT COUNT(*) FROM approval_queue WHERE status = 'pending') < $5",
-            )
-            .bind(queue_id)
-            .bind(owner)
-            .bind(request_json)
-            .bind(now)
-            .bind(max_pending as i64)
-            .execute(ex)
-            .await
-            .map(|r| r.rows_affected())
-        });
-        match res {
-            Ok(0) => Err(ApprovalStoreError::Full(max_pending)),
-            Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                Err(ApprovalStoreError::Duplicate(queue_id.to_string()))
-            }
-            Err(e) => Err(e.into()),
+    ) -> Result<usize, ApprovalStoreError> {
+        const INSERT: &str = "INSERT INTO approval_queue \
+             (queue_id, owner, request_json, status, queued_at) \
+             SELECT $1, $2, $3, 'pending', $4 \
+             WHERE (SELECT COUNT(*) FROM approval_queue WHERE status = 'pending') < $5";
+        macro_rules! run {
+            ($pool:expr) => {{
+                let mut tx = $pool.begin().await?;
+                let res = sqlx::query(INSERT)
+                    .bind(queue_id)
+                    .bind(owner)
+                    .bind(request_json)
+                    .bind(now)
+                    .bind(max_pending as i64)
+                    .execute(&mut *tx)
+                    .await;
+                match res {
+                    Ok(r) if r.rows_affected() == 0 => {
+                        return Err(ApprovalStoreError::Full(max_pending));
+                    }
+                    Ok(_) => {}
+                    Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                        return Err(ApprovalStoreError::Duplicate(queue_id.to_string()));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+                let n: i64 = sqlx::query_scalar(RANK)
+                    .bind(now)
+                    .bind(queue_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(usize::try_from(n).unwrap_or(0))
+            }};
+        }
+        match &self.db {
+            Database::Postgres(p) => run!(p),
+            Database::Sqlite(p) => run!(p),
         }
     }
 
@@ -271,7 +294,7 @@ impl ApprovalStore {
         owner: &str,
         max_pending: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
+    ) -> Result<Vec<usize>, ApprovalStoreError> {
         const COUNT: &str = "SELECT COUNT(*) FROM approval_queue WHERE status = 'pending'";
         const INSERT: &str = "INSERT INTO approval_queue \
              (queue_id, owner, request_json, status, queued_at) VALUES ($1, $2, $3, 'pending', $4)";
@@ -298,8 +321,17 @@ impl ApprovalStore {
                         Err(e) => return Err(e.into()),
                     }
                 }
+                let mut ranks = Vec::with_capacity(rows.len());
+                for (id, _) in rows {
+                    let n: i64 = sqlx::query_scalar(RANK)
+                        .bind(now)
+                        .bind(id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                    ranks.push(usize::try_from(n).unwrap_or(0));
+                }
                 tx.commit().await?;
-                Ok(())
+                Ok(ranks)
             }};
         }
         match &self.db {

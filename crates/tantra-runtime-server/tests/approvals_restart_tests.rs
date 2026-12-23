@@ -196,7 +196,7 @@ impl ApprovalRepository for FailingStore {
         _: &str,
         _: usize,
         _: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
+    ) -> Result<usize, ApprovalStoreError> {
         Err(down())
     }
     async fn enqueue_all(
@@ -205,7 +205,7 @@ impl ApprovalRepository for FailingStore {
         _: &str,
         _: usize,
         _: DateTime<Utc>,
-    ) -> Result<(), ApprovalStoreError> {
+    ) -> Result<Vec<usize>, ApprovalStoreError> {
         Err(down())
     }
     async fn pending_count(&self) -> Result<usize, ApprovalStoreError> {
