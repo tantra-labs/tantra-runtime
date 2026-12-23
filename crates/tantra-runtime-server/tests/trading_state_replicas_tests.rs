@@ -263,6 +263,33 @@ async fn a_deferred_remote_halt_applies_once_the_limit_halt_lifts() {
     assert!(!apply_pending_remote_trading_state(&b).await);
 }
 
+/// A local PUT refused with 409 changes nothing, so the remote intent deferred behind the
+/// limit halt survives and applies once the halt lifts (review of risk gap 0011).
+#[tokio::test]
+async fn a_refused_local_put_keeps_the_deferred_remote_intent() {
+    let db = db().await;
+    let (a, b) = (replica(&db), replica(&db));
+    limit_halt(&b);
+    assert_eq!(put(&a, "halted").await, StatusCode::OK);
+    assert_eq!(apply_remote_trading_state(&b).await, 0);
+    let (plain, _) = call(
+        &b,
+        Method::PUT,
+        "/trading-state",
+        Some(json!({"state": "active"})),
+    )
+    .await;
+    assert_eq!(plain, StatusCode::CONFLICT);
+    // The limit halt lifts without a local decision (as at the IST day change).
+    let now = b.clock.now();
+    b.risk_engine.with(|e| {
+        let _ = e.resume_limit_halts_by(&tantra_risk::OperatorId::service("test"), now);
+    });
+    assert_eq!(current(&b).await, "active");
+    assert!(apply_pending_remote_trading_state(&b).await);
+    assert_eq!(current(&b).await, "halted");
+}
+
 #[tokio::test]
 async fn a_local_put_drops_the_deferred_remote_intent() {
     let db = db().await;

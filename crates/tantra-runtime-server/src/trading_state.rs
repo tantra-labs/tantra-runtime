@@ -44,11 +44,6 @@ pub(crate) async fn put_trading_state(
     token: Option<Extension<TokenInfo>>,
     ApiJson(request): ApiJson<TradingStateRequest>,
 ) -> Response {
-    // This replica's operator decides here: drop any remote intent deferred behind a limit halt.
-    *state
-        .pending_remote_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     let operator = match &token {
         Some(t) => tantra_risk::OperatorId::new(format!("token:{}", t.token_id)),
         None => Ok(tantra_risk::OperatorId::service("rest-anonymous")),
@@ -60,7 +55,15 @@ pub(crate) async fn put_trading_state(
         &operator,
         request.override_limit_halt,
     ) {
-        Ok(applied) => applied,
+        Ok(applied) => {
+            // This replica's operator decided: drop any remote intent deferred behind a limit
+            // halt. A refused request (409 below) changes nothing, so the intent stays.
+            *state
+                .pending_remote_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            applied
+        }
         Err(LimitHaltInForce { cause }) => {
             return failure(
                 StatusCode::CONFLICT,
