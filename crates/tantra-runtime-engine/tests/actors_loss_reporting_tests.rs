@@ -51,7 +51,13 @@ impl Clock {
 
 fn gate(limits: RiskLimits) -> SharedRiskEngine {
     let risk = SharedRiskEngine::new(RiskEngine::new(limits, OtrConfig::default()));
-    risk.with(|e| e.register_algo("ALGO-1"));
+    risk.with(|e| {
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            "ALGO-1",
+            chrono::Utc::now(),
+        )
+    });
     risk
 }
 
@@ -60,11 +66,11 @@ fn open_gate() -> SharedRiskEngine {
 }
 
 fn total(risk: &SharedRiskEngine) -> Decimal {
-    risk.read(|e| e.daily_loss)
+    risk.read(|e| e.daily_loss())
 }
 
 fn by_algo(risk: &SharedRiskEngine, algo: &str) -> Decimal {
-    risk.read(|e| e.daily_loss_by_algo.get(algo).copied().unwrap_or_default())
+    risk.read(|e| e.daily_loss_for_algo(algo))
 }
 
 async fn db() -> Database {

@@ -67,7 +67,11 @@ impl Strategy for ScriptedMomentumBuyer {
 
 fn risk_engine_for(algo_id: &str) -> RiskEngine {
     let mut risk = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk.register_algo(algo_id);
+    risk.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        algo_id,
+        chrono::Utc::now(),
+    );
     risk
 }
 

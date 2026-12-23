@@ -72,7 +72,11 @@ fn test_historical_day_backtest_with_indian_cost_and_settlement() {
         ..Default::default()
     };
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo("algo-nse-equity");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "algo-nse-equity",
+        chrono::Utc::now(),
+    );
 
     // Scrip-wise price band: 10% around 1500 (1350 to 1650) with reference price 1500
     let band = PriceBand::try_new(
@@ -241,7 +245,11 @@ fn test_deterministic_llm_prompt_replay_backtest() {
         ..Default::default()
     };
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo(algo_id);
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        algo_id,
+        chrono::Utc::now(),
+    );
     let band = PriceBand::try_new(
         Price::from_rupees("2000.00").unwrap(),
         Price::from_rupees("3000.00").unwrap(),
@@ -320,7 +328,11 @@ fn test_backtest_fees_match_kokoro_tax_calculator() {
         ..Default::default()
     };
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo("algo-nse-equity");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "algo-nse-equity",
+        chrono::Utc::now(),
+    );
     let band = PriceBand::try_new(
         Price::from_rupees("1350.00").unwrap(),
         Price::from_rupees("1650.00").unwrap(),
@@ -457,7 +469,11 @@ fn test_t1_settlement_moves_cash_not_equity() {
         ..Default::default()
     };
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo("algo-nse-equity");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "algo-nse-equity",
+        chrono::Utc::now(),
+    );
     let band = PriceBand::try_new(
         Price::from_rupees("900.00").unwrap(),
         Price::from_rupees("1100.00").unwrap(),

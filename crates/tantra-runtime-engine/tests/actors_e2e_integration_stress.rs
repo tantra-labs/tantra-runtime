@@ -73,7 +73,11 @@ async fn test_e2e_full_pipeline_integration() {
     };
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     // Pre-register algo_id to comply with SEBI algo registry rule
-    risk_engine.register_algo("e2e-algo-001");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "e2e-algo-001",
+        chrono::Utc::now(),
+    );
 
     let risk_engine = SharedRiskEngine::new(risk_engine);
     let broker = Arc::new(MockBrokerExecutor::accept_all());

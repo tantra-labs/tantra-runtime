@@ -124,7 +124,11 @@ fn backtest_engine(strategy: ScriptedStrategy) -> BacktestEngine<ScriptedStrateg
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
     // Runner-stamped orders carry the strategy's name as their algo id, so the
     // risk engine must register that exact id (mirrors engine_strategy_runner_tests).
-    risk_engine.register_algo(strategy.name());
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        strategy.name(),
+        chrono::Utc::now(),
+    );
     BacktestEngine::new(
         strategy,
         risk_engine,

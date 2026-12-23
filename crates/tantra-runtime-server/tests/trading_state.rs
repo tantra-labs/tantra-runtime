@@ -400,7 +400,9 @@ async fn an_operator_halt_on_a_daily_loss_halt_is_recorded_and_kept() {
         .with_risk_snapshots(store.clone())
         .with_operator_journal(path.clone());
     st.risk_engine.with(|e| {
-        e.limits.max_daily_loss = Some(dec!(100));
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(dec!(100));
+        e.set_limits(l);
         e.record_pnl(REST_ALGO_ID, dec!(-100), day3);
     });
     let app = api_router_with(st.clone());
@@ -409,7 +411,7 @@ async fn an_operator_halt_on_a_daily_loss_halt_is_recorded_and_kept() {
     let (s, body) = call(&app, Method::POST, "/orders", Some(order("buy", "o1"))).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(
-        st.risk_engine.read(|e| e.global_halt_cause),
+        st.risk_engine.read(|e| e.global_halt_cause()),
         Some(HaltCause::DailyLoss)
     );
 
@@ -421,7 +423,7 @@ async fn an_operator_halt_on_a_daily_loss_halt_is_recorded_and_kept() {
         json!({"state": "halted", "previous": "halted"})
     );
     assert_eq!(
-        st.risk_engine.read(|e| e.global_halt_cause),
+        st.risk_engine.read(|e| e.global_halt_cause()),
         Some(HaltCause::Operator)
     );
     let lines = journal(&path);
@@ -439,7 +441,7 @@ async fn an_operator_halt_on_a_daily_loss_halt_is_recorded_and_kept() {
     st.risk_engine.roll_to(day4);
     assert_eq!(st.trading_state(), TradingState::Halted);
     assert_eq!(
-        st.risk_engine.read(|e| e.global_halt_cause),
+        st.risk_engine.read(|e| e.global_halt_cause()),
         Some(HaltCause::Operator)
     );
 }

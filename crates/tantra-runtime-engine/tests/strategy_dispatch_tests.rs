@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::to_string;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Price, Quantity};
-use tantra_risk::{GlobalState, RiskEngine, SharedRiskEngine};
+use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_engine::strategy::{
     AngelOneAdapter, DispatchError, Dispatcher, IntentError, OrderIntent, PaperAdapter,
     ZerodhaAdapter,
@@ -100,10 +100,16 @@ fn replay_fills_serialized(nse: Exchange) -> Result<Vec<String>, String> {
 fn test_sebi_risk_gate_latency_slo() {
     let mut risk_engine = RiskEngine::default();
     let algo_id = "SEBI_PERF_TEST";
-    risk_engine.register_algo(algo_id);
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        algo_id,
+        chrono::Utc::now(),
+    );
 
     // Increase OTR enforcement threshold for pure latency benchmark of evaluation hot path
-    risk_engine.otr_config.min_orders_before_enforcement = 100_000;
+    let mut otr = risk_engine.otr_config().clone();
+    otr.min_orders_before_enforcement = 100_000;
+    risk_engine.set_otr_config(otr);
 
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let intent = OrderIntent::market_buy(instrument, Quantity::from_u64(10));
@@ -459,10 +465,7 @@ fn test_risk_refusal_halts_and_protects_broker() {
 
     // Simulate emergency kill-switch halt
     let mut risk_engine = RiskEngine::default();
-    risk_engine.global_state = GlobalState::Halted {
-        reason: "Emergency regulatory kill switch".to_string(),
-        halted_at: Utc::now(),
-    };
+    risk_engine.halt_global("Emergency regulatory kill switch", Utc::now());
 
     let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));
     let nse = Exchange::Nse;

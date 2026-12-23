@@ -71,7 +71,11 @@ fn run_once(
         bought: false,
     };
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk_engine.register_algo(strategy.name());
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        strategy.name(),
+        chrono::Utc::now(),
+    );
 
     // plan 0005 D4 / T14.8: the L2 matching venue is the shared
     // tantra-exec-paper exchange, whose feed books are built with a 100%

@@ -143,8 +143,14 @@ fn try_run_events_propagates_fractional_quantity_as_run_failure() {
         sent: false,
     };
     let mut risk = RiskEngine::default();
-    risk.limits.strictness = RiskStrictness::Permissive;
-    risk.register_algo("fractional_qty_test_strategy".to_string());
+    let mut l = risk.limits().clone();
+    l.strictness = RiskStrictness::Permissive;
+    risk.set_limits(l);
+    risk.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "fractional_qty_test_strategy",
+        chrono::Utc::now(),
+    );
     let calendar: Arc<dyn tantra_core::TradingCalendar> = Arc::new(NseTradingCalendar::new());
     let mut engine = BacktestEngine::new(strategy, risk, BacktestConfig::default(), calendar);
 

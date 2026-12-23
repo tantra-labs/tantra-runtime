@@ -86,7 +86,11 @@ fn run_with(adverse: bool) -> tantra_runtime_engine::backtest::BacktestResult {
         trades: 0,
     };
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk_engine.register_algo(strategy.name());
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        strategy.name(),
+        chrono::Utc::now(),
+    );
 
     let config = if adverse {
         l2_config().with_adverse_fill(AdverseFillModel::new(1, dec!(5.0), false))

@@ -499,8 +499,14 @@ async fn closable_refuses_unknown_or_missing_account_and_propagates_fetch_errors
 
 fn trip_daily_loss(r: &Rig) {
     r.risk.with(|e| {
-        e.limits.max_daily_loss = Some(dec(1000));
-        e.register_algo("ALGO-1");
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(dec(1000));
+        e.set_limits(l);
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            "ALGO-1",
+            chrono::Utc::now(),
+        );
         e.record_pnl("ALGO-1", -dec(1000), Utc::now());
     });
 }
@@ -519,7 +525,7 @@ async fn daily_loss_halt_lets_a_closing_order_through_but_not_more() {
     r.risk
         .with(|e| e.check_order(&sell(0, 1), Utc::now()).map_err(Box::new))
         .ok();
-    assert!(r.risk.read(|e| e.global_halt_cause.is_some()));
+    assert!(r.risk.read(|e| e.global_halt_cause().is_some()));
 
     assert!(r.router.place_order(sell(1, 10)).await.is_ok());
     assert!(r.router.place_order(sell(2, 11)).await.is_err());

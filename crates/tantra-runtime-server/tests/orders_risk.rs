@@ -898,7 +898,9 @@ fn lossy_state(held: f64) -> (AppState, std::sync::Arc<TestClock>) {
     }
     st.advance_market(&[bar(1_000, 101.0)]).unwrap();
     st.risk_engine.with(|e| {
-        e.limits.max_daily_loss = Some(dec!(100));
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(dec!(100));
+        e.set_limits(l);
         e.record_pnl(REST_ALGO_ID, dec!(-100), at(3));
     });
     (st, clock)
@@ -920,7 +922,7 @@ async fn trip_daily_loss(st: &AppState, app: &Router) {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(
-        st.risk_engine.read(|e| e.global_halt_cause),
+        st.risk_engine.read(|e| e.global_halt_cause()),
         Some(HaltCause::DailyLoss)
     );
 }

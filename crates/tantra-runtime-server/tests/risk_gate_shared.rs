@@ -101,7 +101,7 @@ async fn put_halted_halts_the_shared_engine_with_the_reason() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!s.risk_engine.status().accepting_orders);
-    let reason = s.risk_engine.read(|e| match &e.global_state {
+    let reason = s.risk_engine.read(|e| match e.global_state() {
         GlobalState::Halted { reason, .. } => Some(reason.clone()),
         _ => None,
     });
@@ -134,14 +134,14 @@ async fn halt_and_state_survive_a_restart_on_the_same_day() {
     let store = store().await;
     let a = state().with_risk_snapshots(store.clone());
     a.set_trading_state_with_reason(TradingState::Halted, Some("persist me"));
-    a.risk_engine.with(|e| e.daily_loss = dec!(123));
+    a.risk_engine.with(|e| e.record_realized_loss(dec!(123)));
     assert!(a.persist_risk_snapshot(at(10, 3)).await.unwrap());
 
     let b = state().with_risk_snapshots(store);
     let scope = b.restore_risk_snapshot(at(12, 3)).await.unwrap();
     assert_eq!(scope, Some(RestoreScope::Full));
     assert_eq!(b.trading_state(), TradingState::Halted);
-    assert_eq!(b.risk_engine.read(|e| e.daily_loss), dec!(123));
+    assert_eq!(b.risk_engine.read(|e| e.daily_loss()), dec!(123));
 }
 
 #[tokio::test]
@@ -149,14 +149,14 @@ async fn next_day_restore_keeps_halts_but_not_daily_loss() {
     let store = store().await;
     let a = state().with_risk_snapshots(store.clone());
     a.set_trading_state(TradingState::Halted);
-    a.risk_engine.with(|e| e.daily_loss = dec!(123));
+    a.risk_engine.with(|e| e.record_realized_loss(dec!(123)));
     a.persist_risk_snapshot(at(10, 3)).await.unwrap();
 
     let b = state().with_risk_snapshots(store);
     let scope = b.restore_risk_snapshot(at(10, 4)).await.unwrap();
     assert_eq!(scope, Some(RestoreScope::HaltsOnly));
     assert_eq!(b.trading_state(), TradingState::Halted);
-    assert_eq!(b.risk_engine.read(|e| e.daily_loss), dec!(0));
+    assert_eq!(b.risk_engine.read(|e| e.daily_loss()), dec!(0));
 }
 
 #[tokio::test]
@@ -203,7 +203,9 @@ async fn restore_scope_changes_at_ist_midnight() {
 async fn the_snapshotter_rolls_the_day_without_an_order() {
     let s = state().with_clock(std::sync::Arc::new(FixedWallClock(at(10, 4))));
     s.risk_engine.with(|e| {
-        e.limits.max_daily_loss = Some(dec!(50));
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(dec!(50));
+        e.set_limits(l);
         e.record_pnl("x", dec!(-50), at(10, 3));
         e.halt_global_for_breach("loss", at(10, 3));
     });
@@ -216,7 +218,7 @@ async fn the_snapshotter_rolls_the_day_without_an_order() {
     }
     snapshotter.stop().await;
     assert!(s.risk_engine.status().accepting_orders);
-    assert_eq!(s.risk_engine.read(|e| e.daily_loss), dec!(0));
+    assert_eq!(s.risk_engine.read(|e| e.daily_loss()), dec!(0));
 }
 
 #[tokio::test]

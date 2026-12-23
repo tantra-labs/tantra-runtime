@@ -155,7 +155,11 @@ impl Strategy for OversizedLimitBuyer {
 
 fn risk_engine_for(algo_id: &str, limits: RiskLimits) -> RiskEngine {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo(algo_id);
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        algo_id,
+        chrono::Utc::now(),
+    );
     risk_engine
 }
 

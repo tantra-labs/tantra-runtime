@@ -184,7 +184,11 @@ fn backtest_result() -> tantra_runtime_engine::backtest::BacktestResult {
         infy_trades: 0,
     };
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk_engine.register_algo(strategy.name());
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        strategy.name(),
+        chrono::Utc::now(),
+    );
 
     let config = BacktestConfig::with_l2_simulation(
         dec!(1_000_000.00),

@@ -198,13 +198,19 @@ async fn a_failing_store_does_not_fail_the_put() {
 fn limit_halt(state: &AppState) {
     let now = state.clock.now();
     state.risk_engine.with(|e| {
-        e.halt_global("daily loss limit", now);
-        e.global_halt_cause = Some(tantra_risk::HaltCause::DailyLoss);
+        let mut snap = e.snapshot(now);
+        snap.global_state = tantra_risk::GlobalState::Halted {
+            reason: "daily loss limit".into(),
+            halted_at: now,
+        };
+        snap.global_halt_cause = Some(tantra_risk::HaltCause::DailyLoss);
+        e.restore_restrictive(&snap, tantra_risk::RestoreScope::Full)
+            .expect("restore");
     });
 }
 
 fn cause(state: &AppState) -> Option<tantra_risk::HaltCause> {
-    state.risk_engine.read(|e| e.global_halt_cause)
+    state.risk_engine.read(|e| e.global_halt_cause())
 }
 
 #[tokio::test]
@@ -243,7 +249,12 @@ async fn a_deferred_remote_halt_applies_once_the_limit_halt_lifts() {
     assert_eq!(put(&a, "halted").await, StatusCode::OK);
     assert_eq!(apply_remote_trading_state(&b).await, 0);
     // The IST day rolls over and the limit halt lifts.
-    b.risk_engine.with(|e| e.resume_global());
+    b.risk_engine.with(|e| {
+        e.resume_limit_halts_by(
+            &tantra_risk::OperatorId::service("test"),
+            chrono::Utc::now(),
+        );
+    });
     assert_eq!(current(&b).await, "active");
     assert!(apply_pending_remote_trading_state(&b).await);
     assert_eq!(current(&b).await, "halted");

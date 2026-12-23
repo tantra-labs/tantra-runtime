@@ -514,10 +514,7 @@ fn dispatch_bracket_halted_risk_gate_refuses_entry() {
     let paper_view = paper.clone();
 
     let mut risk_engine = RiskEngine::default();
-    risk_engine.global_state = tantra_risk::GlobalState::Halted {
-        reason: "emergency kill switch".into(),
-        halted_at: Utc::now(),
-    };
+    risk_engine.halt_global("emergency kill switch", Utc::now());
     let mut dispatcher = Dispatcher::new(SharedRiskEngine::new(risk_engine), Box::new(paper));
     let spec = plan_to_spec(&long_plan()).expect("translates");
 

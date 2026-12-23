@@ -78,7 +78,11 @@ impl Strategy for SipBuyer {
 
 fn engine(starting_cash: i64) -> BacktestEngine<SipBuyer> {
     let mut risk = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk.register_algo(NAME);
+    risk.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        NAME,
+        chrono::Utc::now(),
+    );
     let config = BacktestConfig {
         starting_cash: Decimal::from(starting_cash),
         product_type: ProductType::Delivery,

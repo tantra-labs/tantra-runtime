@@ -279,7 +279,13 @@ async fn start(
 
 fn new_risk() -> SharedRiskEngine {
     let risk = SharedRiskEngine::new(RiskEngine::default());
-    risk.with(|e| e.register_algo("ALGO-1"));
+    risk.with(|e| {
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            "ALGO-1",
+            chrono::Utc::now(),
+        )
+    });
     risk
 }
 
@@ -752,7 +758,13 @@ async fn resuming_while_the_stream_is_still_down_halts_again() {
     r.ha.close_streams();
     let risk = r.risk.clone();
     eventually("trading halted", || async { halted(&risk) }).await;
-    risk.with(|e| e.resume_global());
+    risk.with(|e| {
+        e.resume_global_by(
+            &tantra_risk::OperatorId::service("test"),
+            chrono::Utc::now(),
+        )
+        .expect("resume");
+    });
     eventually("trading halted again", || async { halted(&risk) }).await;
     stop(live).await;
 }
@@ -910,12 +922,12 @@ async fn a_losing_round_trip_reaches_the_gate_and_survives_a_restart() {
     ))
     .await;
     eventually("the loss reaches the gate", || async {
-        r.risk.read(|e| e.daily_loss) == Decimal::from(100)
+        r.risk.read(|e| e.daily_loss()) == Decimal::from(100)
     })
     .await;
     assert_eq!(
-        r.risk.read(|e| e.daily_loss_by_algo.get("ALGO-1").copied()),
-        Some(Decimal::from(100))
+        r.risk.read(|e| e.daily_loss_for_algo("ALGO-1")),
+        Decimal::from(100)
     );
     stop(live).await;
 
@@ -925,10 +937,10 @@ async fn a_losing_round_trip_reaches_the_gate_and_survives_a_restart() {
     let live = start(&r.db, r.accounts(), &fresh)
         .await
         .expect("live execution restarts");
-    assert_eq!(fresh.read(|e| e.daily_loss), Decimal::from(100));
+    assert_eq!(fresh.read(|e| e.daily_loss()), Decimal::from(100));
     assert_eq!(
-        fresh.read(|e| e.daily_loss_by_algo.get("ALGO-1").copied()),
-        Some(Decimal::from(100))
+        fresh.read(|e| e.daily_loss_for_algo("ALGO-1")),
+        Decimal::from(100)
     );
     stop(live).await;
 }

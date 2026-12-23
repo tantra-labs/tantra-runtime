@@ -70,7 +70,11 @@ fn make_engine(instrument: &InstrumentId, latency_us: u64) -> BacktestEngine<Onc
         bought: false,
     };
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk_engine.register_algo(strategy.name());
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        strategy.name(),
+        chrono::Utc::now(),
+    );
 
     let latency = NetworkLatency::new(latency_us, 0, 1);
     let config = BacktestConfig::with_l2_simulation(

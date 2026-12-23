@@ -87,7 +87,13 @@ fn harness(configure: impl FnOnce(RiskActor) -> RiskActor) -> Harness {
         },
         OtrConfig::default(),
     ));
-    engine.with(|e| e.register_algo(ALGO));
+    engine.with(|e| {
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            ALGO,
+            chrono::Utc::now(),
+        )
+    });
     let (risk_tx, risk_rx) = mpsc::channel(16);
     let (exec_tx, mut exec_rx) = mpsc::channel::<ExecutionMsg>(16);
     let (fwd_tx, forwarded) = mpsc::channel(16);
@@ -110,7 +116,9 @@ fn harness(configure: impl FnOnce(RiskActor) -> RiskActor) -> Harness {
 
 fn trip_daily_loss(h: &Harness) {
     h.control.with(|e| {
-        e.limits.max_daily_loss = Some(Decimal::from(1000));
+        let mut l = e.limits().clone();
+        l.max_daily_loss = Some(Decimal::from(1000));
+        e.set_limits(l);
         e.record_pnl(ALGO, -Decimal::from(1000), Utc::now());
     });
 }

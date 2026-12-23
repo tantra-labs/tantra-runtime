@@ -144,16 +144,14 @@ async fn a_loaded_freeze_limit_never_raises_a_smaller_configured_one() {
     let s = state(Some(dir.path()));
     let id = reliance();
     s.risk_engine.with(|e| {
-        e.limits
-            .freeze_limits
-            .insert(id.clone(), Quantity::from_u64(10));
+        e.set_freeze_limit(id.clone(), Quantity::from_u64(10));
     });
     // No catalog under the root: nothing loaded, the configured entry stays.
     let report = s.load_risk_reference(day(5)).await.unwrap().unwrap();
     assert_eq!(report.freeze_limits_loaded, 0);
     let kept = s
         .risk_engine
-        .read(|e| e.limits.freeze_limits.get(&id).copied());
+        .read(|e| e.limits().freeze_limits.get(&id).copied());
     assert_eq!(kept, Some(Quantity::from_u64(10)));
 }
 
@@ -183,10 +181,16 @@ async fn fail_closed_refuses_before_the_loader_and_admits_after() {
     write_bands(dir.path(), "2026-01-05");
     let s = state(Some(dir.path()));
     s.risk_engine.with(|e| {
-        e.limits.strictness = RiskStrictness::FailClosed;
-        e.limits.price_collar_bps = Some(1_000);
-        e.limits.max_reference_age_ms = Some(24 * 3_600_000);
-        e.register_algo(ALGO);
+        let mut l = e.limits().clone();
+        l.strictness = RiskStrictness::FailClosed;
+        l.price_collar_bps = Some(1_000);
+        l.max_reference_age_ms = Some(24 * 3_600_000);
+        e.set_limits(l);
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            ALGO,
+            chrono::Utc::now(),
+        );
     });
     let id = reliance();
     let now: DateTime<Utc> = Utc.with_ymd_and_hms(2026, 1, 5, 9, 0, 0).unwrap();

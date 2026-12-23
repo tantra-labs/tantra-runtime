@@ -39,7 +39,13 @@ fn harness(configure: impl FnOnce(RiskActor) -> RiskActor) -> Harness {
         },
         OtrConfig::default(),
     ));
-    engine.with(|e| e.register_algo(ALGO));
+    engine.with(|e| {
+        e.register_algo_by(
+            &tantra_risk::OperatorId::service("test"),
+            ALGO,
+            chrono::Utc::now(),
+        )
+    });
     let (risk_tx, risk_rx) = mpsc::channel(16);
     let (exec_tx, mut exec_rx) = mpsc::channel::<ExecutionMsg>(16);
     let actor = configure(RiskActor::new(engine, risk_rx, exec_tx));
