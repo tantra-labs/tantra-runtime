@@ -637,15 +637,12 @@ impl RiskActor {
 
                 RiskMsg::HaltAlgo { algo_id, reason } => {
                     warn!(algo_id = %algo_id, reason = %reason, "Halting algo in RiskActor");
-                    match tantra_core::AlgoId::parse(algo_id.as_str()) {
-                        Ok(id) => {
-                            self.risk_engine
-                                .with(|e| e.halt_algo(&id, reason, Utc::now()));
-                        }
-                        Err(err) => {
-                            warn!(algo_id = %algo_id, error = %err, "Rejected halt for malformed algo id");
-                        }
-                    }
+                    // A halt is a safety action: it must go through even for an id that
+                    // would fail `AlgoId::parse` (e.g. a legacy id restored from a snapshot),
+                    // so the id is taken as is (risk gap 0012).
+                    let id = tantra_core::AlgoId::new(algo_id);
+                    self.risk_engine
+                        .with(|e| e.halt_algo(&id, reason, Utc::now()));
                 }
 
                 RiskMsg::ResumeAlgo { algo_id, operator } => {
