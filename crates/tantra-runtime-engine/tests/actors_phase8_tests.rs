@@ -87,6 +87,7 @@ async fn test_phase8_w3c_trace_context_propagation() {
     let trace_ctx = TraceContext::from_traceparent(traceparent).expect("Valid traceparent parse");
 
     let mut order_req = OrderRequest {
+        product: tantra_core::Product::Delivery,
         client_order_id: Uuid::from_u128(90).into(),
         client_id: Some("client_default".to_string()),
         correlation_id: Some(Uuid::new_v4()),
@@ -126,6 +127,7 @@ async fn test_phase8_position_sizing_actor_chaining() {
 
     // Send order to position sizing actor
     let order_req = OrderRequest {
+        product: tantra_core::Product::Delivery,
         client_order_id: Uuid::from_u128(129).into(),
         client_id: Some("client_default".to_string()),
         correlation_id: Some(Uuid::new_v4()),

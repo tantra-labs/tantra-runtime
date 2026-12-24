@@ -160,6 +160,7 @@ pub fn entry_client_id(bracket_id: &str) -> Uuid {
 /// [`SYNTHETIC_OCO_ALGO_ID`] (the dispatch path re-stamps the dispatcher's
 /// registered algo id).
 pub fn plan_to_entry_request(plan: &TradePlan, client_order_id: Uuid) -> OrderRequest {
+    // A `TradePlan` carries no product: Delivery from `with_id` (core plan 0009).
     OrderRequest::with_id(
         client_order_id,
         plan.instrument.clone(),

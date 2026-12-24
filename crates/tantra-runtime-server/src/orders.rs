@@ -910,6 +910,8 @@ pub(crate) async fn post_close_positions(
             base_len + idx
         );
         let req = OrdersRequest {
+            // The position carries no product: the close is Delivery (core plan 0009).
+            product: None,
             instrument_id: Some(instrument_id),
             side: Some(side.to_string()),
             order_type: Some("market".to_string()),
@@ -1110,6 +1112,7 @@ async fn gate_and_record(
                 TimeInForce::Day,
                 Utc::now(),
             )
+            .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))
             .with_status(OrderStatus::Submitted);
             // The key is stored before the order reaches the venue (plan 0018 B2).
             match claim_key(state, &account.owner, &order, None).await {
@@ -1156,6 +1159,7 @@ async fn gate_and_record(
                     TimeInForce::Day,
                     Utc::now(),
                 )
+                .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))
             });
             if let Some(order) = &record {
                 match claim_key(state, &account.owner, order, Some(&detail)).await {

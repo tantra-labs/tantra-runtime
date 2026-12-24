@@ -224,6 +224,7 @@ impl OrderIntent {
             algo_id,
         );
         request.tif = self.time_in_force;
+        // `OrderIntent` carries no product yet: Delivery from `with_id` (core plan 0009).
         Ok(request)
     }
 

@@ -103,6 +103,7 @@ async fn test_observability_tracing_and_prometheus_export() {
     drop(_a);
 
     let fill = FillReport {
+        product: tantra_core::Product::Delivery,
         fill_id: "FILL-777".to_string(),
         order_id: ack.order_id.clone(),
         client_order_id: req.client_order_id,
@@ -281,6 +282,7 @@ async fn test_actor_runtime_with_observability_and_audit() {
 
     // Send fill report to risk actor
     let fill = FillReport {
+        product: tantra_core::Product::Delivery,
         fill_id: "FILL-999".to_string(),
         order_id: placed_order_id,
         client_order_id: Uuid::from_u128(281).into(),

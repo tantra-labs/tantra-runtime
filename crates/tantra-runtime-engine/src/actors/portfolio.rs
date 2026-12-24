@@ -15,13 +15,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
-use tantra_core::{FillReport, InstrumentId, Money, OrderSide, Price};
-use tantra_ledger::journal::{
-    AccountCode, DoubleEntryLedger, LedgerError, ProductType, Transaction,
-};
+use tantra_core::{AccountId, FillReport, InstrumentId, Money, OrderSide, Price};
+use tantra_ledger::journal::{AccountCode, DoubleEntryLedger, LedgerError, Transaction};
 use tantra_ledger::portfolio::{
-    AccountState, CorporateAction, HeldPosition, Marks, PortfolioState,
-    PositionSide as PortfolioPositionSide, TaxSummary,
+    AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, PortfolioState,
+    PositionSide as PortfolioPositionSide, TaxLot, TaxSummary,
 };
 use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
@@ -62,6 +60,56 @@ type HistoryEntry = (
     Price,
     chrono::NaiveDate,
 );
+
+/// Mirror a fill into the account's FIFO tax-lot book, which corporate actions adjust. The
+/// position-level book (`apply_position_fill`) stays the source of the fill's position and
+/// PnL: the lot match's own change to the position is undone, and exhausted lots are dropped
+/// so they never resurrect a closed position.
+fn track_lots(account: &mut AccountState, fill: &FillReport) {
+    let held = account
+        .positions
+        .iter()
+        .find(|p| p.instrument == fill.instrument)
+        .cloned();
+    let matched = account.match_lots_with_remainder(&LotFill {
+        instrument: fill.instrument.clone(),
+        side: fill.side,
+        price: fill.price,
+        quantity: fill.quantity,
+        timestamp: fill.timestamp,
+    });
+    if let Some(held) = held {
+        if let Some(slot) = account
+            .positions
+            .iter_mut()
+            .find(|p| p.instrument == fill.instrument)
+        {
+            *slot = held;
+        }
+    }
+    account.lots.retain(|l| !l.is_exhausted());
+    let opened = matched.unmatched_quantity;
+    if opened.value() > Decimal::ZERO {
+        account.lots.push(TaxLot {
+            lot_id: format!("{}:{}", fill.client_order_id, fill.fill_id).into(),
+            account_id: AccountId::new("default"),
+            instrument: fill.instrument.clone(),
+            side: match fill.side {
+                OrderSide::Buy => PortfolioPositionSide::Long,
+                OrderSide::Sell => PortfolioPositionSide::Short,
+            },
+            entry_price: fill.price,
+            quantity: opened,
+            remaining_quantity: opened,
+            entry_date: fill
+                .timestamp
+                .with_timezone(&chrono::FixedOffset::east_opt(IST_OFFSET_SECS).expect("ist"))
+                .date_naive(),
+            created_at: fill.timestamp,
+            cost_basis: Money::notional(fill.price, opened, account.cash.currency()),
+        });
+    }
+}
 
 /// What a replayed fill contributes to today's losses.
 struct Replayed {
@@ -253,6 +301,7 @@ impl Book {
         account
             .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
             .map_err(|e| PortfolioError::Internal(e.to_string()))?;
+        track_lots(account, fill);
         let position_after = account
             .positions
             .iter()
@@ -348,9 +397,97 @@ impl Book {
                 let actions: Vec<CorporateAction> = serde_json::from_str(&row.payload_json)
                     .map_err(|e| PortfolioError::EventLog(format!("event {}: {e}", row.id)))?;
                 self.corporate_actions = actions;
+                // The event's own application time, else the latest replayed fill's IST date
+                // (no clock reaches a replayed book).
+                let as_of = row
+                    .applied_at
+                    .map(RiskEngine::trading_day)
+                    .or_else(|| self.latest_fill_date());
+                if let Some(as_of) = as_of {
+                    self.apply_actions_to_lots(as_of, row.archived)?;
+                }
             }
         }
         Ok(replayed)
+    }
+
+    /// The IST date of the latest fill the book holds, when it holds any.
+    fn latest_fill_date(&self) -> Option<NaiveDate> {
+        self.fills_history.back().map(|(_, _, _, _, _, date)| *date)
+    }
+
+    /// Apply the stored corporate actions to every account's lots as of `as_of` (core
+    /// ledger: each action applies once, tracked per account). A dividend an action accrues
+    /// adds to the account's cash and posts one balanced transaction per action and account
+    /// (`ca:{action_id}:{account}`, debit cash, credit `Income:Dividends`); an id already in
+    /// the journal or the archived ids is not posted again. `archived` (replay only) records
+    /// the id as rolled instead of posting. No cash-in-lieu: lots keep exact fractions.
+    fn apply_actions_to_lots(
+        &mut self,
+        as_of: NaiveDate,
+        archived: bool,
+    ) -> Result<(), PortfolioError> {
+        if self.corporate_actions.is_empty() {
+            return Ok(());
+        }
+        if !archived && self.journal_full() {
+            return Err(PortfolioError::JournalFull {
+                limit: self.journal_capacity,
+            });
+        }
+        let mut actions = self.corporate_actions.clone();
+        actions.sort_by_key(CorporateAction::ex_date);
+        let names: Vec<String> = self.portfolio.accounts.keys().cloned().collect();
+        for action in &actions {
+            for name in &names {
+                let Some(account) = self.portfolio.accounts.get_mut(name) else {
+                    continue;
+                };
+                let dividend =
+                    account.apply_corporate_actions_to_lots(std::slice::from_ref(action), as_of);
+                if dividend.amount().is_zero() {
+                    continue;
+                }
+                account.cash = account.cash.checked_add(dividend)?;
+                let id = format!("ca:{}:{name}", action.action_id());
+                if self.rolled_ids.contains(&id) || self.journaled_ids.contains(&id) {
+                    continue;
+                }
+                let ex_date = action.ex_date();
+                let at = ex_date
+                    .and_hms_opt(0, 0, 0)
+                    .map_or(DateTime::<Utc>::UNIX_EPOCH, |t| t.and_utc());
+                let debits = BTreeMap::from([(
+                    AccountCode::new(AccountCode::CASH_AT_BROKER),
+                    dividend.amount(),
+                )]);
+                let credits = BTreeMap::from([(
+                    AccountCode::new(AccountCode::INCOME_DIVIDENDS),
+                    dividend.amount(),
+                )]);
+                let tx = Transaction::try_new(
+                    id.clone(),
+                    at,
+                    debits,
+                    credits,
+                    format!("Dividend {} {ex_date}", action.instrument()),
+                )
+                .map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
+                if archived {
+                    self.record_rolled(id);
+                } else {
+                    self.journal.post(tx).map_err(|e| match e {
+                        LedgerError::DuplicateEntry(_) => PortfolioError::DuplicateFill(id.clone()),
+                        LedgerError::CapacityExceeded { limit } => {
+                            PortfolioError::JournalFull { limit }
+                        }
+                        other => PortfolioError::LedgerError(other.to_string()),
+                    })?;
+                    self.journaled_ids.insert(id);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Build the balanced double-entry transaction for a fill, and the fee it books.
@@ -366,8 +503,8 @@ impl Book {
         fill: &FillReport,
         realized: Decimal,
     ) -> Result<(Transaction, Decimal), PortfolioError> {
-        // Holdings stay Delivery until the product type is known (gap 0058 d).
-        let holdings = AccountCode::holdings_for(ProductType::Delivery);
+        // Holdings are booked per the fill's product (core plan 0009).
+        let holdings = AccountCode::holdings_for_product(fill.product);
         let cash = AccountCode::new(AccountCode::CASH_AT_BROKER);
         let income = AccountCode::new(AccountCode::INCOME_REALIZED_PNL);
         let notional = fill.price.value() * fill.quantity.value();
@@ -653,6 +790,21 @@ impl PortfolioActor {
         }
     }
 
+    /// Apply the stored corporate actions to the lots as of today's IST date by the actor's
+    /// clock; without a clock, as of the latest fill's IST date. A failure is logged and the
+    /// next call (the day-end rollover) retries: the ledger applies each action once.
+    pub fn apply_actions_to_lots_now(&mut self) {
+        let as_of = self
+            .loss_reporter
+            .as_ref()
+            .map(|(r, _)| r.today())
+            .or_else(|| self.book.latest_fill_date());
+        let Some(as_of) = as_of else { return };
+        if let Err(e) = self.book.apply_actions_to_lots(as_of, false) {
+            error!(error = %e, "applying corporate actions to lots failed; retried at the next rollover");
+        }
+    }
+
     /// The journal of the current period.
     pub fn journal(&self) -> &DoubleEntryLedger {
         &self.book.journal
@@ -715,6 +867,9 @@ impl PortfolioActor {
                     let _ = reply_to.send(result);
                 }
                 PortfolioMsg::RolloverJournal { as_of, reply_to } => {
+                    // Corporate actions whose ex-date has arrived apply to the lots before the
+                    // day's journal is archived (a dividend then lands in that journal).
+                    self.apply_actions_to_lots_now();
                     let result = self.rollover_journal(as_of).await;
                     let _ = reply_to.send(result);
                 }
@@ -896,6 +1051,7 @@ impl PortfolioActor {
     ) -> Result<(), PortfolioError> {
         if self.events.is_none() {
             self.book.corporate_actions = actions;
+            self.apply_actions_to_lots_now();
             return Ok(());
         }
         if self.stale {
@@ -920,6 +1076,7 @@ impl PortfolioActor {
             Ok(id) => {
                 self.book.corporate_actions = actions;
                 self.last_event_id = id;
+                self.apply_actions_to_lots_now();
                 Ok(())
             }
             Err(e) => {

@@ -85,6 +85,7 @@ async fn test_sqlite_sebi_audit_ledger_lifecycle() {
 
     // 6. Record Fill
     let fill = FillReport {
+        product: tantra_core::Product::Delivery,
         fill_id: "FILL-111".to_string(),
         order_id: ack.order_id.clone(),
         client_order_id: req.client_order_id,

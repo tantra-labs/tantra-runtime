@@ -405,6 +405,7 @@ impl ExecGateway {
         let order_type = order.order_type();
         let quantity = order.quantity();
         let tif = order.time_in_force();
+        let product = order.product();
         let created_at = order.created_at();
         let client_order_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, ledger_id.as_bytes());
         let core_type = match order_type {
@@ -434,6 +435,7 @@ impl ExecGateway {
         );
         // The canonical TIF is `Day | Ioc | Gtc`; the row's own `Day`/`Gtc` both read as a Day
         // order on the exchange (GTD expiry is not modeled by the wire yet).
+        request.product = product;
         request.tif = match tif {
             TimeInForce::Ioc => TimeInForce::Ioc,
             TimeInForce::Day | TimeInForce::Gtc => TimeInForce::Day,
@@ -606,6 +608,7 @@ impl ExecGateway {
             // instrument + square-off time, so replaying the same tape mints the same closes
             // byte-for-byte (plan 0005 D5 keeps the daemon deterministic).
             let key = format!("mis-close-{instrument}-{at}");
+            // The exchange position carries no product, so the close is Delivery (core plan 0009).
             let request = OrderRequest::with_id(
                 uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, key.as_bytes()),
                 instrument,

@@ -93,6 +93,7 @@ async fn test_sqlx_position_repository_ddd() {
 
     // Match lots on closing sell
     let fill = FillReport {
+        product: tantra_core::Product::Delivery,
         fill_id: "TRADE_1".to_string(),
         order_id: "ORD_1".to_string(),
         client_order_id: uuid::Uuid::from_u128(2).into(),

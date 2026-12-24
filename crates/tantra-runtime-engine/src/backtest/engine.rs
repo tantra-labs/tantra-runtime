@@ -1235,6 +1235,7 @@ impl<S: Strategy> BacktestEngine<S> {
         let fee = Money::new(fees.total(), currency);
 
         let fill_report = FillReport {
+            product: order.product,
             fill_id: fill_id.clone(),
             order_id: order.tag.clone().unwrap_or_default(),
             client_order_id: order.client_order_id,
@@ -1534,7 +1535,8 @@ impl<S: Strategy> BacktestEngine<S> {
                 OrderType::Market,
                 Quantity::try_new(quantity.abs()).expect("positive close qty"),
                 "mis_square_off",
-            );
+            )
+            .with_product(to_settlement_product(self.product_type));
             // Bypasses the strategy's own RiskEngine gate: this is the
             // broker forcing the close, not the strategy choosing to trade.
             self.execute_order(closing_order, timestamp)?;

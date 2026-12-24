@@ -84,6 +84,7 @@ async fn test_concurrent_persistence_transactions_under_load() {
 
             // 4. Record Fill
             let fill = FillReport {
+                product: tantra_core::Product::Delivery,
                 fill_id: format!("FILL-LOAD-{}", i),
                 order_id: format!("BRK-ORD-{}", i),
                 client_order_id: req.client_order_id,

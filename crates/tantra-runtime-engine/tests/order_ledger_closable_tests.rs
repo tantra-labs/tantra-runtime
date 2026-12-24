@@ -148,3 +148,18 @@ async fn clones_share_one_submission_lock() {
     drop(guard);
     let _second = clone.submission_guard().await;
 }
+
+#[test]
+fn a_stored_order_keeps_its_product_and_an_old_row_reads_as_delivery() {
+    let order = row("p1", OrderSide::Buy, dec!(1), OrderStatus::Submitted)
+        .with_product(tantra_core::Product::Intraday);
+    let json = order.to_stored_json().unwrap();
+    let back = Order::from_stored_json(&json).unwrap();
+    assert_eq!(back.product(), tantra_core::Product::Intraday);
+
+    // A row stored before schema v23 has no `product` key.
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    value.as_object_mut().unwrap().remove("product");
+    let old = Order::from_stored_json(&value.to_string()).unwrap();
+    assert_eq!(old.product(), tantra_core::Product::Delivery);
+}

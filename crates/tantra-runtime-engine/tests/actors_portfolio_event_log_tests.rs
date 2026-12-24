@@ -543,3 +543,38 @@ async fn run_after_rebuild_does_not_read_the_log_again() {
     tx.send(PortfolioMsg::Shutdown).await.unwrap();
     assert_eq!(task.await.unwrap(), ActorStatus::Stopped);
 }
+
+#[tokio::test]
+async fn a_split_applies_once_across_set_replay_and_rollover() {
+    let db = db().await;
+    let (mut a, _ta) = actor(&db, SCOPE, 100);
+    a.process_fill_logged(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .await
+        .unwrap();
+    // No clock: a fill two days later makes the ex-date of the 16th "today".
+    let mut later = fill_for(2, "TCS", OrderSide::Buy, 1, "10.00");
+    later.timestamp = ts(200_000);
+    a.process_fill_logged(&later).await.unwrap();
+    a.apply_corporate_actions(vec![CorporateAction::Split {
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        ratio_numerator: 2,
+        ratio_denominator: 1,
+        ex_date: NaiveDate::from_ymd_opt(2027, 1, 16).unwrap(),
+    }])
+    .await
+    .unwrap();
+    a.apply_actions_to_lots_now();
+
+    // Replay the log into a rebuilt actor: the lots hold the split once.
+    let (mut b, _tb) = actor(&db, SCOPE, 100);
+    b.rebuild().await.unwrap();
+    b.apply_actions_to_lots_now();
+    let mut probe = fill_for(3, "TCS", OrderSide::Buy, 1, "10.00");
+    probe.timestamp = ts(200_001);
+    let update = b.process_fill_logged(&probe).await.unwrap();
+    let reliance = update.positions["default"]
+        .iter()
+        .find(|p| p.instrument == InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap())
+        .unwrap();
+    assert_eq!(reliance.quantity.value(), Decimal::from(20));
+}

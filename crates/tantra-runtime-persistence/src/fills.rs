@@ -441,6 +441,8 @@ fn to_fill_report(row: PersistedFill, account: &str) -> Result<FillReport, FillS
         account,
     );
     report.client_id = Some(account.to_string());
+    // The fills table has no product column, so a reloaded fill keeps the
+    // `FillReport::new` default (Delivery); core plan 0009 (product persistence is a follow-up).
     if let Ok(b) = serde_json::from_str::<FeeBreakdown>(&row.fee_breakdown_json) {
         if let Ok(total) = b.total() {
             report.fee = total;

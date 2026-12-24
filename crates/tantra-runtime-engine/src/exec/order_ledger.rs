@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::rust_decimal::prelude::ToPrimitive;
-use tantra_core::{InstrumentId, OrderSide, TimeInForce};
+use tantra_core::{InstrumentId, OrderSide, Product, TimeInForce};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 /// Order idempotency key — a plain `String` since `tantra_runtime_api::OrderId` was removed in
@@ -118,6 +118,8 @@ pub struct Order {
     price: Option<Decimal>,
     #[serde(skip)]
     tif: TimeInForce,
+    #[serde(skip, default = "Product::legacy_default")]
+    product: Product,
     created_at: DateTime<Utc>,
     status: OrderStatus,
     filled_qty: Decimal,
@@ -149,6 +151,7 @@ impl Order {
             quantity,
             price,
             tif,
+            product: Product::Delivery,
             created_at,
             status: OrderStatus::Initialized,
             filled_qty: Decimal::ZERO,
@@ -196,6 +199,17 @@ impl Order {
     /// Time in force.
     pub fn time_in_force(&self) -> TimeInForce {
         self.tif
+    }
+
+    /// The product the order is held under (core plan 0009).
+    pub fn product(&self) -> Product {
+        self.product
+    }
+
+    /// Returns `self` held under `product`.
+    pub fn with_product(mut self, product: Product) -> Self {
+        self.product = product;
+        self
     }
 
     /// The row's current lifecycle status.
@@ -266,6 +280,9 @@ struct StoredOrder {
     quantity: Decimal,
     price: Option<Decimal>,
     tif: TimeInForce,
+    /// Rows stored before schema v23 carry no product: they read as delivery.
+    #[serde(default = "Product::legacy_default")]
+    product: Product,
     created_at: DateTime<Utc>,
     status: OrderStatus,
     filled_qty: Decimal,
@@ -288,6 +305,7 @@ impl Order {
             quantity: self.quantity,
             price: self.price,
             tif: self.tif,
+            product: self.product,
             created_at: self.created_at,
             status: self.status,
             filled_qty: self.filled_qty,
@@ -311,6 +329,7 @@ impl Order {
             quantity: s.quantity,
             price: s.price,
             tif: s.tif,
+            product: s.product,
             created_at: s.created_at,
             status: s.status,
             filled_qty: s.filled_qty,

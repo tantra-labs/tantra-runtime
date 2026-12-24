@@ -266,6 +266,10 @@ pub struct OrdersRequest {
     /// no-op that returns the first row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_order_id: Option<String>,
+    /// Product the order is held under (delivery, intraday, normal, mtf, cover_order,
+    /// bracket_order); defaults to delivery. Orders and fills carry it (core plan 0009).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<tantra_core::Product>,
 }
 
 /// Maximum placements in one `POST /orders/basket`.

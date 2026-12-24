@@ -6,9 +6,11 @@ use rust_decimal::Decimal;
 use std::str::FromStr;
 use tantra_core::uuid::Uuid;
 use tantra_core::{
-    Currency, Exchange, FeeBreakdown, FillReport, InstrumentId, Money, OrderSide, Price, Quantity,
+    Currency, Exchange, FeeBreakdown, FillReport, InstrumentId, Money, OrderSide, Price, Product,
+    Quantity,
 };
 use tantra_ledger::journal::{AccountCode, LedgerSnapshot, ProductType};
+use tantra_ledger::portfolio::CorporateAction;
 use tantra_runtime_engine::actors::PortfolioActor;
 use tantra_runtime_engine::actors::messages::{PortfolioError, PortfolioMsg};
 use tantra_runtime_persistence::{ArchiveKind, Database, DayEndArchiveStore, migrate};
@@ -501,4 +503,159 @@ fn a_fee_that_cannot_be_booked_never_refuses_the_fill() {
     assert_eq!(a.process_fill(&mixed).unwrap().fees, Money::inr(d("25")));
     assert_eq!(expense(&a, AccountCode::EXPENSES_FEES_UNITEMIZED), d("25"));
     assert_eq!(a.journal().verify_accounting_identity(), Ok(()));
+}
+
+// ---- core plan 0009: holdings are booked by the fill's product ----
+
+fn product_fill(n: u128, side: OrderSide, qty: u64, px: &str, product: Product) -> FillReport {
+    fill(n, side, qty, px).with_product(product)
+}
+
+#[test]
+fn an_intraday_fill_posts_to_the_intraday_holdings_account() {
+    let mut a = actor();
+    a.process_fill(&product_fill(
+        1,
+        OrderSide::Buy,
+        10,
+        "100.00",
+        Product::Intraday,
+    ))
+    .unwrap();
+    let j = a.journal();
+    let intraday = AccountCode::new("Assets:Holdings:EquityIntraday");
+    assert_eq!(j.net_debit_balance(&intraday), d("1000"));
+    assert_eq!(j.net_debit_balance(&holdings()), Decimal::ZERO);
+}
+
+#[test]
+fn a_normal_fill_posts_to_the_carryforward_holdings_account() {
+    let mut a = actor();
+    a.process_fill(&product_fill(
+        1,
+        OrderSide::Buy,
+        10,
+        "100.00",
+        Product::Normal,
+    ))
+    .unwrap();
+    let carry = AccountCode::new("Assets:Holdings:Carryforward");
+    assert_eq!(a.journal().net_debit_balance(&carry), d("1000"));
+    assert_eq!(a.journal().net_debit_balance(&holdings()), Decimal::ZERO);
+}
+
+#[test]
+fn open_and_close_in_one_product_nets_its_account_to_zero() {
+    for (product, code) in [
+        (Product::Intraday, "Assets:Holdings:EquityIntraday"),
+        (Product::Normal, "Assets:Holdings:Carryforward"),
+        (Product::Delivery, "Assets:Holdings:EquityDelivery"),
+    ] {
+        let mut a = actor();
+        a.process_fill(&product_fill(1, OrderSide::Buy, 10, "100.00", product))
+            .unwrap();
+        a.process_fill(&product_fill(2, OrderSide::Sell, 10, "120.00", product))
+            .unwrap();
+        let j = a.journal();
+        assert_eq!(j.net_debit_balance(&AccountCode::new(code)), Decimal::ZERO);
+        assert!(j.verify_double_entry_balance());
+    }
+}
+
+// ---- gap 0058: corporate actions apply to the lots once ----
+
+fn quantity_of(
+    update: &tantra_runtime_engine::actors::messages::PortfolioUpdate,
+    name: &str,
+) -> Decimal {
+    update
+        .positions
+        .get("default")
+        .and_then(|ps| ps.iter().find(|p| p.instrument == sym(name)))
+        .map_or(Decimal::ZERO, |p| p.quantity.value())
+}
+
+fn ex_date() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2027, 1, 16).unwrap()
+}
+
+/// A fill two days after the lot was opened: the actor (no clock) takes this fill's date as
+/// "today", so an ex-date of the 16th has arrived.
+fn later_fill(n: u128) -> FillReport {
+    let mut f = fill_for(&format!("L{n}"), n, "TCS", OrderSide::Buy, 1, "10.00");
+    f.timestamp = ts(200_000 + n as i64);
+    f
+}
+
+#[tokio::test]
+async fn a_split_applies_to_the_lots_exactly_once() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    a.process_fill(&later_fill(2)).unwrap();
+    let split = vec![CorporateAction::Split {
+        instrument: sym("RELIANCE"),
+        ratio_numerator: 2,
+        ratio_denominator: 1,
+        ex_date: ex_date(),
+    }];
+    a.apply_corporate_actions(split.clone()).await.unwrap();
+    // Set again and run the rollover hook again: each is a no-op for an applied action.
+    a.apply_corporate_actions(split).await.unwrap();
+    a.apply_actions_to_lots_now();
+    let update = a.process_fill(&later_fill(3)).unwrap();
+    assert_eq!(quantity_of(&update, "RELIANCE"), d("20"));
+}
+
+#[tokio::test]
+async fn a_demerger_applies_to_the_lots_exactly_once() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    a.process_fill(&later_fill(2)).unwrap();
+    let demerger = vec![CorporateAction::Demerger {
+        instrument: sym("RELIANCE"),
+        new_instrument: sym("JIOFIN"),
+        allocation_numerator: 1,
+        allocation_denominator: 1,
+        cost_basis_allocation_pct: d("20"),
+        ex_date: ex_date(),
+    }];
+    a.apply_corporate_actions(demerger.clone()).await.unwrap();
+    a.apply_corporate_actions(demerger).await.unwrap();
+    a.apply_actions_to_lots_now();
+    let update = a.process_fill(&later_fill(3)).unwrap();
+    assert_eq!(quantity_of(&update, "RELIANCE"), d("10"));
+    assert_eq!(quantity_of(&update, "JIOFIN"), d("10"));
+}
+
+#[tokio::test]
+async fn a_dividend_posts_once_to_cash_and_income() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    let before = a.process_fill(&later_fill(2)).unwrap().cash;
+    let dividend = vec![CorporateAction::Dividend {
+        instrument: sym("RELIANCE"),
+        amount_per_share: Money::inr(d("3")),
+        ex_date: ex_date(),
+        record_date: ex_date(),
+        payment_date: ex_date(),
+    }];
+    a.apply_corporate_actions(dividend.clone()).await.unwrap();
+    a.apply_corporate_actions(dividend).await.unwrap();
+    a.apply_actions_to_lots_now();
+    let after = a.process_fill(&later_fill(3)).unwrap().cash;
+    // 10 shares x 3, once (the account cash moves only by dividends here).
+    assert_eq!(after.amount() - before.amount(), d("30"));
+    let j = a.journal();
+    let income = AccountCode::new(AccountCode::INCOME_DIVIDENDS);
+    assert_eq!(j.net_debit_balance(&income), d("-30"));
+    assert!(j.verify_double_entry_balance());
+    let dividends = j
+        .transactions()
+        .iter()
+        .filter(|t| t.id().starts_with("ca:"))
+        .count();
+    assert_eq!(dividends, 1);
 }
