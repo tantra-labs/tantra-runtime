@@ -16,10 +16,10 @@ use tantra_core::rust_decimal::Decimal;
 use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_market_compute::finance::studies::pipeline::{
-    ElephantFootprintExtractor, ElephantFootprintSignalFilter, ElephantZonesExtractor,
-    EntrySignalPrimitive, ExpiryHorizon as DomainHorizon, HedgeOverlayPolicy,
-    HedgeRecommendation as DomainHedge, HedgeStructureKind as DomainStructure, HedgeSynthesisInput,
-    HedgeSynthesizer, LoopEvalRequest, Orb15Extractor, OrbBreakoutEntryFilter,
+    ElephantClub1mExtractor, ElephantFootprintExtractor, ElephantFootprintSignalFilter,
+    ElephantZonesExtractor, EntrySignalPrimitive, ExpiryHorizon as DomainHorizon,
+    HedgeOverlayPolicy, HedgeRecommendation as DomainHedge, HedgeStructureKind as DomainStructure,
+    HedgeSynthesisInput, HedgeSynthesizer, LoopEvalRequest, Orb15Extractor, OrbBreakoutEntryFilter,
     OuterBufferStopPolicy, ParameterSweepRequest, ParameterSweepRunner,
     SessionPreset as DomainSessionPreset, SignalDirection, SplitArtifactGuard,
     StandardIndicatorEvaluator, StopExitPolicy, StopPolicyMode, StrategyLoopKernel,
@@ -432,6 +432,8 @@ impl RuntimeStrategyRunner {
                     ask: c.ask.map(|p| p.value()),
                     last_price: c.last_price.map(|p| p.value()),
                     open_interest: c.open_interest.map(|q| q.value()),
+                    open_interest_change: None,
+                    gamma: None,
                 })
                 .collect(),
             Err(_) => Vec::new(),
@@ -460,13 +462,41 @@ impl RuntimeStrategyRunner {
         strategy: &str,
         sl_buffer_atr: Decimal,
     ) -> Result<RunnerPrimitives, String> {
-        match strategy.trim().to_ascii_lowercase().as_str() {
+        Self::resolve_runner_primitives_with_anchor_1m(strategy, sl_buffer_atr, Vec::new())
+    }
+
+    fn resolve_runner_primitives_with_anchor_1m(
+        strategy: &str,
+        sl_buffer_atr: Decimal,
+        anchor_bars_1m: Vec<StudyBar>,
+    ) -> Result<RunnerPrimitives, String> {
+        let norm = strategy.trim().to_ascii_lowercase();
+        match norm.as_str() {
             "elephant_edge_v4" | "elephant_edge_v3" | "elephant_edge" | "elephant_footprint"
             | "ee" | "ee+" | "ee_plus" => Ok((
                 "elephant_edge_v3",
                 Box::new(ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr)),
                 Box::new(ElephantFootprintSignalFilter::default()),
             )),
+            "elephant_club_1m"
+            | "elephant_club"
+            | "ee_club_1m"
+            | "elephant_club_ore"
+            | "elephant_club_percentile"
+            | "elephant_club_pdhl" => {
+                let ext = match norm.as_str() {
+                    "elephant_club_percentile" => ElephantClub1mExtractor::percentile_1m(20),
+                    "elephant_club_pdhl" => ElephantClub1mExtractor::pdhl_1m(),
+                    _ => ElephantClub1mExtractor::ore_1m(),
+                }
+                .with_sl_buffer_atr(sl_buffer_atr)
+                .with_anchor_bars_1m(anchor_bars_1m);
+                Ok((
+                    "elephant_edge_v3",
+                    Box::new(ext),
+                    Box::new(ElephantFootprintSignalFilter::default()),
+                ))
+            }
             "orb_15" | "orb15" | "opening_range_breakout" | "turtle_breakout" => Ok((
                 "orb_15",
                 Box::new(Orb15Extractor {
@@ -538,8 +568,25 @@ impl StrategyRunner for RuntimeStrategyRunner {
             .unwrap_or_else(|| Decimal::from(3))
             .clamp(Decimal::ONE, Decimal::from(20));
 
+        let anchor_bars_1m = if strategy
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("elephant_club")
+            && tf_minutes.is_some_and(|m| m > 1)
+        {
+            self.load_intraday_bars(&canonical_id, 1, asset_class)
+                .await
+                .map(|(b, _)| b)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let (canonical_strategy, zone_extractor, entry_filter) =
-            Self::resolve_runner_primitives(strategy, sl_buffer_atr)?;
+            Self::resolve_runner_primitives_with_anchor_1m(
+                strategy,
+                sl_buffer_atr,
+                anchor_bars_1m,
+            )?;
         let calendar = self.calendar();
         let stop_mode = if sl_buffer_atr.is_zero() {
             StopPolicyMode::BandOuterEdge
@@ -568,6 +615,8 @@ impl StrategyRunner for RuntimeStrategyRunner {
             },
             spread_cost: SpreadCostConfig::default(),
             live_chain,
+            option_chain_history: Vec::new(),
+            option_chain_filter: Default::default(),
         };
 
         let report = StrategyLoopKernel::evaluate(
@@ -657,6 +706,8 @@ impl StrategyRunner for RuntimeStrategyRunner {
             expiry_horizon: DomainHorizon::Weekly,
             spread_cost: SpreadCostConfig::default(),
             live_chain,
+            option_chain_history: Vec::new(),
+            option_chain_filter: Default::default(),
         };
 
         let baseline = StrategyLoopKernel::evaluate(
@@ -798,6 +849,8 @@ impl StrategyRunner for RuntimeStrategyRunner {
             expiry_horizon: DomainHorizon::Weekly,
             spread_cost: SpreadCostConfig::default(),
             live_chain: live_chain.clone(),
+            option_chain_history: Vec::new(),
+            option_chain_filter: Default::default(),
         };
 
         let report = StrategyLoopKernel::evaluate(

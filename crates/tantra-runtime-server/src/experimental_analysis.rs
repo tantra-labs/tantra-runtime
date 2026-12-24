@@ -1975,6 +1975,8 @@ pub(crate) async fn post_options_overlay(
                 ask: c.ask.map(|p| p.value()),
                 last_price: c.last_price.map(|p| p.value()),
                 open_interest: c.open_interest.map(|q| q.value()),
+                open_interest_change: None,
+                gamma: None,
             })
             .collect(),
         Err(_) => Vec::new(),

@@ -879,6 +879,18 @@ pub struct StrategyLoopRequest {
     /// Optional cap on returned chart bars (default `300`, clamped `20..=1500`); KPIs still use full date range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_chart_bars: Option<usize>,
+    /// Optional override enabling/disabling Plus-2 breakout entries on Elephant Footprint / Club 1m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_plus_two_breakouts: Option<bool>,
+    /// Optional ADX minimum trend threshold (`0..=60`, default `22`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend_adx_min: Option<Decimal>,
+    /// Optional minimum opposing-zone/OI-wall reward-to-risk ratio (`0..=10`, default `1.35`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_opposing_rr: Option<Decimal>,
+    /// Use past/live option-chain OI-wall & PCR/ΔOI filters when chain data exists (defaults to `true`; auto-skips on instruments without an option chain).
+    #[serde(default = "default_true")]
+    pub use_option_chain: bool,
 }
 
 /// Response for `POST /api/v2/studies/strategy-loop/evaluate`.

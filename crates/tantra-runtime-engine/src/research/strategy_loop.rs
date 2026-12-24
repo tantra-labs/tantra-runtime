@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use tantra_core::rust_decimal::Decimal;
 use tantra_market_compute::finance::studies::SpreadCostConfig;
 use tantra_market_compute::finance::studies::pipeline::{
-    ElephantFootprintExtractor, ElephantFootprintSignalFilter, ElephantZonesExtractor, EntrySignal,
-    EntrySignalPrimitive, IndicatorPrimitive, IndicatorSpec, Orb15Extractor,
-    OrbBreakoutEntryFilter, OuterBufferStopPolicy, PenetrationDistribution, RejectionWickFilter,
-    SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
+    ElephantClub1mExtractor, ElephantFootprintExtractor, ElephantFootprintSignalFilter,
+    ElephantZonesExtractor, EntrySignal, EntrySignalPrimitive, IndicatorPrimitive, IndicatorSpec,
+    Orb15Extractor, OrbBreakoutEntryFilter, OuterBufferStopPolicy, PenetrationDistribution,
+    RejectionWickFilter, SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
     StandardIndicatorEvaluator, StopComparisonRow, StopPolicyMode, StrategyKpis, StudyBar,
     ZoneExtractionOutput, ZoneExtractor, ZoneTouchEntryFilter,
 };
@@ -33,6 +33,27 @@ pub struct StrategyPipeline {
     pub default_session_preset: DomainSessionPreset,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ElephantFilterOverrides {
+    pub enable_plus_two_breakouts: Option<bool>,
+    pub trend_adx_min: Option<Decimal>,
+    pub min_opposing_rr: Option<Decimal>,
+}
+
+fn build_footprint_filter(overrides: ElephantFilterOverrides) -> ElephantFootprintSignalFilter {
+    let mut filter = ElephantFootprintSignalFilter::default();
+    if let Some(p2) = overrides.enable_plus_two_breakouts {
+        filter.enable_plus_two_breakouts = p2;
+    }
+    if let Some(adx) = overrides.trend_adx_min {
+        filter.trend_adx_min = adx;
+    }
+    if let Some(rr) = overrides.min_opposing_rr {
+        filter.min_opposing_rr = rr;
+    }
+    filter
+}
+
 pub fn build_strategy_pipeline(
     strategy_id: &str,
     entry_mode: LoopEntryTriggerMode,
@@ -40,6 +61,50 @@ pub fn build_strategy_pipeline(
     timeframe: LoopTimeframe,
     asset_class: StudyAssetClass,
     session_override: Option<LoopSessionPreset>,
+) -> Result<StrategyPipeline, ErrorDetail> {
+    build_strategy_pipeline_with_options(
+        strategy_id,
+        entry_mode,
+        sl_buffer_atr,
+        timeframe,
+        asset_class,
+        session_override,
+        Vec::new(),
+        ElephantFilterOverrides::default(),
+    )
+}
+
+pub fn build_strategy_pipeline_with_anchor_1m(
+    strategy_id: &str,
+    entry_mode: LoopEntryTriggerMode,
+    sl_buffer_atr: Decimal,
+    timeframe: LoopTimeframe,
+    asset_class: StudyAssetClass,
+    session_override: Option<LoopSessionPreset>,
+    anchor_bars_1m: Vec<StudyBar>,
+) -> Result<StrategyPipeline, ErrorDetail> {
+    build_strategy_pipeline_with_options(
+        strategy_id,
+        entry_mode,
+        sl_buffer_atr,
+        timeframe,
+        asset_class,
+        session_override,
+        anchor_bars_1m,
+        ElephantFilterOverrides::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_strategy_pipeline_with_options(
+    strategy_id: &str,
+    entry_mode: LoopEntryTriggerMode,
+    sl_buffer_atr: Decimal,
+    timeframe: LoopTimeframe,
+    asset_class: StudyAssetClass,
+    session_override: Option<LoopSessionPreset>,
+    anchor_bars_1m: Vec<StudyBar>,
+    filter_overrides: ElephantFilterOverrides,
 ) -> Result<StrategyPipeline, ErrorDetail> {
     let norm = strategy_id.trim().to_ascii_lowercase();
     let default_preset = match session_override {
@@ -92,12 +157,38 @@ pub fn build_strategy_pipeline(
                     Box::new(
                         ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
                     ),
-                    Box::new(ElephantFootprintSignalFilter::default()),
+                    Box::new(build_footprint_filter(filter_overrides)),
                 ),
             };
             Ok(StrategyPipeline {
                 canonical_strategy_id: "elephant_edge_v3",
                 zone_extractor,
+                entry_filter,
+                default_session_preset: default_preset,
+            })
+        }
+        "elephant_club_1m"
+        | "elephant_club"
+        | "ee_club_1m"
+        | "elephant_club_ore"
+        | "elephant_club_percentile"
+        | "elephant_club_pdhl" => {
+            let base = match norm.as_str() {
+                "elephant_club_percentile" => ElephantClub1mExtractor::percentile_1m(20),
+                "elephant_club_pdhl" => ElephantClub1mExtractor::pdhl_1m(),
+                _ => ElephantClub1mExtractor::ore_1m(),
+            }
+            .with_sl_buffer_atr(sl_buffer_atr)
+            .with_anchor_bars_1m(anchor_bars_1m);
+            let entry_filter: Box<dyn EntrySignalPrimitive> = match entry_mode {
+                LoopEntryTriggerMode::ZoneTouchClose => Box::new(ZoneTouchEntryFilter),
+                LoopEntryTriggerMode::RejectionWick => Box::new(RejectionWickFilter::default()),
+                LoopEntryTriggerMode::OrbBreakout => Box::new(OrbBreakoutEntryFilter),
+                LoopEntryTriggerMode::Auto => Box::new(build_footprint_filter(filter_overrides)),
+            };
+            Ok(StrategyPipeline {
+                canonical_strategy_id: "elephant_edge_v3",
+                zone_extractor: Box::new(base),
                 entry_filter,
                 default_session_preset: default_preset,
             })
@@ -254,6 +345,25 @@ pub fn validate_loop_params(req: &StrategyLoopRequest) -> Result<ValidatedLoopPa
     }
 
     let max_chart_bars = req.max_chart_bars.unwrap_or(300).clamp(20, 1500);
+
+    if let Some(adx) = req.trend_adx_min
+        && (adx < Decimal::ZERO || adx > Decimal::from(60))
+    {
+        return Err(invalid_field(
+            "trend_adx_min",
+            "out_of_range",
+            "trend_adx_min must be between 0 and 60",
+        ));
+    }
+    if let Some(rr) = req.min_opposing_rr
+        && (rr < Decimal::ZERO || rr > Decimal::from(10))
+    {
+        return Err(invalid_field(
+            "min_opposing_rr",
+            "out_of_range",
+            "min_opposing_rr must be between 0 and 10",
+        ));
+    }
 
     Ok(ValidatedLoopParams {
         sl_buffer_atr,

@@ -21,10 +21,10 @@ use tantra_agent_core::strategy_loop::{
 use tantra_core::InstrumentId;
 use tantra_core::rust_decimal::Decimal;
 use tantra_market_compute::finance::studies::pipeline::{
-    HedgeOverlayPolicy, HedgeSynthesisInput, HedgeSynthesizer, LoopEvalReport, LoopEvalRequest,
-    OuterBufferStopPolicy, ParameterSweepRequest, ParameterSweepRunner, SplitArtifactGuard,
-    StopExitPolicy, StopPolicyMode, StrategyLoopKernel, StrategyParameterBounds, StudyBar,
-    SweepCandidateResult,
+    DatedOptionChainSnapshot, HedgeOverlayPolicy, HedgeSynthesisInput, HedgeSynthesizer,
+    LoopEvalReport, LoopEvalRequest, OptionChainFilterConfig, OuterBufferStopPolicy,
+    ParameterSweepRequest, ParameterSweepRunner, SplitArtifactGuard, StopExitPolicy,
+    StopPolicyMode, StrategyLoopKernel, StrategyParameterBounds, StudyBar, SweepCandidateResult,
 };
 use tantra_market_compute::finance::studies::{
     LiveOptionStrikeQuote, SpreadCostConfig, StudyError,
@@ -32,9 +32,10 @@ use tantra_market_compute::finance::studies::{
 use tantra_market_store::{ChainReader as _, InstrumentChainReader};
 use tantra_runtime_api::{
     ErrorCode, ErrorDetail, ExpiryHedgeRequest, ExpiryHedgeResponse, HedgeRecommendationDto,
-    LoopEntryTriggerMode, LoopExpiryHorizon, LoopPipelineSpecDto, LoopSessionSnapshotSummaryDto,
-    LoopStopPolicyMode, LoopTimeframe, StopComparisonSummaryDto, StrategyLoopRequest,
-    StrategyLoopResponse, StrategySweepRequest, StrategySweepResponse, SweepCandidateResultDto,
+    LoopEntryTriggerMode, LoopExpiryHorizon, LoopPipelineSpecDto, LoopSessionPreset,
+    LoopSessionSnapshotSummaryDto, LoopStopPolicyMode, LoopTimeframe, StopComparisonSummaryDto,
+    StrategyLoopRequest, StrategyLoopResponse, StrategySweepRequest, StrategySweepResponse,
+    StudyAssetClass, SweepCandidateResultDto,
 };
 use tantra_runtime_engine::backtest::NseTradingCalendar;
 
@@ -134,6 +135,129 @@ async fn load_study_bars_for_timeframe(
     Ok(bars)
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn resolve_pipeline_with_optional_1m(
+    state: &AppState,
+    canonical_id: &InstrumentId,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    strategy_id: &str,
+    entry_mode: LoopEntryTriggerMode,
+    sl_buffer_atr: Decimal,
+    timeframe: LoopTimeframe,
+    asset_class: StudyAssetClass,
+    session_preset: Option<LoopSessionPreset>,
+    filter_overrides: ElephantFilterOverrides,
+    fallback: StrategyPipeline,
+) -> Result<StrategyPipeline, Response> {
+    if !strategy_id
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("elephant_club")
+        || timeframe == LoopTimeframe::M1
+        || !timeframe.is_intraday()
+    {
+        return Ok(fallback);
+    }
+    let anchor_1m = load_intraday_study_bars(
+        state,
+        canonical_id,
+        start_date,
+        end_date,
+        1,
+        BarAggregation::Minute,
+    )
+    .await
+    .iter()
+    .map(StudyBar::from)
+    .collect();
+    build_strategy_pipeline_with_options(
+        strategy_id,
+        entry_mode,
+        sl_buffer_atr,
+        timeframe,
+        asset_class,
+        session_preset,
+        anchor_1m,
+        filter_overrides,
+    )
+    .map_err(unprocessable)
+}
+
+async fn load_historical_chain_snapshots(
+    state: &AppState,
+    canonical_id: &InstrumentId,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Vec<DatedOptionChainSnapshot> {
+    let underlying = canonical_id.symbol().to_string();
+    let from_dt = (start_date - Duration::days(7))
+        .and_hms_opt(0, 0, 0)
+        .map(|d| d.and_utc());
+    let to_dt = end_date.and_hms_opt(23, 59, 59).map(|d| d.and_utc());
+
+    let mut by_date: std::collections::BTreeMap<NaiveDate, DatedOptionChainSnapshot> =
+        std::collections::BTreeMap::new();
+    for (_src, reader) in state.intraday_chain_readers() {
+        let Ok(expiries) = reader.list_intraday_chain_expiries(&underlying).await else {
+            continue;
+        };
+        for exp in expiries
+            .into_iter()
+            .filter(|e| *e >= start_date - Duration::days(7) && *e <= end_date + Duration::days(45))
+            .take(6)
+        {
+            let Ok(snaps) = reader
+                .read_intraday_chain_timeseries(&underlying, exp, from_dt, to_dt)
+                .await
+            else {
+                continue;
+            };
+            for snap in snaps {
+                let d = snap.as_of.date_naive();
+                let snap_spot = snap.spot;
+                let quotes: Vec<LiveOptionStrikeQuote> = snap
+                    .strikes
+                    .into_iter()
+                    .map(|s| LiveOptionStrikeQuote {
+                        option_type: match s.option_type {
+                            tantra_core::OptionType::Call => "CE".to_string(),
+                            tantra_core::OptionType::Put => "PE".to_string(),
+                        },
+                        strike: s.strike,
+                        expiry: exp,
+                        lot_size: Decimal::from(50),
+                        bid: None,
+                        ask: None,
+                        last_price: s.ltp,
+                        open_interest: Some(s.open_interest),
+                        open_interest_change: Some(s.oi_change),
+                        gamma: s.gamma,
+                    })
+                    .collect();
+                if quotes.is_empty() {
+                    continue;
+                }
+                by_date
+                    .entry(d)
+                    .and_modify(|existing| {
+                        existing.spot = existing.spot.or(snap_spot);
+                        existing.quotes.extend(quotes.iter().cloned());
+                    })
+                    .or_insert(DatedOptionChainSnapshot {
+                        as_of_date: d,
+                        spot: snap_spot,
+                        quotes,
+                    });
+            }
+        }
+        if !by_date.is_empty() {
+            break;
+        }
+    }
+    by_date.into_values().collect()
+}
+
 async fn load_live_chain_quotes(
     state: &AppState,
     canonical_id: &InstrumentId,
@@ -158,6 +282,8 @@ async fn load_live_chain_quotes(
                     ask: c.ask.map(|p| p.value()),
                     last_price: c.last_price.map(|p| p.value()),
                     open_interest: c.open_interest.map(|q| q.value()),
+                    open_interest_change: None,
+                    gamma: None,
                 })
                 .collect();
             let count = quotes.len();
@@ -211,13 +337,20 @@ pub(crate) async fn post_evaluate(
         Ok(p) => p,
         Err(detail) => return unprocessable(detail),
     };
-    let pipeline = match build_strategy_pipeline(
+    let filter_overrides = ElephantFilterOverrides {
+        enable_plus_two_breakouts: req.enable_plus_two_breakouts,
+        trend_adx_min: req.trend_adx_min,
+        min_opposing_rr: req.min_opposing_rr,
+    };
+    let pipeline = match build_strategy_pipeline_with_options(
         &req.strategy_id,
         req.entry_trigger_mode,
         params.sl_buffer_atr,
         req.timeframe,
         req.asset_class,
         req.session_preset,
+        Vec::new(),
+        filter_overrides,
     ) {
         Ok(p) => p,
         Err(detail) => return unprocessable(detail),
@@ -247,7 +380,40 @@ pub(crate) async fn post_evaluate(
         Err(resp) => return resp,
     };
 
-    let (live_chain, live_contract_count) = load_live_chain_quotes(&state, &canonical_id).await;
+    let pipeline = match resolve_pipeline_with_optional_1m(
+        &state,
+        &canonical_id,
+        start_date,
+        end_date,
+        &req.strategy_id,
+        req.entry_trigger_mode,
+        params.sl_buffer_atr,
+        req.timeframe,
+        req.asset_class,
+        req.session_preset,
+        filter_overrides,
+        pipeline,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    let (live_chain, live_contract_count) = if req.use_option_chain {
+        load_live_chain_quotes(&state, &canonical_id).await
+    } else {
+        (Vec::new(), 0)
+    };
+    let option_chain_history = if req.use_option_chain {
+        load_historical_chain_snapshots(&state, &canonical_id, start_date, end_date).await
+    } else {
+        Vec::new()
+    };
+    let option_chain_filter = OptionChainFilterConfig {
+        enabled: req.use_option_chain,
+        ..Default::default()
+    };
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.asset_class);
 
@@ -269,6 +435,8 @@ pub(crate) async fn post_evaluate(
         expiry_horizon: to_domain_horizon(req.expiry_horizon),
         spread_cost: params.spread_cost.clone(),
         live_chain: live_chain.clone(),
+        option_chain_history,
+        option_chain_filter,
     };
 
     let stop_policy = OuterBufferStopPolicy::new(params.stop_mode)
@@ -468,13 +636,20 @@ pub(crate) async fn post_sweep(
         }
     }
 
-    let base_pipeline = match build_strategy_pipeline(
+    let base_filter_overrides = ElephantFilterOverrides {
+        enable_plus_two_breakouts: req.base.enable_plus_two_breakouts,
+        trend_adx_min: req.base.trend_adx_min,
+        min_opposing_rr: req.base.min_opposing_rr,
+    };
+    let base_pipeline = match build_strategy_pipeline_with_options(
         &req.base.strategy_id,
         req.base.entry_trigger_mode,
         params.sl_buffer_atr,
         req.base.timeframe,
         req.base.asset_class,
         req.base.session_preset,
+        Vec::new(),
+        base_filter_overrides,
     ) {
         Ok(p) => p,
         Err(detail) => return unprocessable(detail),
@@ -504,7 +679,20 @@ pub(crate) async fn post_sweep(
         Err(resp) => return resp,
     };
 
-    let (live_chain, live_contract_count) = load_live_chain_quotes(&state, &canonical_id).await;
+    let (live_chain, live_contract_count) = if req.base.use_option_chain {
+        load_live_chain_quotes(&state, &canonical_id).await
+    } else {
+        (Vec::new(), 0)
+    };
+    let option_chain_history = if req.base.use_option_chain {
+        load_historical_chain_snapshots(&state, &canonical_id, start_date, end_date).await
+    } else {
+        Vec::new()
+    };
+    let option_chain_filter = OptionChainFilterConfig {
+        enabled: req.base.use_option_chain,
+        ..Default::default()
+    };
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.base.asset_class);
 
@@ -526,6 +714,8 @@ pub(crate) async fn post_sweep(
         expiry_horizon: to_domain_horizon(req.base.expiry_horizon),
         spread_cost: params.spread_cost.clone(),
         live_chain: live_chain.clone(),
+        option_chain_history: option_chain_history.clone(),
+        option_chain_filter,
     };
 
     let base_stop_policy = OuterBufferStopPolicy::new(params.stop_mode)
@@ -581,13 +771,15 @@ pub(crate) async fn post_sweep(
             buffer_atr: winner_sl_buf,
         }
     };
-    let winner_pipeline = match build_strategy_pipeline(
+    let winner_pipeline = match build_strategy_pipeline_with_options(
         &req.base.strategy_id,
         req.base.entry_trigger_mode,
         winner_sl_buf,
         req.base.timeframe,
         req.base.asset_class,
         req.base.session_preset,
+        Vec::new(),
+        base_filter_overrides,
     ) {
         Ok(p) => p,
         Err(detail) => return unprocessable(detail),
@@ -605,6 +797,8 @@ pub(crate) async fn post_sweep(
         expiry_horizon: to_domain_horizon(req.base.expiry_horizon),
         spread_cost: params.spread_cost.clone(),
         live_chain: live_chain.clone(),
+        option_chain_history,
+        option_chain_filter,
     };
     let winner_stop_policy = OuterBufferStopPolicy::new(winner_stop_mode)
         .with_non_overlapping(winner_pipeline.canonical_strategy_id == "elephant_edge_v3");
@@ -862,6 +1056,26 @@ pub(crate) async fn post_recommend_hedge(
         Err(resp) => return resp,
     };
 
+    let pipeline = match resolve_pipeline_with_optional_1m(
+        &state,
+        &canonical_id,
+        start_date,
+        end_date,
+        strategy_id,
+        LoopEntryTriggerMode::Auto,
+        sl_buffer_atr,
+        req.timeframe,
+        req.asset_class,
+        None,
+        ElephantFilterOverrides::default(),
+        pipeline,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
     let (live_chain, live_contract_count) = load_live_chain_quotes(&state, &canonical_id).await;
     let live_spot = read_live_spot(&state, &canonical_id).await;
     let domain_asset = to_domain_asset_class(req.asset_class);
@@ -890,6 +1104,8 @@ pub(crate) async fn post_recommend_hedge(
         expiry_horizon: to_domain_horizon(req.expiry_horizon),
         spread_cost: spread_cost.clone(),
         live_chain: live_chain.clone(),
+        option_chain_history: Vec::new(),
+        option_chain_filter: Default::default(),
     };
 
     let stop_policy = OuterBufferStopPolicy::new(StopPolicyMode::OuterAtrBuffer {

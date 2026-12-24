@@ -681,3 +681,82 @@ async fn runtime_strategy_runner_computes_real_metrics_and_errors_without_data()
         "expected explicit not-found error, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn elephant_club_1m_strategy_pipeline_and_runner_work_end_to_end() {
+    let today = Utc::now().date_naive();
+    let start = today - Duration::days(200);
+    let state = build_state(true, start);
+    let app = api_router_with(state.clone());
+
+    let (status, _, body) = post_v2(
+        &app,
+        "/api/v2/studies/strategy-loop/evaluate",
+        json!({
+            "strategy_id": "elephant_club_1m",
+            "instrument_id": "NSE:RELIANCE",
+            "asset_class": "fno_stock",
+            "timeframe": "5m",
+            "start_date": start.format("%Y-%m-%d").to_string(),
+            "end_date": today.format("%Y-%m-%d").to_string()
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["pipeline"]["strategy_id"], "elephant_edge_v3");
+    assert_eq!(
+        data["pipeline"]["zone_extractor_id"],
+        "elephant_club_1m_ore"
+    );
+
+    let runner = RuntimeStrategyRunner::new(
+        state.instruments.clone(),
+        state.bars.clone(),
+        state.quotes.clone(),
+        None,
+    );
+    let club_bt = runner
+        .run_backtest(
+            "elephant_club_pdhl",
+            "RELIANCE",
+            Decimal::from(1_000_000),
+            None,
+        )
+        .await
+        .expect("elephant_club_pdhl backtest should succeed on real bars");
+    assert_eq!(club_bt["canonical_strategy"], "elephant_edge_v3");
+}
+
+#[tokio::test]
+async fn elephant_edge_v4_works_on_instruments_without_option_chain() {
+    let today = Utc::now().date_naive();
+    let start = today - Duration::days(200);
+    let state = build_state(false, start);
+    let app = api_router_with(state);
+
+    let (status, _, body) = post_v2(
+        &app,
+        "/api/v2/studies/strategy-loop/evaluate",
+        json!({
+            "strategy_id": "elephant_edge_v4",
+            "instrument_id": "NSE:RELIANCE",
+            "asset_class": "equity",
+            "timeframe": "1d",
+            "start_date": start.format("%Y-%m-%d").to_string(),
+            "end_date": today.format("%Y-%m-%d").to_string(),
+            "sl_buffer_atr": "0.50",
+            "target_r": "3.00",
+            "enable_plus_two_breakouts": false,
+            "trend_adx_min": "22",
+            "min_opposing_rr": "1.35",
+            "use_option_chain": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["pipeline"]["strategy_id"], "elephant_edge_v3");
+    assert_eq!(data["pipeline"]["zone_extractor_id"], "elephant_footprint");
+    assert_eq!(data["hedge"]["chain_status"], "theoretical_model");
+}
