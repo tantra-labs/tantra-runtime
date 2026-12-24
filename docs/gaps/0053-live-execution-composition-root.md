@@ -26,6 +26,7 @@
 - From gap 0062 (closed 2026-12-23), checks that need a connected broker:
   - Positions lagging the order book: the exit check (`AccountRouter::closable`) reads the order book, then positions, and assumes the broker updates positions no later than the book. Check this for each broker connected (first: Dhan, read-only), or subtract the account's own fills until positions catch up.
   - REST route, refused remainder (`OrderLedger::closable`): a partly filled order whose remainder the venue refused counts only its filled part; if the venue fills the remainder anyway while a close is checked, the close can sell too much. Matters once REST orders reach a live venue (gap 0055).
+- From gap 0066 (closed 2026-12-24): before a stale unsubmitted claim (`order_ledger.submitted = false`, older than `CLAIM_LEASE`) is re-placed, or a restored non-terminal row is trusted, on a live venue, look its client order id up at the broker: a crash between submit and the first save leaves an order the venue holds but the store does not mark submitted. The REST venue is paper today (gap 0055).
 
 ## How to close it
 
