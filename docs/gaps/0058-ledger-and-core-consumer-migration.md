@@ -18,12 +18,13 @@
 - (d, trade journal, 2026-12-21, plan 0016: `56f7661`, `c9eeb9f`, `5f9dd54` and the route commit between them) `/trade-journal/*` is on when a database is configured, stored in it (migration 019) and filled from every caller's closed paper lots, net of both fills' fees.
 - (d, fee entries, 2026-12-21) Each fill's reported fee is taken from journal cash and booked to its expense accounts, or whole to `Expenses:FeesUnitemized` when no matching breakdown is given. A fee in another currency is logged and left out; it never refuses the fill. The actor's own fee estimate is gone.
 
+- (d, product and corporate actions, 2026-12-24, `98144c5`, ledger `0825e33`; core plan 0009 Phase 4) Orders and fills carry `product`; `PortfolioActor` books holdings to `AccountCode::holdings_for_product(fill.product)`. The actor mirrors fills into the FIFO tax-lot book and applies corporate actions (split, bonus, demerger, dividend) to the lots once, when the list is set, on replay and at each `RolloverJournal`; `as_of` is the IST day of the actor's clock (the latest fill's IST day without one). A dividend adds to the account cash and posts `ca:{action_id}:{account}` (cash / `Income:Dividends`). No cash-in-lieu: lots keep exact fractions. Persisted fill rows have no product column yet, so a reloaded fill reads as Delivery.
+
 ## What's stubbed or hardcoded
 
 - (d) remainder:
-  - Demerger: no runtime code adjusts lots, so `adjust_lot_for_demerger_with_policy` has no caller. Needs `tantra-ledger` 0021 / `tantra-core` 0017 and a price source for `CashInLieu`.
   - Trade journal, what is left after plan 0016: `GET /trade-journal/compare?accountA&accountB` compares the caller's whole history with itself (`ClosedTrade` has no journal account); open paper lots are memory-only, so a position opened before a restart never closes into the journal; `SharedLedger` does not model paper short sales, so they produce no closed trades.
-  - `PortfolioActor` books every holding as Delivery. Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them. The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
+  - Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them. The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
   - An opening fill at price zero (free allotment) has no legs to post and is refused; it needs a corporate-action path.
   - The Postgres side of migrations 017 and 019 (`DayEndArchiveStore`, `SqlxTradeJournalStore`) has not been run against a real server: gap 0060.
 
