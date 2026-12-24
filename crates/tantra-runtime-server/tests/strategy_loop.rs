@@ -92,6 +92,58 @@ fn synthetic_daily_slice(
     builder.finish().unwrap()
 }
 
+/// Daily slice shaped for the Elephant Edge v4 footprint extractor (gap runtime 0068).
+/// Repeats the 35-bar table from `tantra-market` pipeline_unit test
+/// `elephant_footprint_extracts_base_displacement_zones_enforces_first_touch_and_non_overlapping_exits`
+/// (one entry per block), shifted by +1400 so prices sit near 2400.
+fn v4_footprint_daily_slice(
+    exchange: Exchange,
+    symbol: &str,
+    start: NaiveDate,
+    blocks: usize,
+) -> tantra_runtime_server::market_feed::ColumnarSlice {
+    const SHIFT: f64 = 1400.0;
+    let mut table: Vec<(f64, f64, f64, f64)> = vec![(1000.0, 1006.0, 994.0, 1001.0); 18];
+    table.extend([
+        (1001.0, 1005.0, 999.0, 1002.0),
+        (1002.0, 1006.0, 1000.0, 1004.0),
+        (1004.0, 1036.0, 1002.0, 1034.0),
+        (1034.0, 1035.0, 1018.0, 1020.0),
+        (1020.0, 1022.0, 1008.0, 1010.0),
+        (1008.0, 1012.0, 999.5, 1010.0),
+        (1009.0, 1013.0, 1000.0, 1011.0),
+        (1011.0, 1025.0, 1010.0, 1024.0),
+        (1024.0, 1040.0, 1022.0, 1038.0),
+        (1038.0, 1058.0, 1036.0, 1055.0),
+    ]);
+    table.extend(vec![(1055.0, 1060.0, 1050.0, 1056.0); 7]);
+    let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
+    let mut builder =
+        ColumnarSliceBuilder::new(InstrumentId::try_new(exchange, symbol).unwrap(), spec);
+    let mut cur = start;
+    let mut count = 0usize;
+    let total = blocks * table.len();
+    while count < total {
+        let wd = cur.weekday();
+        if wd != chrono::Weekday::Sat && wd != chrono::Weekday::Sun {
+            let (o, h, l, c) = table[count % table.len()];
+            builder
+                .push(
+                    ts_for(cur),
+                    o + SHIFT,
+                    h + SHIFT,
+                    l + SHIFT,
+                    c + SHIFT,
+                    150_000.0,
+                )
+                .unwrap();
+            count += 1;
+        }
+        cur = cur.succ_opt().unwrap();
+    }
+    builder.finish().unwrap()
+}
+
 fn synthetic_5m_slice(
     exchange: Exchange,
     symbol: &str,
@@ -160,8 +212,20 @@ impl BarReader for MultiTfBarReader {
 }
 
 fn build_state(with_live_chain: bool, start: NaiveDate) -> AppState {
-    let daily_dataset = Dataset::from_slices(vec![
+    build_state_with_reliance_daily(
+        with_live_chain,
+        start,
         synthetic_daily_slice(Exchange::Nse, "RELIANCE", start, 120),
+    )
+}
+
+fn build_state_with_reliance_daily(
+    with_live_chain: bool,
+    start: NaiveDate,
+    reliance_daily: tantra_runtime_server::market_feed::ColumnarSlice,
+) -> AppState {
+    let daily_dataset = Dataset::from_slices(vec![
+        reliance_daily,
         synthetic_daily_slice(Exchange::Nse, "NIFTYBEES", start, 60),
         synthetic_daily_slice(Exchange::Mcx, "GOLD", start, 90),
     ])
@@ -613,8 +677,12 @@ async fn error_handling_returns_404_for_missing_instrument_and_422_for_invalid_i
 #[tokio::test]
 async fn runtime_strategy_runner_computes_real_metrics_and_errors_without_data() {
     // Use recent dates inside RuntimeStrategyRunner's 5-year lookback window
-    let start = Utc::now().date_naive() - Duration::days(200);
-    let state = build_state(true, start);
+    let start = Utc::now().date_naive() - Duration::days(280);
+    let state = build_state_with_reliance_daily(
+        true,
+        start,
+        v4_footprint_daily_slice(Exchange::Nse, "RELIANCE", start, 4),
+    );
     let runner = RuntimeStrategyRunner::new(
         state.instruments.clone(),
         state.bars.clone(),
