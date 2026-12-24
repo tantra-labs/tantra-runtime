@@ -15,3 +15,13 @@ The ledger row has no state for "claimed, not yet submitted", so a replay cannot
 ## How to close it
 
 Store a claim state on the row (e.g. `claimed` until the first save after submit). A replay of a `claimed` row older than a short lease (longer than any submit takes) submits it under the same key, or answers 409 `claim_unconfirmed` so the client retries later. Either way, a row still within the lease must not be submitted twice: another replica may be submitting it now. Pair this with the live venue's own client-order-id lookup (gap 0053) before resubmitting.
+
+## Design (2026-12-24)
+
+1. **Migration 026** `order_ledger_submitted` (SQLite and PostgreSQL): `ALTER TABLE order_ledger ADD COLUMN submitted BOOLEAN NOT NULL DEFAULT TRUE` (rows from before the change were all submitted or refused); down drops the column.
+2. **Store**: `StoredLedgerRow` gains `submitted: bool`. `claim` stores it as given; `save` always writes `submitted = TRUE` (a save is only made for a row in memory, which was submitted); `get`/`load_since`/`terminal_before` read it. `release_claim` deletes only a row with `submitted = FALSE`, so it never deletes an order that was sent, even if its JSON did not change.
+3. **Server** `claim_key` claims with `submitted = false` (refusals too: their stored refusal is the answer, whatever the flag says). `replay` of a row with no refusal and `submitted = false`:
+   - claimed less than `CLAIM_LEASE` (2 minutes, longer than any submit) ago by the store's `updated_at`: 409 `claim_unconfirmed` ("retry later"), nothing loaded into memory. Another replica may be submitting it now.
+   - older than the lease: the claim was abandoned. `release_claim` takes it back (only one caller can delete it), then `claim_key` claims once more and places the order. A second `Duplicate` replays as above (another caller won the takeover), never a loop.
+4. **Not covered** (moved to gap 0053): a live venue can hold an order whose save never ran (crash between submit and the first save). Before a stale claim is re-placed on a live venue, its client order id must be looked up at the broker. The REST venue today is paper, which loses orders at restart anyway.
+5. **Tests**: `orders_restart_tests` `CommitsThenDark` becomes the fix's test (retry inside the lease is 409 `claim_unconfirmed`; after the lease it places once); store tests for `submitted` on claim, save and `release_claim`; migrations asserts move to 26.
