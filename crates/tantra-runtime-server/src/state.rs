@@ -4,7 +4,7 @@
 //! [`BarReader`], [`QuoteReader`], [`DepthReader`]); which adapter answers is decided here, at the composition
 //! root. This crate names `tantra-feed` only to build those adapters.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +21,7 @@ use tantra_runtime_api::{
     ErrorDetail, LoopSessionSnapshotSummaryDto, StrategyCatalog, TradingState,
 };
 use tantra_runtime_engine::runtime::market_feed::ports::{
-    BarReader, DepthReader, InstrumentMaster, QuoteReader,
+    BarReader, BarRequest, DepthReader, InstrumentMaster, PortResult, QuoteReader,
 };
 use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
 use tantra_runtime_engine::runtime::market_feed::{DatasetReader, LiveQuoteStore, ReaderError};
@@ -133,6 +133,119 @@ impl LoopSessionStore {
 /// A remote operator state deferred behind a local limit halt: (state, reason, origin replica).
 pub(crate) type PendingRemoteState = (TradingState, Option<String>, String);
 
+/// Maximum number of `(instrument, timeframe)` series kept in the downloaded-bars overlay.
+pub const MAX_DOWNLOADED_SERIES: usize = 64;
+/// Maximum bars kept per overlay series (the newest are kept).
+pub const MAX_BARS_PER_SERIES: usize = 100_000;
+
+/// Series key: `(canonical_instrument_id, timeframe_str)`.
+pub type DownloadedKey = (String, String);
+
+/// In-memory overlay of on-demand downloaded bars (`POST /bars/download`), bounded by
+/// [`MAX_DOWNLOADED_SERIES`] and [`MAX_BARS_PER_SERIES`]; the oldest-inserted series is
+/// evicted when full.
+///
+/// Stopgap: yfinance subprocess until tantra-data plan 0013 provides an intraday provider
+/// (runtime gap 0067).
+#[derive(Debug, Default)]
+pub struct DownloadedBars {
+    series: BTreeMap<DownloadedKey, Vec<tantra_core::Bar>>,
+    order: VecDeque<DownloadedKey>,
+}
+
+impl DownloadedBars {
+    /// Whether a series exists.
+    pub fn contains_key(&self, key: &DownloadedKey) -> bool {
+        self.series.contains_key(key)
+    }
+
+    /// Bars of one series, if present.
+    pub fn get(&self, key: &DownloadedKey) -> Option<&Vec<tantra_core::Bar>> {
+        self.series.get(key)
+    }
+
+    /// Number of series held.
+    pub fn len(&self) -> usize {
+        self.series.len()
+    }
+
+    /// Whether no series is held.
+    pub fn is_empty(&self) -> bool {
+        self.series.is_empty()
+    }
+
+    /// Merge `bars` into the series `key`: sort, dedup by timestamp, keep the newest
+    /// [`MAX_BARS_PER_SERIES`]; evict the oldest-inserted series if a new key would exceed
+    /// [`MAX_DOWNLOADED_SERIES`].
+    pub fn merge(&mut self, key: DownloadedKey, bars: Vec<tantra_core::Bar>) {
+        if !self.series.contains_key(&key) {
+            while self.series.len() >= MAX_DOWNLOADED_SERIES {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.series.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        let entry = self.series.entry(key).or_default();
+        entry.extend(bars);
+        entry.sort_by_key(|b| b.timestamp);
+        entry.dedup_by_key(|b| b.timestamp);
+        if entry.len() > MAX_BARS_PER_SERIES {
+            let excess = entry.len() - MAX_BARS_PER_SERIES;
+            entry.drain(..excess);
+        }
+    }
+}
+
+/// Shared handle to the overlay.
+pub type SharedDownloadedBars = Arc<tokio::sync::RwLock<DownloadedBars>>;
+
+/// Bar reader that merges the downloaded-bars overlay over an inner reader.
+///
+/// Stopgap: yfinance subprocess until tantra-data plan 0013 provides an intraday provider
+/// (runtime gap 0067).
+pub struct OverlayBarReader {
+    /// Underlying (lakehouse or dataset) reader.
+    pub inner: Arc<dyn BarReader>,
+    /// Downloaded-bars overlay.
+    pub overlay: SharedDownloadedBars,
+}
+
+#[async_trait::async_trait]
+impl BarReader for OverlayBarReader {
+    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<tantra_core::Bar>> {
+        let inner_res = self.inner.read_bars(request).await;
+        let spec = request.spec();
+        let tf_key = format!("{}:{:?}", spec.step(), spec.aggregation());
+        let inst_key = request.instrument().to_string();
+        let guard = self.overlay.read().await;
+        let Some(extra) = guard.get(&(inst_key, tf_key)) else {
+            return inner_res;
+        };
+        // Only `Unsupported` (the reader holds no such series; the REST layer maps it to 404) is
+        // treated as empty; any other error surfaces.
+        let mut bars = match inner_res {
+            Ok(bars) => bars,
+            Err(tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(_)) => {
+                Vec::new()
+            }
+            Err(other) => return Err(other),
+        };
+        let from_ns = request.from().map(|u| u.as_u64()).unwrap_or(0);
+        let to_ns = request.to().map(|u| u.as_u64()).unwrap_or(u64::MAX);
+        for b in extra {
+            let ts_ns = b.timestamp.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+            if ts_ns >= from_ns && ts_ns < to_ns {
+                bars.push(b.clone());
+            }
+        }
+        bars.sort_by_key(|b| b.timestamp);
+        bars.dedup_by_key(|b| b.timestamp);
+        Ok(bars)
+    }
+}
+
 /// App state for REST API.
 #[derive(Clone)]
 pub struct AppState {
@@ -140,6 +253,8 @@ pub struct AppState {
     pub instruments: Arc<dyn InstrumentMaster>,
     /// Stored historical bars.
     pub bars: Arc<dyn BarReader>,
+    /// On-demand downloaded bar overlay merged into `bars`.
+    pub downloaded_bars: SharedDownloadedBars,
     /// Latest top-of-book quotes.
     pub quotes: Arc<dyn QuoteReader>,
     /// Order-book depth.
@@ -336,9 +451,15 @@ impl AppState {
                 orders.clone(),
                 exec.clone(),
             );
+        let downloaded_bars = Arc::new(tokio::sync::RwLock::new(DownloadedBars::default()));
+        let bars: Arc<dyn BarReader> = Arc::new(OverlayBarReader {
+            inner: bars,
+            overlay: Arc::clone(&downloaded_bars),
+        });
         Self {
             instruments,
             bars,
+            downloaded_bars,
             quotes,
             depth,
             strategies: Arc::default(),

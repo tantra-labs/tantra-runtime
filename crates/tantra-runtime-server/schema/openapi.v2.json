@@ -542,6 +542,50 @@
       "patch": null,
       "delete": null
     },
+    "/bars/download": {
+      "get": null,
+      "post": {
+        "tags": [
+          "bars"
+        ],
+        "summary": "POST /bars/download",
+        "operationId": "postBarsDownload",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "research"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 4096
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/bars/{id}": {
       "get": {
         "tags": [
@@ -5505,6 +5549,13 @@
                     ],
                     "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
                   },
+                  "enable_plus_two_breakouts": {
+                    "description": "Optional override enabling/disabling Plus-2 breakout entries on Elephant Footprint / Club 1m.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "end_date": {
                     "description": "Inclusive study end date (`YYYY-MM-DD`).",
                     "type": "string"
@@ -5569,6 +5620,14 @@
                     ],
                     "format": "uint",
                     "minimum": 0.0
+                  },
+                  "min_opposing_rr": {
+                    "description": "Optional minimum opposing-zone/OI-wall reward-to-risk ratio (`0..=10`, default `1.35`).",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
                   },
                   "partial_r": {
                     "description": "Partial target R for `PartialAndTrail` mode (default `2`).",
@@ -5679,6 +5738,19 @@
                         "$ref": "#/definitions/LoopTimeframe"
                       }
                     ]
+                  },
+                  "trend_adx_min": {
+                    "description": "Optional ADX minimum trend threshold (`0..=60`, default `22`).",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "use_option_chain": {
+                    "description": "Use past/live option-chain OI-wall & PCR/ΔOI filters when chain data exists (defaults to `true`; auto-skips on instruments without an option chain).",
+                    "default": true,
+                    "type": "boolean"
                   }
                 },
                 "additionalProperties": false
@@ -16284,7 +16356,7 @@
             }
           },
           {
-            "description": "A bare symbol is configured under a non-NSE exchange (or several), so the venue cannot be inferred; the caller must qualify it as `EXCHANGE:SYMBOL` (fail-closed; tantra-risk gap 0012).",
+            "description": "A bare symbol is configured under a non-NSE exchange (or several), so the venue cannot be inferred; the caller must qualify it as `EXCHANGE:SYMBOL` (fail-closed; tantra-risk gap 0012).\n\nNot produced since schema v22: `PlaceOrder` carries a typed instrument (core plan 0008).",
             "type": "object",
             "required": [
               "details",
@@ -17374,6 +17446,13 @@
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
+          "enable_plus_two_breakouts": {
+            "description": "Optional override enabling/disabling Plus-2 breakout entries on Elephant Footprint / Club 1m.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "end_date": {
             "description": "Inclusive study end date (`YYYY-MM-DD`).",
             "type": "string"
@@ -17438,6 +17517,14 @@
             ],
             "format": "uint",
             "minimum": 0.0
+          },
+          "min_opposing_rr": {
+            "description": "Optional minimum opposing-zone/OI-wall reward-to-risk ratio (`0..=10`, default `1.35`).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
           "partial_r": {
             "description": "Partial target R for `PartialAndTrail` mode (default `2`).",
@@ -17548,6 +17635,19 @@
                 "$ref": "#/definitions/LoopTimeframe"
               }
             ]
+          },
+          "trend_adx_min": {
+            "description": "Optional ADX minimum trend threshold (`0..=60`, default `22`).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "use_option_chain": {
+            "description": "Use past/live option-chain OI-wall & PCR/ΔOI filters when chain data exists (defaults to `true`; auto-skips on instruments without an option chain).",
+            "default": true,
+            "type": "boolean"
           }
         },
         "additionalProperties": false

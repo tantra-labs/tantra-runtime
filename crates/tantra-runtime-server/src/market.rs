@@ -6,6 +6,7 @@
 //! the same envelope: 404 for an unknown instrument or an unavailable
 //! timeframe, 422 for a bad query, and a port failure maps by kind.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::{
@@ -14,18 +15,18 @@ use axum::{
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Json, Response},
 };
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::OnceLock;
 use tantra_core::rust_decimal::Decimal;
-use tantra_core::{Exchange, InstrumentId, Price, Quantity};
+use tantra_core::{Bar, Exchange, InstrumentId, Price, Quantity, Timeframe};
 use tantra_runtime_api::{
     ApiResponse, BarsQuery, BarsResponse, DepthLevel, DepthQuery, DepthResponse, ErrorCode,
     ErrorDetail, InstrumentsQuery, InstrumentsResponse, QuotesQuery, QuotesResponse,
     ResponseEnvelope, fuzzy_score_instrument, instrument_json, parse_instrument_id,
 };
 use tantra_runtime_engine::runtime::market_feed::ports::{BarRequest, PortError};
-use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
+use tantra_runtime_engine::runtime::market_feed::wire::{BarAggregation, UnixNanos};
 
 use crate::AppState;
 
@@ -308,25 +309,32 @@ pub(crate) async fn get_bars(
         Ok(resolved) => resolved,
         Err(detail) => return unprocessable(detail),
     };
+    let feed_spec = tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec);
+    let tf_key = format!("{}:{:?}", feed_spec.step(), feed_spec.aggregation());
     match state.instruments.get_instrument(&id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return instrument_not_found(&id),
+        Ok(None) => {
+            let has_downloaded = state
+                .downloaded_bars
+                .read()
+                .await
+                .contains_key(&(id.to_string(), tf_key));
+            if !has_downloaded {
+                return instrument_not_found(&id);
+            }
+        }
         Err(error) => return port_failure(error),
     }
     let request = match BarRequest::new(
         id,
-        tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec),
+        feed_spec,
         resolved.from.map(UnixNanos::from_datetime),
         resolved.to.map(UnixNanos::from_datetime),
     ) {
         Ok(request) => request,
         Err(error) => return port_failure(error),
     };
-    if tantra_runtime_engine::runtime::market_feed::core_interval(
-        tantra_runtime_engine::runtime::catalog::to_feed_spec(resolved.spec),
-    )
-    .is_none()
-    {
+    if tantra_runtime_engine::runtime::market_feed::core_interval(feed_spec).is_none() {
         return unprocessable(ErrorDetail::new(
             ErrorCode::ValidationInvalidRequest,
             "bar timeframe has no core timeframe equivalent",
@@ -767,4 +775,350 @@ pub(crate) async fn get_block_deals(
             ),
         ),
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BarsDownloadRequest {
+    pub instrument_id: String,
+    pub timeframe: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct BarsDownloadResponse {
+    pub status: String,
+    pub bars_ingested: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DownloadedBarJson {
+    ts_ns: i64,
+    open: String,
+    high: String,
+    low: String,
+    close: String,
+    volume: String,
+}
+
+/// Parse one downloader row. Yahoo returns float64 prices; they are rounded to 2 dp (paisa)
+/// after decimal parsing (runtime gap 0067). `None` for a malformed row.
+fn parse_download_row(
+    row: &DownloadedBarJson,
+    id: &InstrumentId,
+    interval: Timeframe,
+) -> Option<Bar> {
+    let price =
+        |s: &str| -> Option<Price> { Price::try_new(Decimal::from_str(s).ok()?.round_dp(2)).ok() };
+    Some(Bar {
+        instrument: id.clone(),
+        interval,
+        open: price(&row.open)?,
+        high: price(&row.high)?,
+        low: price(&row.low)?,
+        close: price(&row.close)?,
+        volume: Quantity::try_new(Decimal::from_str(&row.volume).ok()?).ok()?,
+        timestamp: DateTime::from_timestamp_nanos(row.ts_ns),
+    })
+}
+
+fn yahoo_ticker_for_instrument(id: &InstrumentId) -> String {
+    let sym = id.symbol().to_uppercase();
+    match sym.as_str() {
+        "NIFTY50" | "NIFTY" => return "^NSEI".to_string(),
+        "BANKNIFTY" => return "^NSEBANK".to_string(),
+        "INDIAVIX" => return "^INDIAVIX".to_string(),
+        "FINNIFTY" => return "NIFTY_FIN_SERVICE.NS".to_string(),
+        "MIDCPNIFTY" => return "NIFTY_MID_SELECT.NS".to_string(),
+        _ => {}
+    }
+    match id.exchange() {
+        Exchange::Nse => format!("{sym}.NS"),
+        Exchange::Bse => format!("{sym}.BO"),
+        Exchange::Mcx => match sym.as_str() {
+            "GOLD" => "GC=F".to_string(),
+            "SILVER" => "SI=F".to_string(),
+            "CRUDEOIL" => "CL=F".to_string(),
+            _ => format!("{sym}=F"),
+        },
+        _ => sym,
+    }
+}
+
+fn parse_download_timeframe(
+    tf: &str,
+) -> Option<(Timeframe, u32, BarAggregation, &'static str, i64)> {
+    match tf.trim().to_ascii_lowercase().as_str() {
+        "1m" => Some((Timeframe::M1, 1, BarAggregation::Minute, "1m", 7)),
+        "5m" => Some((Timeframe::M5, 5, BarAggregation::Minute, "5m", 59)),
+        "15m" => Some((Timeframe::M15, 15, BarAggregation::Minute, "15m", 59)),
+        "1h" => Some((Timeframe::H1, 1, BarAggregation::Hour, "1h", 729)),
+        "1d" => Some((Timeframe::D1, 1, BarAggregation::Day, "1d", 3650)),
+        _ => None,
+    }
+}
+
+fn resolve_python_bin(lakehouse_root: Option<&std::path::Path>) -> std::path::PathBuf {
+    if let Some(root) = lakehouse_root
+        && let Some(parent) = root.parent()
+    {
+        let candidate = parent.join(".venv/bin/python");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let cwd_venv = std::path::PathBuf::from(".venv/bin/python");
+    if cwd_venv.is_file() {
+        return cwd_venv;
+    }
+    let parent_venv = std::path::PathBuf::from("../.venv/bin/python");
+    if parent_venv.is_file() {
+        return parent_venv;
+    }
+    std::path::PathBuf::from("python3")
+}
+
+/// Wall-clock cap on the downloader subprocess.
+const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Largest downloader stdout accepted before parsing.
+const MAX_DOWNLOAD_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+/// Concurrent downloader subprocesses allowed process-wide.
+const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+
+fn download_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_DOWNLOADS))
+}
+
+/// `POST /bars/download`: fetches historical bars via `yfinance` (clamping intraday
+/// requests to Yahoo Finance's rolling window) and merges them into `state.downloaded_bars`
+/// so `GET /bars/:id` and strategy-loop studies see them immediately.
+///
+/// Stopgap: yfinance subprocess until tantra-data plan 0013 provides an intraday provider
+/// (runtime gap 0067). The subprocess has a timeout, a stdout cap and a process-wide
+/// concurrency limit; the overlay is bounded (see `DownloadedBars`).
+pub(crate) async fn post_bars_download(
+    State(state): State<Arc<AppState>>,
+    crate::ApiJson(body): crate::ApiJson<BarsDownloadRequest>,
+) -> Response {
+    let Ok(parsed_id) = parse_instrument_id(&body.instrument_id) else {
+        return failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("invalid instrument_id: {}", body.instrument_id),
+            ),
+        );
+    };
+    let Some((tf_enum, step, agg, yf_interval, max_days)) =
+        parse_download_timeframe(&body.timeframe)
+    else {
+        return failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                format!("unsupported timeframe: {}", body.timeframe),
+            ),
+        );
+    };
+    let Ok(start_d) = NaiveDate::parse_from_str(body.start_date.trim(), "%Y-%m-%d") else {
+        return failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                "invalid start_date (expected YYYY-MM-DD)",
+            ),
+        );
+    };
+    let Ok(end_d) = NaiveDate::parse_from_str(body.end_date.trim(), "%Y-%m-%d") else {
+        return failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorDetail::new(
+                ErrorCode::ValidationInvalidRequest,
+                "invalid end_date (expected YYYY-MM-DD)",
+            ),
+        );
+    };
+    let today = Utc::now().date_naive();
+    let clamped_end = if end_d > today { today } else { end_d };
+    let earliest_allowed = clamped_end - ChronoDuration::days(max_days);
+    let clamped_start = if start_d < earliest_allowed {
+        earliest_allowed
+    } else {
+        start_d
+    };
+    let end_exclusive = clamped_end + ChronoDuration::days(1);
+    let yf_ticker = yahoo_ticker_for_instrument(&parsed_id);
+    let python_bin = resolve_python_bin(state.lakehouse_root());
+
+    let py_script = r#"
+import json, sys, yfinance as yf
+ticker, interval, start_s, end_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+df = yf.Ticker(ticker).history(start=start_s, end=end_s, interval=interval, auto_adjust=False)
+out = []
+if df is not None and not df.empty:
+    for ts, row in df.iterrows():
+        out.append({
+            "ts_ns": int(ts.tz_convert("UTC").timestamp() * 1_000_000_000) if getattr(ts, "tzinfo", None) else int(ts.timestamp() * 1_000_000_000),
+            "open": str(row["Open"]),
+            "high": str(row["High"]),
+            "low": str(row["Low"]),
+            "close": str(row["Close"]),
+            "volume": str(int(row["Volume"]) if row["Volume"] == row["Volume"] else 0),
+        })
+print(json.dumps(out))
+"#;
+
+    let Ok(_permit) = download_slots().try_acquire() else {
+        return failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorDetail::new(
+                ErrorCode::RateLimited,
+                "too many bar downloads in progress; retry shortly",
+            ),
+        );
+    };
+
+    let child = tokio::process::Command::new(&python_bin)
+        .kill_on_drop(true)
+        .arg("-c")
+        .arg(py_script)
+        .arg(&yf_ticker)
+        .arg(yf_interval)
+        .arg(clamped_start.format("%Y-%m-%d").to_string())
+        .arg(end_exclusive.format("%Y-%m-%d").to_string())
+        .output();
+    let output = match tokio::time::timeout(DOWNLOAD_TIMEOUT, child).await {
+        Ok(result) => result,
+        Err(_) => {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorDetail::new(ErrorCode::ServiceUnavailable, "bar downloader timed out"),
+            );
+        }
+    };
+
+    let output = match output {
+        Ok(o) => o,
+        Err(err) => {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorDetail::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to invoke bar downloader: {err}"),
+                ),
+            );
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorDetail::new(
+                ErrorCode::ServiceUnavailable,
+                format!("bar download failed for {yf_ticker}: {}", stderr.trim()),
+            ),
+        );
+    }
+
+    if output.stdout.len() > MAX_DOWNLOAD_STDOUT_BYTES {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorDetail::new(
+                ErrorCode::ServiceUnavailable,
+                "bar downloader output exceeds the size limit",
+            ),
+        );
+    }
+
+    let raw_rows: Vec<DownloadedBarJson> = match serde_json::from_slice(&output.stdout) {
+        Ok(r) => r,
+        Err(err) => {
+            return failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorDetail::new(
+                    ErrorCode::InternalError,
+                    format!("malformed downloader payload: {err}"),
+                ),
+            );
+        }
+    };
+
+    let mut parsed_bars = Vec::with_capacity(raw_rows.len());
+    let mut dropped = 0usize;
+    for row in raw_rows {
+        match parse_download_row(&row, &parsed_id, tf_enum) {
+            Some(bar) => parsed_bars.push(bar),
+            None => dropped += 1,
+        }
+    }
+    if dropped > 0 {
+        tracing::warn!(dropped, instrument = %parsed_id, "dropped malformed downloaded bar rows");
+    }
+
+    let count = parsed_bars.len();
+    if count == 0 {
+        return failure(
+            StatusCode::NOT_FOUND,
+            ErrorDetail::new(
+                ErrorCode::NotFound,
+                format!(
+                    "no {yf_interval} bars returned by upstream provider for {yf_ticker} ({clamped_start} to {clamped_end})"
+                ),
+            ),
+        );
+    }
+
+    let key = (parsed_id.to_string(), format!("{step}:{agg:?}"));
+    let bars_for_disk = parsed_bars.clone();
+    {
+        let mut guard = state.downloaded_bars.write().await;
+        guard.merge(key, parsed_bars);
+    }
+
+    let persisted = if let Some(root) = state.lakehouse_root().map(std::path::Path::to_path_buf) {
+        match tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let lh = tantra_market_store::Lakehouse::new(&root);
+            lh.write_bars(tf_enum, &bars_for_disk)
+                .map_err(|e| e.to_string())?;
+            if AppState::has_lakehouse_v3(&root) {
+                lh.compact_v3(true).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "failed to persist downloaded bars to lakehouse");
+                false
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "lakehouse write task panicked");
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    let suffix = if persisted {
+        " and persisted to Lakehouse"
+    } else {
+        ""
+    };
+    let dropped_note = if dropped > 0 {
+        format!(" ({dropped} malformed rows dropped)")
+    } else {
+        String::new()
+    };
+    success(BarsDownloadResponse {
+        status: "downloaded".to_string(),
+        bars_ingested: count,
+        message: format!(
+            "Downloaded {count} {yf_interval} bars for {parsed_id} ({clamped_start} → {clamped_end}){suffix}{dropped_note}."
+        ),
+    })
 }

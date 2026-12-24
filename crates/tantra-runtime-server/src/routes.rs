@@ -221,6 +221,12 @@ fn table() -> RouteTable {
         .get("/instruments/:id", market::get_instrument_by_id, READ)
         .get("/quotes", market::get_quotes, READ)
         .get("/bars/:id", market::get_bars, READ)
+        .post_capped(
+            "/bars/download",
+            market::post_bars_download,
+            RESEARCH,
+            4_096,
+        )
         .get("/depth/:id", market::get_depth, READ)
         // Market reference data (Phase 3): symbol profile + calendar, backed
         // by tantra-data's symbol-profile / calendar ingestion.

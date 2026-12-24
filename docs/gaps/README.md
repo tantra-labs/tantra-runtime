@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0067](0067-bars-download-yfinance-stopgap.md) | On-demand bars download runs yfinance in a subprocess | `tantra-runtime-server` (`market.rs`, `state.rs`); provider `tantra-data` plan 0013 | Open (2026-12-24) |
 | [0064](0064-daily-loss-limit-across-replicas.md) | Daily-loss and order-to-trade limits are counted per replica; limit halts do not reach other replicas; replicas overwrite one risk snapshot row | `tantra-runtime-server` (`risk_persistence.rs`), `tantra-runtime-persistence`, provider `tantra-risk` | Open (2026-12-22) |
 | [0061](0061-short-positions-in-portfolio-risk-and-impact.md) | Portfolio risk and impact do not use the signed concentration API | `tantra-runtime-server` (`portfolio.rs`) | Open (2026-12-21) |
 | [0056](0056-parameterized-portfolio-backtest-and-rebalance-api.md) | Parameterized portfolio strategy backtest and remaining series fields (rebalances, holdings); optional rebalance execution (basket cap 100, `total_fees`, daily `equity_curve`, universes endpoint, `POST /portfolios/{id}/rebalance` dry-run preview done, `9573aea`) | `tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-engine`, consumer `tantra-ui-web` gap 0093 | Partial (2026-12-20), high; paired with `tantra-core` 0014, `tantra-strategies` 0021 |

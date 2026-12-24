@@ -668,6 +668,163 @@ async fn a_selection_over_the_row_cap_is_a_422_too_many_rows() {
     assert_eq!(body["data"]["bars"].as_array().unwrap().len(), 10);
 }
 
+#[tokio::test]
+async fn post_bars_download_route_is_not_405_and_overlay_serves_missing_timeframe() {
+    use tantra_core::{Bar, Timeframe};
+
+    let dataset = Dataset::from_slices(vec![slice("TCS", "NSE", 3)]).unwrap();
+    let state = AppState::from_reader(DatasetReader::from_dataset(dataset));
+    let tcs = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
+    let rel = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
+    let t0_dt = chrono::DateTime::from_timestamp_nanos(T0 as i64);
+
+    {
+        let mut guard = state.downloaded_bars.write().await;
+        guard.merge(
+            (tcs.to_string(), "15:Minute".to_string()),
+            vec![Bar {
+                instrument: tcs,
+                interval: Timeframe::M15,
+                open: px(rust_decimal::Decimal::from(100)),
+                high: px(rust_decimal::Decimal::from(102)),
+                low: px(rust_decimal::Decimal::from(99)),
+                close: px(rust_decimal::Decimal::from(101)),
+                volume: qty(rust_decimal::Decimal::from(500)),
+                timestamp: t0_dt,
+            }],
+        );
+        guard.merge(
+            (rel.to_string(), "15:Minute".to_string()),
+            vec![Bar {
+                instrument: rel,
+                interval: Timeframe::M15,
+                open: px(rust_decimal::Decimal::from(2500)),
+                high: px(rust_decimal::Decimal::from(2510)),
+                low: px(rust_decimal::Decimal::from(2495)),
+                close: px(rust_decimal::Decimal::from(2505)),
+                volume: qty(rust_decimal::Decimal::from(800)),
+                timestamp: t0_dt,
+            }],
+        );
+    }
+
+    let app = api_router_with(state);
+
+    let (status, body) = get(app.clone(), "/bars/TCS.NSE?tf=15m").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(timestamps(&body).len(), 1);
+
+    let (status, body) = get(app.clone(), "/bars/RELIANCE.NSE?tf=15m").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(timestamps(&body).len(), 1);
+
+    let (status, _) = get(app.clone(), "/bars/TCS.NSE?tf=5m").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(v2("/bars/download"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"instrument_id":"INVALID","timeframe":"15m","start_date":"2026-12-01","end_date":"2026-12-24"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+fn overlay_bar(inst: &InstrumentId, ts_secs: i64) -> tantra_core::Bar {
+    tantra_core::Bar {
+        instrument: inst.clone(),
+        interval: tantra_core::Timeframe::M15,
+        open: px(rust_decimal::Decimal::from(1)),
+        high: px(rust_decimal::Decimal::from(2)),
+        low: px(rust_decimal::Decimal::from(1)),
+        close: px(rust_decimal::Decimal::from(2)),
+        volume: qty(rust_decimal::Decimal::from(1)),
+        timestamp: chrono::DateTime::from_timestamp(ts_secs, 0).unwrap(),
+    }
+}
+
+#[test]
+fn downloaded_bars_evicts_oldest_series_and_caps_bars_per_series() {
+    use tantra_runtime_server::{DownloadedBars, MAX_BARS_PER_SERIES, MAX_DOWNLOADED_SERIES};
+    let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
+    let mut overlay = DownloadedBars::default();
+    for i in 0..(MAX_DOWNLOADED_SERIES + 3) {
+        overlay.merge(
+            (format!("S{i}.NSE"), "15:Minute".to_string()),
+            vec![overlay_bar(&inst, 1_700_000_000)],
+        );
+    }
+    assert_eq!(overlay.len(), MAX_DOWNLOADED_SERIES);
+    assert!(!overlay.contains_key(&("S0.NSE".to_string(), "15:Minute".to_string())));
+    assert!(!overlay.contains_key(&("S2.NSE".to_string(), "15:Minute".to_string())));
+    assert!(overlay.contains_key(&("S3.NSE".to_string(), "15:Minute".to_string())));
+
+    let key = ("BIG.NSE".to_string(), "15:Minute".to_string());
+    let bars: Vec<_> = (0..(MAX_BARS_PER_SERIES + 10) as i64)
+        .map(|i| overlay_bar(&inst, 1_700_000_000 + i))
+        .collect();
+    overlay.merge(key.clone(), bars);
+    let kept = overlay.get(&key).unwrap();
+    assert_eq!(kept.len(), MAX_BARS_PER_SERIES);
+    // The newest bars are kept.
+    assert_eq!(
+        kept.last().unwrap().timestamp.timestamp(),
+        1_700_000_000 + MAX_BARS_PER_SERIES as i64 + 9
+    );
+}
+
+type FeedPortError = tantra_runtime_engine::runtime::market_feed::ports::PortError;
+
+struct FailingReader(fn() -> FeedPortError);
+
+#[async_trait::async_trait]
+impl tantra_runtime_engine::runtime::market_feed::ports::BarReader for FailingReader {
+    async fn read_bars(
+        &self,
+        _request: &tantra_runtime_engine::runtime::market_feed::ports::BarRequest,
+    ) -> tantra_runtime_engine::runtime::market_feed::ports::PortResult<Vec<tantra_core::Bar>> {
+        Err((self.0)())
+    }
+}
+
+#[tokio::test]
+async fn overlay_reader_hides_only_unsupported_from_inner_reader() {
+    use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, BarRequest};
+    use tantra_runtime_server::OverlayBarReader;
+    let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
+    let spec = BarSpecification::new(15, BarAggregation::Minute, PriceType::Last);
+    let request = BarRequest::new(inst.clone(), spec, None, None).unwrap();
+    let overlay = Arc::new(tokio::sync::RwLock::new(
+        tantra_runtime_server::DownloadedBars::default(),
+    ));
+    overlay.write().await.merge(
+        (inst.to_string(), "15:Minute".to_string()),
+        vec![overlay_bar(&inst, 1_700_000_000)],
+    );
+
+    let not_found = OverlayBarReader {
+        inner: Arc::new(FailingReader(|| FeedPortError::Unsupported("x".into()))),
+        overlay: Arc::clone(&overlay),
+    };
+    assert_eq!(not_found.read_bars(&request).await.unwrap().len(), 1);
+
+    let timeout = OverlayBarReader {
+        inner: Arc::new(FailingReader(|| FeedPortError::Internal("disk".into()))),
+        overlay,
+    };
+    assert!(matches!(
+        timeout.read_bars(&request).await,
+        Err(FeedPortError::Internal(_))
+    ));
+}
+
 fn v2(uri: &str) -> String {
     if uri.starts_with("/api/") {
         uri.to_string()

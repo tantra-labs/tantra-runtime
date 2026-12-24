@@ -110,7 +110,10 @@ pub use routes::{
     get_capabilities, get_health, get_orders, get_strategies, get_sweep_by_id,
     post_close_positions, post_orders, post_strategies, post_sweeps, post_verify_strategy,
 };
-pub use state::{AppState, LoopSessionStore};
+pub use state::{
+    AppState, DownloadedBars, LoopSessionStore, MAX_BARS_PER_SERIES, MAX_DOWNLOADED_SERIES,
+    OverlayBarReader,
+};
 pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use streams::get_backtest_events;
 pub use tantra_runtime_api::JournalWriter;
