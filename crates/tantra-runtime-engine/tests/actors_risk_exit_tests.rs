@@ -101,7 +101,7 @@ fn harness(configure: impl FnOnce(RiskActor) -> RiskActor) -> Harness {
     engine.with(|e| {
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            ALGO,
+            &tantra_core::AlgoId::new(ALGO),
             chrono::Utc::now(),
         )
     });

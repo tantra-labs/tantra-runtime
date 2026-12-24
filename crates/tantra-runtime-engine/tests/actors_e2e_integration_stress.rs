@@ -75,7 +75,7 @@ async fn test_e2e_full_pipeline_integration() {
     // Pre-register algo_id to comply with SEBI algo registry rule
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "e2e-algo-001",
+        &tantra_core::AlgoId::new("e2e-algo-001"),
         chrono::Utc::now(),
     );
 

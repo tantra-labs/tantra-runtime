@@ -186,7 +186,7 @@ async fn test_actor_runtime_with_observability_and_audit() {
     // Register the algo_id so the risk engine accepts orders from it
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "algo-obs-runtime",
+        &tantra_core::AlgoId::new("algo-obs-runtime"),
         chrono::Utc::now(),
     );
 

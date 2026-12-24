@@ -440,7 +440,7 @@ impl AppState {
         engine.set_limits(limits);
         engine.register_algo_by(
             &tantra_risk::OperatorId::service("rest-orders"),
-            crate::orders::REST_ALGO_ID,
+            &tantra_core::AlgoId::new(crate::orders::REST_ALGO_ID),
             chrono::Utc::now(),
         );
         let orders = OrderLedger::default();

@@ -193,7 +193,7 @@ fn gate(register: bool) -> SharedRiskEngine {
     if register {
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            "ops-algo",
+            &tantra_core::AlgoId::new("ops-algo"),
             chrono::Utc::now(),
         );
     }

@@ -80,7 +80,7 @@ fn engine(starting_cash: i64) -> BacktestEngine<SipBuyer> {
     let mut risk = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
     risk.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        NAME,
+        &tantra_core::AlgoId::new(NAME),
         chrono::Utc::now(),
     );
     let config = BacktestConfig {

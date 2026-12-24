@@ -148,7 +148,7 @@ fn try_run_events_propagates_fractional_quantity_as_run_failure() {
     risk.set_limits(l);
     risk.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "fractional_qty_test_strategy",
+        &tantra_core::AlgoId::new("fractional_qty_test_strategy"),
         chrono::Utc::now(),
     );
     let calendar: Arc<dyn tantra_core::TradingCalendar> = Arc::new(NseTradingCalendar::new());

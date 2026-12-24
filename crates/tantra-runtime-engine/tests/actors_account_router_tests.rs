@@ -504,7 +504,7 @@ fn trip_daily_loss(r: &Rig) {
         e.set_limits(l);
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            "ALGO-1",
+            &tantra_core::AlgoId::new("ALGO-1"),
             chrono::Utc::now(),
         );
         e.record_pnl("ALGO-1", -dec(1000), Utc::now());

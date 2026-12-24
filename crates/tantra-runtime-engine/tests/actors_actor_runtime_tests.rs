@@ -337,7 +337,7 @@ async fn test_execution_actor_composes_exec_stack() {
     risk_engine.with(|e| {
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            "algo-stack-test",
+            &tantra_core::AlgoId::new("algo-stack-test"),
             chrono::Utc::now(),
         )
     });

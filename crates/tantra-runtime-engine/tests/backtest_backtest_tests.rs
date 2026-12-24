@@ -74,7 +74,7 @@ fn test_historical_day_backtest_with_indian_cost_and_settlement() {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "algo-nse-equity",
+        &tantra_core::AlgoId::new("algo-nse-equity"),
         chrono::Utc::now(),
     );
 
@@ -247,7 +247,7 @@ fn test_deterministic_llm_prompt_replay_backtest() {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        algo_id,
+        &tantra_core::AlgoId::new(algo_id),
         chrono::Utc::now(),
     );
     let band = PriceBand::try_new(
@@ -330,7 +330,7 @@ fn test_backtest_fees_match_kokoro_tax_calculator() {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "algo-nse-equity",
+        &tantra_core::AlgoId::new("algo-nse-equity"),
         chrono::Utc::now(),
     );
     let band = PriceBand::try_new(
@@ -471,7 +471,7 @@ fn test_t1_settlement_moves_cash_not_equity() {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "algo-nse-equity",
+        &tantra_core::AlgoId::new("algo-nse-equity"),
         chrono::Utc::now(),
     );
     let band = PriceBand::try_new(

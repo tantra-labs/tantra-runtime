@@ -72,7 +72,7 @@ fn make_engine(instrument: &InstrumentId, latency_us: u64) -> BacktestEngine<Onc
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        strategy.name(),
+        &tantra_core::AlgoId::new(strategy.name()),
         chrono::Utc::now(),
     );
 

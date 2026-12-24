@@ -293,7 +293,13 @@ impl BacktestExecutor {
 
         // The engine runs the strategy under its own SEBI algo id: register it so the
         // pre-trade gate's AlgoNotRegistered check cannot refuse every order.
-        let algo_id = strategy.name().to_string();
+        let algo_id = tantra_core::AlgoId::parse(strategy.name()).map_err(|e| {
+            invalid(
+                "strategy_id",
+                "invalid_algo_id",
+                format!("strategy name is not a valid algo id: {e}"),
+            )
+        })?;
         // Backtests are intentionally Permissive: they replay history without live reference
         // data (price bands / freeze limits).
         let mut risk_engine = RiskEngine::default();

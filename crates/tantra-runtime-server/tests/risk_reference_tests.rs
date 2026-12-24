@@ -188,7 +188,7 @@ async fn fail_closed_refuses_before_the_loader_and_admits_after() {
         e.set_limits(l);
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            ALGO,
+            &tantra_core::AlgoId::new(ALGO),
             chrono::Utc::now(),
         );
     });

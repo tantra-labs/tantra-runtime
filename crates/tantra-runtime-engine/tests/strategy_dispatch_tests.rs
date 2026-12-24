@@ -102,7 +102,7 @@ fn test_sebi_risk_gate_latency_slo() {
     let algo_id = "SEBI_PERF_TEST";
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        algo_id,
+        &tantra_core::AlgoId::new(algo_id),
         chrono::Utc::now(),
     );
 

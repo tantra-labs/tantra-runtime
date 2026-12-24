@@ -54,7 +54,7 @@ fn gate(limits: RiskLimits) -> SharedRiskEngine {
     risk.with(|e| {
         e.register_algo_by(
             &tantra_risk::OperatorId::service("test"),
-            "ALGO-1",
+            &tantra_core::AlgoId::new("ALGO-1"),
             chrono::Utc::now(),
         )
     });

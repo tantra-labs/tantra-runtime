@@ -637,8 +637,15 @@ impl RiskActor {
 
                 RiskMsg::HaltAlgo { algo_id, reason } => {
                     warn!(algo_id = %algo_id, reason = %reason, "Halting algo in RiskActor");
-                    self.risk_engine
-                        .with(|e| e.halt_algo(&algo_id, reason, Utc::now()));
+                    match tantra_core::AlgoId::parse(algo_id.as_str()) {
+                        Ok(id) => {
+                            self.risk_engine
+                                .with(|e| e.halt_algo(&id, reason, Utc::now()));
+                        }
+                        Err(err) => {
+                            warn!(algo_id = %algo_id, error = %err, "Rejected halt for malformed algo id");
+                        }
+                    }
                 }
 
                 RiskMsg::ResumeAlgo { algo_id, operator } => {

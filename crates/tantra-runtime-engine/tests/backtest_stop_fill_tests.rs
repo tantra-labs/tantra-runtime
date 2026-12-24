@@ -126,7 +126,7 @@ fn backtest_engine(strategy: ScriptedStrategy) -> BacktestEngine<ScriptedStrateg
     // risk engine must register that exact id (mirrors engine_strategy_runner_tests).
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        strategy.name(),
+        &tantra_core::AlgoId::new(strategy.name()),
         chrono::Utc::now(),
     );
     BacktestEngine::new(
