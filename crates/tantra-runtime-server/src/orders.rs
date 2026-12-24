@@ -60,7 +60,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tantra_core::rust_decimal::Decimal;
-use tantra_core::rust_decimal::prelude::FromPrimitive;
+use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_core::{
     AccountId, AlgoId, ClientOrderId, InstrumentId, Money, OrderSide, Price, Quantity, TimeInForce,
 };
@@ -206,7 +206,7 @@ async fn check_risk(
                 "order refused by risk: lot_multiple: quantity {quantity} is not a multiple of the {lot} lot size"
             ),
         )
-        .with_context(json!({"rule": "lot_multiple", "lot": lot})));
+        .with_context(json!({"rule": "lot_multiple", "lot": lot.to_f64()})));
     }
     // Tick size: a limit price must sit on the instrument's tick grid.
     if let Some(px) = price {
@@ -220,7 +220,7 @@ async fn check_risk(
                 "rule": "tick_size",
                 "field": "price",
                 "reason": "off_tick",
-                "tick": tick,
+                "tick": tick.to_f64(),
             })));
         }
     }
@@ -302,25 +302,17 @@ async fn check_risk(
 }
 
 /// Whether `quantity` is a whole number of `lot`-sized lots.
-fn is_lot_multiple(quantity: Decimal, lot: f64) -> bool {
-    let Some(lot) = Decimal::from_f64(lot) else {
-        return true;
-    };
-    if lot.is_zero() {
-        return true;
-    }
-    (quantity / lot).fract().is_zero()
+///
+/// Fails closed (runtime gap 0024): a zero lot or an arithmetic overflow refuses the order.
+fn is_lot_multiple(quantity: Decimal, lot: Decimal) -> bool {
+    quantity.checked_rem(lot).is_some_and(|r| r.is_zero())
 }
 
 /// Whether `price` sits on the `tick`-sized grid (a whole number of ticks from zero).
-fn on_tick_grid(price: Decimal, tick: f64) -> bool {
-    let Some(tick) = Decimal::from_f64(tick) else {
-        return true;
-    };
-    if tick.is_zero() {
-        return true;
-    }
-    (price / tick).fract().is_zero()
+///
+/// Fails closed (runtime gap 0024): a zero tick or an arithmetic overflow refuses the order.
+fn on_tick_grid(price: Decimal, tick: Decimal) -> bool {
+    price.checked_rem(tick).is_some_and(|r| r.is_zero())
 }
 
 /// The collar deviation of `price` from `reference`, in basis points (1 bp = 0.01%).

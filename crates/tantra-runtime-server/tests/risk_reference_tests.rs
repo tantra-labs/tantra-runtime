@@ -1,6 +1,7 @@
 //! Live risk-gate reference loader (tantra-runtime gap 0039): price bands and freeze limits from
 //! the lakehouse root reach the shared gate.
 
+use rust_decimal_macros::dec;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ fn state(root: Option<&Path>) -> AppState {
         .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
         .unwrap();
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
-    let instrument = Instrument::new(id, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05);
+    let instrument = Instrument::try_new(id, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap();
     let s = AppState::from_reader(DatasetReader::new(dataset, vec![instrument]));
     match root {
         Some(r) => s.with_lakehouse_root(r),

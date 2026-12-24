@@ -37,10 +37,6 @@ use tantra_runtime_engine::runtime::market_feed::wire::{
 const DEFAULT_HALF_STRIKE_STEPS: i32 = 14;
 const RISK_FREE_RATE: Decimal = Decimal::from_parts(65, 0, 0, false, 3); // 0.065
 
-fn to_dec(val: f64) -> Decimal {
-    Decimal::from_f64_retain(val).unwrap_or(Decimal::ZERO)
-}
-
 fn default_lot_size(fno_root: &str) -> Decimal {
     match fno_root {
         "NIFTY" => Decimal::from(75),
@@ -539,7 +535,7 @@ pub(crate) async fn get_options_chain(
     if spot_price.is_none()
         && let Some(last_bar) = bars.last()
     {
-        let c = last_bar.close.value().round_dp(2);
+        let c = crate::experimental_analysis::money_2dp(last_bar.close.value());
         if c > Decimal::ZERO {
             spot_price = Some(c);
             spot_source = SpotSource::LastBarClose;
@@ -604,7 +600,12 @@ pub(crate) async fn get_options_chain(
 
     let meta_lot_size = underlying_meta
         .as_ref()
-        .map(|inst| to_dec(inst.lot_size()).round_dp(0))
+        .map(|inst| {
+            inst.lot_size().round_dp_with_strategy(
+                0,
+                tantra_core::rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+            )
+        })
         .filter(|l| *l > Decimal::ONE);
     let contract_lot_size = contracts
         .iter()

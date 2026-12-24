@@ -46,9 +46,8 @@ fn to_api_kind(kind: tantra_core::InstrumentKind) -> tantra_runtime_api::wire::I
 
 /// Converts a `tantra-feed` reference-data record (this crate's instrument master port still
 /// answers in that shape; see `state.rs`'s module doc) to the `tantra_runtime_api::wire::Instrument`
-/// read model `GET /instruments` actually serializes. `lot_size`/`tick_size` are `f64` on the
-/// feed side (its Parquet catalog predates `Decimal`) and `Decimal` on the wire, so they are
-/// converted at this one JSON-response boundary, not threaded through as `f64`.
+/// read model `GET /instruments` actually serializes. `lot_size`/`tick_size` are exact
+/// `Decimal` on both sides (runtime gap 0024).
 fn to_api_instrument(
     instrument: &tantra_runtime_engine::runtime::market_feed::wire::Instrument,
 ) -> tantra_runtime_api::wire::Instrument {
@@ -56,8 +55,8 @@ fn to_api_instrument(
         instrument.id().clone(),
         to_api_kind(instrument.kind()),
         instrument.currency(),
-        Decimal::from_f64_retain(instrument.lot_size()).unwrap_or_default(),
-        Decimal::from_f64_retain(instrument.tick_size()).unwrap_or_default(),
+        instrument.lot_size(),
+        instrument.tick_size(),
     )
 }
 

@@ -691,9 +691,8 @@ pub(crate) async fn get_catalog(
             asset_class,
             instrument_kind: to_wire_kind(inst.kind()),
             currency: inst.currency().to_string(),
-            lot_size: Decimal::from_f64_retain(inst.lot_size()).unwrap_or(Decimal::ONE),
-            tick_size: Decimal::from_f64_retain(inst.tick_size())
-                .unwrap_or_else(|| Decimal::new(5, 2)),
+            lot_size: inst.lot_size(),
+            tick_size: inst.tick_size(),
         };
 
         if inst.kind() == tantra_core::InstrumentKind::Index {
@@ -1840,6 +1839,15 @@ fn instrument_text_matches(candidate: &str, canonical_id: &InstrumentId) -> bool
         || cand_upper.contains(&format!(":{sym_upper}-"))
 }
 
+/// Rounds a spot price to 2 decimals and keeps exactly 2 (`1382.4` -> `1382.40`), the scale the
+/// API has always sent; exact quotes (tantra-market plan 0009) no longer carry the f64 noise that
+/// used to pad it.
+pub(crate) fn money_2dp(value: Decimal) -> Decimal {
+    let mut v = value.round_dp(2);
+    v.rescale(2);
+    v
+}
+
 pub(crate) async fn read_live_spot(
     state: &AppState,
     canonical_id: &InstrumentId,
@@ -1849,13 +1857,13 @@ pub(crate) async fn read_live_spot(
     {
         let p = snap.last.price().value();
         if p > Decimal::ZERO {
-            return Some(p.round_dp(2));
+            return Some(money_2dp(p));
         }
     }
     if let Ok(Some(q)) = state.quotes.read_quote(canonical_id, None).await {
         let mid = q.mark().unwrap_or_default();
         if mid > Decimal::ZERO {
-            return Some(mid.round_dp(2));
+            return Some(money_2dp(mid));
         }
     }
     None
@@ -1908,9 +1916,8 @@ pub(crate) async fn post_options_overlay(
         Err(resp) => return resp,
     };
     let canonical_id = instrument.id().clone();
-    let lot_size = Decimal::from_f64_retain(instrument.lot_size()).unwrap_or(Decimal::ONE);
-    let tick_size =
-        Decimal::from_f64_retain(instrument.tick_size()).unwrap_or_else(|| Decimal::new(5, 2));
+    let lot_size = instrument.lot_size();
+    let tick_size = instrument.tick_size();
 
     let daily_bars =
         match load_daily_study_bars(&state, &canonical_id, start_date, end_date, false).await {

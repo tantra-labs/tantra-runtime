@@ -79,7 +79,7 @@ impl InstrumentMaster for FakeFeed {
             .collect();
         chain.sort_by(|a, b| {
             let expiry = |i: &Instrument| i.expiry().unwrap_or(chrono::NaiveDate::MAX);
-            let strike = |i: &Instrument| i.strike().unwrap_or(f64::INFINITY);
+            let strike = |i: &Instrument| i.strike().unwrap_or(Decimal::MAX);
             let ot = |i: &Instrument| match i.option_type() {
                 Some(OptionType::Call) => 0u8,
                 Some(OptionType::Put) => 1u8,
@@ -263,7 +263,7 @@ async fn history_caps_at_limit_and_flags_downsampled() {
 
 #[tokio::test]
 async fn search_instruments_matches_symbol_case_insensitively() {
-    let instrument = Instrument::new(reliance(), InstrumentKind::Equity, Currency::Inr, 1.0, 0.05);
+    let instrument = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap();
     let reader = reader_over(
         FakeFeed {
             instruments: vec![instrument],
@@ -325,7 +325,7 @@ async fn block_deals_are_explicitly_unavailable() {
 
 #[tokio::test]
 async fn snapshot_source_reports_universe_from_instrument_catalog() {
-    let instrument = Instrument::new(reliance(), InstrumentKind::Equity, Currency::Inr, 1.0, 0.05);
+    let instrument = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap();
     let source = FeedSnapshotSource::new(Arc::new(FakeFeed {
         instruments: vec![instrument],
         ..Default::default()
@@ -348,20 +348,20 @@ async fn snapshot_source_reports_no_universe_when_catalog_empty() {
     assert_eq!(snapshot.universe, None);
 }
 
-fn option_instrument(symbol: &str, expiry: &str, strike: f64, ot: OptionType) -> Instrument {
-    Instrument::new(
+fn option_instrument(symbol: &str, expiry: &str, strike: Decimal, ot: OptionType) -> Instrument {
+    Instrument::try_new(
         InstrumentId::try_new(Exchange::Nfo, symbol).unwrap(),
         InstrumentKind::Option,
         Currency::Inr,
-        25.0,
-        0.05,
-    )
-    .with_derivative(
+        dec!(25),
+        dec!(0.05),
+    ).unwrap()
+    .try_with_derivative(
         Some(chrono::NaiveDate::parse_from_str(expiry, "%Y-%m-%d").unwrap()),
         Some(strike),
         Some(ot),
         Some("NIFTY".to_string()),
-    )
+    ).unwrap()
 }
 
 #[tokio::test]
@@ -488,20 +488,20 @@ async fn options_chain_serves_catalog_contracts_with_quotes_and_filters() {
     let mut banknifty = option_instrument(
         "BANKNIFTY26NOV24000CE",
         "2026-11-26",
-        24000.0,
+        dec!(24000),
         OptionType::Call,
     );
-    banknifty = banknifty.with_derivative(
+    banknifty = banknifty.try_with_derivative(
         Some(chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap()),
-        Some(24000.0),
+        Some(dec!(24000)),
         Some(OptionType::Call),
         Some("BANKNIFTY".to_string()),
-    );
+    ).unwrap();
     let feed = FakeFeed {
         instruments: vec![
-            option_instrument("NIFTY26NOV24500CE", "2026-11-26", 24500.0, OptionType::Call),
-            option_instrument("NIFTY26NOV24000CE", "2026-11-26", 24000.0, OptionType::Call),
-            option_instrument("NIFTY26NOV24000PE", "2026-11-26", 24000.0, OptionType::Put),
+            option_instrument("NIFTY26NOV24500CE", "2026-11-26", dec!(24500), OptionType::Call),
+            option_instrument("NIFTY26NOV24000CE", "2026-11-26", dec!(24000), OptionType::Call),
+            option_instrument("NIFTY26NOV24000PE", "2026-11-26", dec!(24000), OptionType::Put),
             banknifty,
         ],
         quote: Some(quote),
@@ -695,15 +695,15 @@ async fn quote_prefers_live_trade_print_when_wired() {
 
 #[tokio::test]
 async fn search_instruments_uses_display_name() {
-    let named = Instrument::new(reliance(), InstrumentKind::Equity, Currency::Inr, 1.0, 0.05)
+    let named = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap()
         .with_display_name("RELIANCE INDUSTRIES");
-    let unnamed = Instrument::new(
+    let unnamed = Instrument::try_new(
         InstrumentId::try_new(Exchange::Nse, "TATAMOTORS").unwrap(),
         InstrumentKind::Equity,
         Currency::Inr,
-        1.0,
-        0.05,
-    );
+        dec!(1),
+        dec!(0.05),
+    ).unwrap();
     let reader = reader_over(
         FakeFeed {
             instruments: vec![named, unnamed],

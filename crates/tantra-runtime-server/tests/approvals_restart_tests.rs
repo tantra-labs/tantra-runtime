@@ -2,6 +2,7 @@
 //! is won by exactly one replica, expired items cannot be approved, and a store failure queues
 //! and submits nothing.
 
+use rust_decimal_macros::dec;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +34,7 @@ fn base_state() -> AppState {
         .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
         .unwrap();
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
-    let instrument = Instrument::new(id, InstrumentKind::Equity, Currency::Inr, 25.0, 0.05);
+    let instrument = Instrument::try_new(id, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap();
     AppState::from_reader(DatasetReader::new(dataset, vec![instrument]))
 }
 

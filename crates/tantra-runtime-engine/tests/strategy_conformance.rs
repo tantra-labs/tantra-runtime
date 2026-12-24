@@ -8,6 +8,7 @@
 //! suite (`python/tests/integration/test_strategy_conformance.py`) reads the
 //! same file.
 
+use rust_decimal_macros::dec;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -45,8 +46,8 @@ fn instrument(v: &Value) -> Instrument {
         instrument_id(&v["instrument_id"]),
         kind,
         currency,
-        v["lot_size"].as_f64().unwrap(),
-        v["tick_size"].as_f64().unwrap(),
+        v["lot_size"].as_f64().map(|x| Decimal::try_from(x).unwrap()).unwrap(),
+        v["tick_size"].as_f64().map(|x| Decimal::try_from(x).unwrap()).unwrap(),
     )
 }
 

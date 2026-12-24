@@ -6,6 +6,7 @@
 //! - Live option chain (`ChainReader`) vs honest `"theoretical_model"` fallback
 //! - Real `RuntimeStrategyRunner` replacing hardcoded stub outputs
 
+use rust_decimal::prelude::ToPrimitive;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -239,55 +240,55 @@ fn build_state_with_reliance_daily(
     .unwrap();
 
     let mut instruments = vec![
-        Instrument::new(
+        Instrument::try_new(
             InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
             InstrumentKind::Equity,
             Currency::Inr,
-            250.0,
-            0.05,
-        ),
-        Instrument::new(
+            dec!(250),
+            dec!(0.05),
+        ).unwrap(),
+        Instrument::try_new(
             InstrumentId::try_new(Exchange::Nse, "NIFTYBEES").unwrap(),
             InstrumentKind::Index,
             Currency::Inr,
-            50.0,
-            0.05,
-        ),
-        Instrument::new(
+            dec!(50),
+            dec!(0.05),
+        ).unwrap(),
+        Instrument::try_new(
             InstrumentId::try_new(Exchange::Mcx, "GOLD").unwrap(),
             InstrumentKind::Future,
             Currency::Inr,
-            100.0,
-            1.0,
-        ),
+            dec!(100),
+            dec!(1.0),
+        ).unwrap(),
     ];
 
     let expiry = start + Duration::days(180);
     if with_live_chain {
-        for strike in [2200.0, 2300.0, 2400.0, 2500.0, 2600.0, 2700.0] {
+        for strike in [dec!(2200), dec!(2300), dec!(2400), dec!(2500), dec!(2600), dec!(2700)] {
             let ce_id =
-                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}CE", strike as u64))
+                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}CE", strike.to_u64().unwrap()))
                     .unwrap();
             let pe_id =
-                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}PE", strike as u64))
+                InstrumentId::try_new(Exchange::Nse, format!("RELIANCE25DEC{}PE", strike.to_u64().unwrap()))
                     .unwrap();
             instruments.push(
-                Instrument::new(ce_id, InstrumentKind::Option, Currency::Inr, 250.0, 0.05)
-                    .with_derivative(
+                Instrument::try_new(ce_id, InstrumentKind::Option, Currency::Inr, dec!(250), dec!(0.05)).unwrap()
+                    .try_with_derivative(
                         Some(expiry),
                         Some(strike),
                         Some(OptionType::Call),
                         Some("RELIANCE".to_string()),
-                    ),
+                    ).unwrap(),
             );
             instruments.push(
-                Instrument::new(pe_id, InstrumentKind::Option, Currency::Inr, 250.0, 0.05)
-                    .with_derivative(
+                Instrument::try_new(pe_id, InstrumentKind::Option, Currency::Inr, dec!(250), dec!(0.05)).unwrap()
+                    .try_with_derivative(
                         Some(expiry),
                         Some(strike),
                         Some(OptionType::Put),
                         Some("RELIANCE".to_string()),
-                    ),
+                    ).unwrap(),
             );
         }
     }

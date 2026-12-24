@@ -159,13 +159,13 @@ async fn offline_underlying_returns_theoretical_bs_with_null_bid_ask() {
     let rel_id = InstrumentId::try_new(Exchange::Nse, "RELIANCE-EQ").unwrap();
     let slice = build_daily_spot_slice(rel_id.clone(), &[1350.0, 1362.5, 1370.0, 1368.2, 1382.4]);
     let dataset = Dataset::from_slices(vec![slice]).unwrap();
-    let instruments = vec![Instrument::new(
+    let instruments = vec![Instrument::try_new(
         rel_id,
         InstrumentKind::Equity,
         Currency::Inr,
-        500.0,
-        0.05,
-    )];
+        dec!(500),
+        dec!(0.05),
+    ).unwrap()];
     let state = AppState::from_reader(DatasetReader::new(dataset, instruments));
     let app = api_router_with(state);
 
@@ -237,42 +237,42 @@ async fn live_chain_joins_contracts_quotes_and_oi_history_across_expiries() {
     let exp1 = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
     let exp2 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
 
-    let mut instruments = vec![Instrument::new(
+    let mut instruments = vec![Instrument::try_new(
         nifty_id,
         InstrumentKind::Index,
         Currency::Inr,
-        75.0,
-        0.05,
-    )];
+        dec!(75),
+        dec!(0.05),
+    ).unwrap()];
 
-    let mut add_opt = |sym: &str, exp: NaiveDate, strike: f64, kind: OptionType| -> InstrumentId {
+    let mut add_opt = |sym: &str, exp: NaiveDate, strike: Decimal, kind: OptionType| -> InstrumentId {
         let id = InstrumentId::try_new(Exchange::Nfo, sym).unwrap();
         instruments.push(
-            Instrument::new(
+            Instrument::try_new(
                 id.clone(),
                 InstrumentKind::Option,
                 Currency::Inr,
-                75.0,
-                0.05,
-            )
-            .with_derivative(
+                dec!(75),
+                dec!(0.05),
+            ).unwrap()
+            .try_with_derivative(
                 Some(exp),
                 Some(strike),
                 Some(kind),
                 Some("NIFTY".to_string()),
-            ),
+            ).unwrap(),
         );
         id
     };
 
-    let ce_25750 = add_opt("NIFTY24NOV25750CE", exp1, 25750.0, OptionType::Call);
-    let pe_25750 = add_opt("NIFTY24NOV25750PE", exp1, 25750.0, OptionType::Put);
-    let ce_25800 = add_opt("NIFTY24NOV25800CE", exp1, 25800.0, OptionType::Call);
-    let pe_25800 = add_opt("NIFTY24NOV25800PE", exp1, 25800.0, OptionType::Put);
-    let ce_25850 = add_opt("NIFTY24NOV25850CE", exp1, 25850.0, OptionType::Call);
-    let pe_25850 = add_opt("NIFTY24NOV25850PE", exp1, 25850.0, OptionType::Put);
-    let _dec_ce_25800 = add_opt("NIFTY01DEC25800CE", exp2, 25800.0, OptionType::Call);
-    let _dec_pe_25800 = add_opt("NIFTY01DEC25800PE", exp2, 25800.0, OptionType::Put);
+    let ce_25750 = add_opt("NIFTY24NOV25750CE", exp1, dec!(25750), OptionType::Call);
+    let pe_25750 = add_opt("NIFTY24NOV25750PE", exp1, dec!(25750), OptionType::Put);
+    let ce_25800 = add_opt("NIFTY24NOV25800CE", exp1, dec!(25800), OptionType::Call);
+    let pe_25800 = add_opt("NIFTY24NOV25800PE", exp1, dec!(25800), OptionType::Put);
+    let ce_25850 = add_opt("NIFTY24NOV25850CE", exp1, dec!(25850), OptionType::Call);
+    let pe_25850 = add_opt("NIFTY24NOV25850PE", exp1, dec!(25850), OptionType::Put);
+    let _dec_ce_25800 = add_opt("NIFTY01DEC25800CE", exp2, dec!(25800), OptionType::Call);
+    let _dec_pe_25800 = add_opt("NIFTY01DEC25800PE", exp2, dec!(25800), OptionType::Put);
 
     let oi_store = Arc::new(InMemoryOpenInterestStore::new());
     let prev_day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
@@ -435,31 +435,31 @@ async fn live_chain_without_oi_reports_null_oi_pcr_and_max_pain() {
     let dataset = Dataset::from_slices(vec![slice]).unwrap();
     let exp1 = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
 
-    let mut instruments = vec![Instrument::new(
+    let mut instruments = vec![Instrument::try_new(
         nifty_id,
         InstrumentKind::Index,
         Currency::Inr,
-        75.0,
-        0.05,
-    )];
+        dec!(75),
+        dec!(0.05),
+    ).unwrap()];
     for (sym, kind) in [
         ("NIFTY24NOV25800CE", OptionType::Call),
         ("NIFTY24NOV25800PE", OptionType::Put),
     ] {
         instruments.push(
-            Instrument::new(
+            Instrument::try_new(
                 InstrumentId::try_new(Exchange::Nfo, sym).unwrap(),
                 InstrumentKind::Option,
                 Currency::Inr,
-                75.0,
-                0.05,
-            )
-            .with_derivative(
+                dec!(75),
+                dec!(0.05),
+            ).unwrap()
+            .try_with_derivative(
                 Some(exp1),
-                Some(25800.0),
+                Some(dec!(25800)),
                 Some(kind),
                 Some("NIFTY".to_string()),
-            ),
+            ).unwrap(),
         );
     }
 

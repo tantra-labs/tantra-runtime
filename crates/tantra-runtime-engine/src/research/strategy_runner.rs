@@ -148,12 +148,9 @@ pub fn resolve_lot_and_tick(
     lot_override: Option<Decimal>,
     tick_override: Option<Decimal>,
 ) -> (Decimal, Decimal) {
-    let inst_lot = Decimal::from_f64_retain(inst.lot_size())
-        .filter(|v| *v > Decimal::ZERO)
-        .unwrap_or_else(|| Decimal::from(50));
-    let inst_tick = Decimal::from_f64_retain(inst.tick_size())
-        .filter(|v| *v > Decimal::ZERO)
-        .unwrap_or_else(|| Decimal::new(5, 2));
+    // `Instrument` validates positive lot/tick on construction (runtime gap 0024).
+    let inst_lot = inst.lot_size();
+    let inst_tick = inst.tick_size();
     (
         lot_override
             .filter(|v| *v > Decimal::ZERO)

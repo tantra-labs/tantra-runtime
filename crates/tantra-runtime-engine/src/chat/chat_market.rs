@@ -466,7 +466,12 @@ impl MarketReader for FeedMarketReader {
                     .map(str::to_string)
                     .unwrap_or_else(|| inst.id().symbol().to_string()),
                 exchange: inst.id().exchange().as_str().to_string(),
-                lot_size: Some(inst.lot_size().round() as u64),
+                lot_size: tantra_core::rust_decimal::prelude::ToPrimitive::to_u64(
+                    &inst.lot_size().round_dp_with_strategy(
+                        0,
+                        tantra_core::rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                    ),
+                ),
             })
             .collect();
         Ok(hits)
