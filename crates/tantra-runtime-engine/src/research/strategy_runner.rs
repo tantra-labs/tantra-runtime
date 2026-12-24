@@ -16,10 +16,11 @@ use tantra_core::rust_decimal::Decimal;
 use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_market_compute::finance::studies::pipeline::{
-    ElephantZonesExtractor, EntrySignalPrimitive, ExpiryHorizon as DomainHorizon,
-    HedgeOverlayPolicy, HedgeRecommendation as DomainHedge, HedgeStructureKind as DomainStructure,
-    HedgeSynthesisInput, HedgeSynthesizer, LoopEvalRequest, Orb15Extractor, OrbBreakoutEntryFilter,
-    OuterBufferStopPolicy, ParameterSweepRequest, ParameterSweepRunner, RejectionWickFilter,
+    ElephantFootprintExtractor, ElephantFootprintSignalFilter, ElephantZonesExtractor,
+    EntrySignalPrimitive, ExpiryHorizon as DomainHorizon, HedgeOverlayPolicy,
+    HedgeRecommendation as DomainHedge, HedgeStructureKind as DomainStructure, HedgeSynthesisInput,
+    HedgeSynthesizer, LoopEvalRequest, Orb15Extractor, OrbBreakoutEntryFilter,
+    OuterBufferStopPolicy, ParameterSweepRequest, ParameterSweepRunner,
     SessionPreset as DomainSessionPreset, SignalDirection, SplitArtifactGuard,
     StandardIndicatorEvaluator, StopExitPolicy, StopPolicyMode, StrategyLoopKernel,
     StrategyParameterBounds, StudyBar, ZoneExtractor, ZoneTouchEntryFilter,
@@ -337,6 +338,73 @@ impl RuntimeStrategyRunner {
         Ok(bars)
     }
 
+    async fn load_intraday_bars(
+        &self,
+        canonical_id: &InstrumentId,
+        step_minutes: u32,
+        asset_class: DomainAssetClass,
+    ) -> Result<(Vec<StudyBar>, DomainSessionPreset), String> {
+        let end_date = Utc::now().date_naive();
+        let start_date = end_date - Duration::days(120);
+        let from_utc: DateTime<Utc> = (start_date - Duration::days(1))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let to_utc: DateTime<Utc> = (end_date + Duration::days(2))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let spec = BarSpecification::new(step_minutes, BarAggregation::Minute, PriceType::Last);
+        let bar_req = BarRequest::new(
+            canonical_id.clone(),
+            spec,
+            Some(UnixNanos::from_datetime(from_utc)),
+            Some(UnixNanos::from_datetime(to_utc)),
+        )
+        .map_err(|e| format!("invalid bar request: {e:?}"))?;
+        let raw_bars = self.bars.read_bars(&bar_req).await.map_err(|e| {
+            format!("failed to read {step_minutes}m bars for {canonical_id}: {e:?}")
+        })?;
+
+        let ist_offset = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
+        let mut dedup: BTreeMap<(NaiveDate, u16), StudyBar> = BTreeMap::new();
+        for bar in raw_bars {
+            let dt_ist = bar.timestamp.with_timezone(&ist_offset);
+            let d = dt_ist.date_naive();
+            let minute_of_day = u16::try_from(
+                dt_ist.format("%H").to_string().parse::<u32>().unwrap_or(9) * 60
+                    + dt_ist.format("%M").to_string().parse::<u32>().unwrap_or(15),
+            )
+            .unwrap_or(555);
+            dedup.insert(
+                (d, minute_of_day),
+                StudyBar {
+                    date: d,
+                    minute_of_day: Some(minute_of_day),
+                    open: bar.open.value(),
+                    high: bar.high.value(),
+                    low: bar.low.value(),
+                    close: bar.close.value(),
+                    volume: bar.volume.value(),
+                    dividend: Decimal::ZERO,
+                    split_factor: Decimal::ZERO,
+                },
+            );
+        }
+        let bars: Vec<StudyBar> = dedup.into_values().collect();
+        if bars.is_empty() {
+            return Err(format!(
+                "no {step_minutes}m bars available for {canonical_id}"
+            ));
+        }
+        let preset = match asset_class {
+            DomainAssetClass::Commodity => DomainSessionPreset::McxCommodity,
+            DomainAssetClass::Forex => DomainSessionPreset::FxSession,
+            _ => DomainSessionPreset::NseSep2025Expiry,
+        };
+        Ok((bars, preset))
+    }
+
     async fn read_spot(&self, canonical_id: &InstrumentId) -> Option<Decimal> {
         if let Ok(Some(q)) = self.quotes.read_quote(canonical_id, None).await {
             let mid = q.mark().unwrap_or_default();
@@ -393,10 +461,11 @@ impl RuntimeStrategyRunner {
         sl_buffer_atr: Decimal,
     ) -> Result<RunnerPrimitives, String> {
         match strategy.trim().to_ascii_lowercase().as_str() {
-            "elephant_edge_v3" | "elephant_edge" | "ee" | "ee+" | "ee_plus" => Ok((
+            "elephant_edge_v4" | "elephant_edge_v3" | "elephant_edge" | "elephant_footprint"
+            | "ee" | "ee+" | "ee_plus" => Ok((
                 "elephant_edge_v3",
-                Box::new(ElephantZonesExtractor::default().with_sl_buffer_atr(sl_buffer_atr)),
-                Box::new(RejectionWickFilter::default()),
+                Box::new(ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr)),
+                Box::new(ElephantFootprintSignalFilter::default()),
             )),
             "orb_15" | "orb15" | "opening_range_breakout" | "turtle_breakout" => Ok((
                 "orb_15",
@@ -434,20 +503,34 @@ impl StrategyRunner for RuntimeStrategyRunner {
         };
         let inst = self.resolve_instrument(symbol).await?;
         let canonical_id = inst.id().clone();
-        let bars = self.load_daily_bars(&canonical_id).await?;
-        let live_chain = self.load_chain(&canonical_id).await;
         let asset_class = Self::infer_asset_class(&inst);
+        let tf_minutes = params
+            .as_ref()
+            .and_then(|p| p.get("timeframe_minutes").copied())
+            .and_then(|d| d.to_u32())
+            .filter(|&m| m > 0 && m < 1440);
+        let (bars, session_preset) = if let Some(mins) = tf_minutes {
+            self.load_intraday_bars(&canonical_id, mins, asset_class)
+                .await?
+        } else {
+            (
+                self.load_daily_bars(&canonical_id).await?,
+                DomainSessionPreset::DailyMonthly,
+            )
+        };
+        let live_chain = self.load_chain(&canonical_id).await;
 
         let sl_buffer_atr = params
             .as_ref()
             .and_then(|p| p.get("sl_buffer_atr").copied())
-            .unwrap_or_else(|| Decimal::new(25, 2))
+            .unwrap_or_else(|| Decimal::new(35, 2))
             .clamp(Decimal::ZERO, Decimal::from(3));
+        let default_horizon = if tf_minutes.is_some() { 12 } else { 10 };
         let horizon_bars = params
             .as_ref()
             .and_then(|p| p.get("horizon_bars").copied())
             .and_then(|d| d.to_usize())
-            .unwrap_or(5)
+            .unwrap_or(default_horizon)
             .clamp(1, 120);
         let target_r = params
             .as_ref()
@@ -465,20 +548,24 @@ impl StrategyRunner for RuntimeStrategyRunner {
                 buffer_atr: sl_buffer_atr,
             }
         };
-        let stop_policy = OuterBufferStopPolicy::new(stop_mode);
+        let stop_policy = OuterBufferStopPolicy::new(stop_mode).with_non_overlapping(true);
         let hedge_policy = HedgeSynthesizer;
 
         let req = LoopEvalRequest {
             strategy_id: canonical_strategy.to_string(),
             symbol: canonical_id.to_string(),
             asset_class,
-            session_preset: DomainSessionPreset::DailyMonthly,
+            session_preset,
             bars,
             horizon_bars,
             target_r,
             atr_period: 14,
             sl_buffer_atr,
-            expiry_horizon: DomainHorizon::Weekly,
+            expiry_horizon: if tf_minutes.is_some() {
+                DomainHorizon::Day
+            } else {
+                DomainHorizon::Weekly
+            },
             spread_cost: SpreadCostConfig::default(),
             live_chain,
         };
@@ -593,8 +680,8 @@ impl StrategyRunner for RuntimeStrategyRunner {
                     Decimal::new(25, 2),
                     Decimal::new(50, 2),
                 ],
-                horizon_bars_grid: vec![3, 5, 10],
-                target_r_grid: vec![Decimal::from(2), Decimal::from(3), Decimal::from(5)],
+                horizon_bars_grid: vec![6, 10, 15],
+                target_r_grid: vec![Decimal::from(2), Decimal::from(3), Decimal::from(4)],
                 max_candidates: 36,
             },
         };
@@ -634,7 +721,7 @@ impl StrategyRunner for RuntimeStrategyRunner {
             )
         };
 
-        let max_drawdown_pct = (best.full_kpis.max_drawdown_r).round_dp(2);
+        let max_drawdown_pct = best.full_kpis.max_drawdown_r.round_dp(2);
 
         Ok(json!({
             "strategy": strategy,

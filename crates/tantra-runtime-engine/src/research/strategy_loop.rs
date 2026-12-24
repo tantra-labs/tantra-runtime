@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use tantra_core::rust_decimal::Decimal;
 use tantra_market_compute::finance::studies::SpreadCostConfig;
 use tantra_market_compute::finance::studies::pipeline::{
-    ElephantZonesExtractor, EntrySignal, EntrySignalPrimitive, IndicatorPrimitive, IndicatorSpec,
-    Orb15Extractor, OrbBreakoutEntryFilter, OuterBufferStopPolicy, PenetrationDistribution,
-    RejectionWickFilter, SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
+    ElephantFootprintExtractor, ElephantFootprintSignalFilter, ElephantZonesExtractor, EntrySignal,
+    EntrySignalPrimitive, IndicatorPrimitive, IndicatorSpec, Orb15Extractor,
+    OrbBreakoutEntryFilter, OuterBufferStopPolicy, PenetrationDistribution, RejectionWickFilter,
+    SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
     StandardIndicatorEvaluator, StopComparisonRow, StopPolicyMode, StrategyKpis, StudyBar,
     ZoneExtractionOutput, ZoneExtractor, ZoneTouchEntryFilter,
 };
@@ -57,19 +58,46 @@ pub fn build_strategy_pipeline(
     };
 
     match norm.as_str() {
-        "elephant_edge_v3" | "elephant_edge" | "ee" | "ee_plus" | "ee+" => {
-            let entry_filter: Box<dyn EntrySignalPrimitive> = match entry_mode {
-                LoopEntryTriggerMode::ZoneTouchClose => Box::new(ZoneTouchEntryFilter),
-                LoopEntryTriggerMode::OrbBreakout => Box::new(OrbBreakoutEntryFilter),
-                LoopEntryTriggerMode::Auto | LoopEntryTriggerMode::RejectionWick => {
-                    Box::new(RejectionWickFilter::default())
-                }
+        "elephant_edge_v4" | "elephant_edge_v3" | "elephant_edge" | "elephant_footprint" | "ee"
+        | "ee_plus" | "ee+" => {
+            let (zone_extractor, entry_filter): (
+                Box<dyn ZoneExtractor>,
+                Box<dyn EntrySignalPrimitive>,
+            ) = match entry_mode {
+                LoopEntryTriggerMode::ZoneTouchClose => (
+                    Box::new(
+                        ElephantZonesExtractor::default()
+                            .with_rolling_window(20)
+                            .with_symmetric_percentiles()
+                            .with_sl_buffer_atr(sl_buffer_atr),
+                    ),
+                    Box::new(ZoneTouchEntryFilter),
+                ),
+                LoopEntryTriggerMode::RejectionWick => (
+                    Box::new(
+                        ElephantZonesExtractor::default()
+                            .with_rolling_window(20)
+                            .with_symmetric_percentiles()
+                            .with_sl_buffer_atr(sl_buffer_atr),
+                    ),
+                    Box::new(RejectionWickFilter::default()),
+                ),
+                LoopEntryTriggerMode::OrbBreakout => (
+                    Box::new(
+                        ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
+                    ),
+                    Box::new(OrbBreakoutEntryFilter),
+                ),
+                LoopEntryTriggerMode::Auto => (
+                    Box::new(
+                        ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
+                    ),
+                    Box::new(ElephantFootprintSignalFilter::default()),
+                ),
             };
             Ok(StrategyPipeline {
                 canonical_strategy_id: "elephant_edge_v3",
-                zone_extractor: Box::new(
-                    ElephantZonesExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
-                ),
+                zone_extractor,
                 entry_filter,
                 default_session_preset: default_preset,
             })

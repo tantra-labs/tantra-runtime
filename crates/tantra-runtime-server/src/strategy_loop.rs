@@ -271,7 +271,8 @@ pub(crate) async fn post_evaluate(
         live_chain: live_chain.clone(),
     };
 
-    let stop_policy = OuterBufferStopPolicy::new(params.stop_mode);
+    let stop_policy = OuterBufferStopPolicy::new(params.stop_mode)
+        .with_non_overlapping(pipeline.canonical_strategy_id == "elephant_edge_v3");
     let hedge_policy = HedgeSynthesizer;
 
     let computed = state
@@ -527,7 +528,8 @@ pub(crate) async fn post_sweep(
         live_chain: live_chain.clone(),
     };
 
-    let base_stop_policy = OuterBufferStopPolicy::new(params.stop_mode);
+    let base_stop_policy = OuterBufferStopPolicy::new(params.stop_mode)
+        .with_non_overlapping(base_pipeline.canonical_strategy_id == "elephant_edge_v3");
     let hedge_policy = HedgeSynthesizer;
 
     let baseline_report = match StrategyLoopKernel::evaluate(
@@ -604,7 +606,8 @@ pub(crate) async fn post_sweep(
         spread_cost: params.spread_cost.clone(),
         live_chain: live_chain.clone(),
     };
-    let winner_stop_policy = OuterBufferStopPolicy::new(winner_stop_mode);
+    let winner_stop_policy = OuterBufferStopPolicy::new(winner_stop_mode)
+        .with_non_overlapping(winner_pipeline.canonical_strategy_id == "elephant_edge_v3");
     let winner_report = match StrategyLoopKernel::evaluate(
         &winner_eval_req,
         &calendar,
