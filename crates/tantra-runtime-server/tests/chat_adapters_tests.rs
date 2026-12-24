@@ -58,6 +58,11 @@ async fn test_ledger_portfolio_reader() {
         side: PositionSide::Long,
         entry_price: Price::try_new(dec!(2400.0)).unwrap(),
         quantity: Quantity::try_new(dec!(50)).unwrap(),
+        cost_basis: Money::notional(
+            Price::try_new(dec!(2400.0)).unwrap(),
+            Quantity::try_new(dec!(50)).unwrap(),
+            Currency::Inr,
+        ),
         remaining_quantity: Quantity::try_new(dec!(50)).unwrap(),
         entry_date: now.date_naive(),
         created_at: now,

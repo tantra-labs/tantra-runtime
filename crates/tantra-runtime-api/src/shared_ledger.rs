@@ -192,6 +192,11 @@ impl SharedLedger {
                     side: PositionSide::Long,
                     entry_price: fill.price,
                     quantity: fill.quantity,
+                    cost_basis: Money::notional(
+                        fill.price,
+                        fill.quantity,
+                        fill.instrument.exchange().currency(),
+                    ),
                     remaining_quantity: fill.quantity,
                     entry_date: fill.timestamp.date_naive(),
                     created_at: fill.timestamp,

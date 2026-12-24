@@ -76,6 +76,11 @@ async fn test_sqlx_position_repository_ddd() {
         side: PositionSide::Long,
         entry_price: Price::try_new(dec!(3500.00)).unwrap(),
         quantity: Quantity::from_u64(20),
+        cost_basis: Money::notional(
+            Price::try_new(dec!(3500.00)).unwrap(),
+            Quantity::from_u64(20),
+            Currency::Inr,
+        ),
         remaining_quantity: Quantity::from_u64(20),
         entry_date: Utc::now().date_naive(),
         created_at: Utc::now(),
