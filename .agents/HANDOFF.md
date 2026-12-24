@@ -8,7 +8,8 @@
 - `fd43717`: migration 026 `order_ledger.submitted` (false from the claim until the first `save`, which sets it). `replay` of an unsubmitted, unrefused row answers 409 `claim_unconfirmed` inside `order_persistence::CLAIM_LEASE` (2 min, against the stored `updated_at`); past it `release_claim` (now only deletes `submitted = FALSE` rows) takes the abandoned claim back and `claim_key` claims once more, never in a loop.
 - Run: persistence `order_ledger_tests` (23), `migrations_tests`, `postgres_tests`; server `orders_restart_tests` (15), `order_ledger_restore_tests`, `retention_tests`, `orders_basket`, `approvals_restart_tests`; clippy; `make prod`. Not run on PostgreSQL.
 - Accepted limits (closing record in `docs/gaps/README.md`): writer save between `record` and the venue submit; paper restart cancels an unsubmitted claim; cross-replica clock skew. Live-venue broker lookup before re-placing: gap 0053.
-- Next: plan 0027 step 9 (schema v22, core 0017/0018, market 0019) — steps 7 and 8 wait on the operator.
+- Schema v22 (core plan 0008, 2026-12-24): `ec093ba` adds `TaxLot.cost_basis` to the shared-ledger buy lot; `openapi.v2.json` unchanged. Run: persistence `domain_repository_tests`, server `chat_adapters_tests`, clippy, `make prod`.
+- Next: plan 0027 step 10 (runtime 0058 product type of holdings, with risk 0012 and ledger 0021) — steps 7 and 8 wait on the operator.
 
 ## Prior batch: gap 0065 closed (durable order state leftovers, wave 3c), 2026-12-23
 
