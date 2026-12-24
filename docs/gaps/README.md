@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0069](0069-composable-signal-sizing-and-sweep-shield-wiring.md) | Composable `PositionIntent` → `PositionSizingActor` wiring & `Sweep-Shield` runner support | `tantra-runtime-{engine,api,server}` | Open (2026-12-24) |
 | [0068](0068-strategy-runner-metrics-test-no-trades.md) | Strategy-runner metrics test finds no trades since the Elephant Edge v4 extractor | `tantra-runtime-server` `tests/strategy_loop.rs` | Open (2026-12-24) |
 | [0067](0067-bars-download-yfinance-stopgap.md) | On-demand bars download runs yfinance in a subprocess | `tantra-runtime-server` (`market.rs`, `state.rs`); provider `tantra-data` plan 0013 | Open (2026-12-24) |
 | [0064](0064-daily-loss-limit-across-replicas.md) | Daily-loss and order-to-trade limits are counted per replica; limit halts do not reach other replicas; replicas overwrite one risk snapshot row | `tantra-runtime-server` (`risk_persistence.rs`), `tantra-runtime-persistence`, provider `tantra-risk` | Open (2026-12-22) |
