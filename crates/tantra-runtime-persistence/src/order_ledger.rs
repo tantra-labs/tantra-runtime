@@ -93,6 +93,9 @@ pub struct StoredLedgerRow {
     pub created_at: DateTime<Utc>,
     /// Last save time.
     pub updated_at: DateTime<Utc>,
+    /// False from the claim until the first save after submit. A refused row is answered from
+    /// its refusal, whatever this says.
+    pub submitted: bool,
 }
 
 /// Position in the `(updated_at, ledger_id)` order of `terminal_before`.
@@ -141,7 +144,10 @@ pub trait OrderLedgerRepository: Send + Sync {
     /// settled-key tombstone exists. The tombstone check is part of the insert statement, and
     /// on PostgreSQL it runs under the key's advisory lock so it waits for a concurrent settle.
     async fn claim(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError>;
-    /// Update outcome fields of an existing row owned by `row.owner`.
+    /// Update outcome fields of an existing row owned by `row.owner`, and mark it submitted.
+    /// The server saves only orders held in memory, which it records just before submitting
+    /// them; a crash between the two leaves a row marked submitted that never reached the
+    /// venue (paper cancels it at restart; a live venue needs the broker lookup, gap 0053).
     async fn save(&self, row: &StoredLedgerRow) -> Result<(), OrderLedgerStoreError>;
     /// Fetch one row.
     async fn get(&self, ledger_id: &str) -> Result<Option<StoredLedgerRow>, OrderLedgerStoreError>;
@@ -177,9 +183,9 @@ pub trait OrderLedgerRepository: Send + Sync {
         &self,
         cutoff: DateTime<Utc>,
     ) -> Result<u64, OrderLedgerStoreError>;
-    /// Delete a claimed row only if its owner and `order_json` still match (an unsubmitted
-    /// claim); returns whether a row was deleted. A submitted order's saved JSON differs, so
-    /// it is never deleted.
+    /// Delete a claimed row only if its owner and `order_json` still match and it was never
+    /// saved after submit (`submitted = FALSE`); returns whether a row was deleted. A submitted
+    /// order is never deleted, even if its JSON did not change.
     async fn release_claim(
         &self,
         ledger_id: &str,
@@ -201,7 +207,7 @@ fn parse_qty(
 }
 
 const COLUMNS: &str =
-    "ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at";
+    "ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at, submitted";
 
 fn from_row<R>(row: &R) -> Result<StoredLedgerRow, OrderLedgerStoreError>
 where
@@ -220,6 +226,7 @@ where
         terminal: row.try_get("terminal")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
+        submitted: row.try_get("submitted")?,
     })
 }
 
@@ -251,8 +258,9 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 }
                 let n = sqlx::query(
                     "INSERT INTO order_ledger \
-                     (ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at) \
-                     SELECT $1, $2, $3, $4, $5, $6, $7 \
+                     (ledger_id, owner, order_json, refusal_json, terminal, created_at, updated_at, \
+                     submitted) \
+                     SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
                      WHERE NOT EXISTS \
                      (SELECT 1 FROM order_ledger_settled_keys WHERE ledger_id = $1)",
                 )
@@ -263,6 +271,7 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
                 .bind(row.terminal)
                 .bind(row.created_at)
                 .bind(row.updated_at)
+                .bind(row.submitted)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
@@ -302,7 +311,8 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         let affected = with_executor!(&self.db, |ex| {
             sqlx::query(
                 "UPDATE order_ledger SET order_json = $1, refusal_json = $2, terminal = $3, \
-                 updated_at = $4 WHERE ledger_id = $5 AND owner = $6 AND terminal = FALSE",
+                 updated_at = $4, submitted = TRUE \
+                 WHERE ledger_id = $5 AND owner = $6 AND terminal = FALSE",
             )
             .bind(&row.order_json)
             .bind(&row.refusal_json)
@@ -613,7 +623,8 @@ impl OrderLedgerRepository for SqlxOrderLedgerStore {
         let n = with_executor!(&self.db, |ex| {
             sqlx::query(
                 "DELETE FROM order_ledger WHERE ledger_id = $1 AND owner = $2 \
-                 AND order_json = $3",
+                 AND order_json = $3 \
+                 AND submitted = FALSE",
             )
             .bind(ledger_id)
             .bind(owner)

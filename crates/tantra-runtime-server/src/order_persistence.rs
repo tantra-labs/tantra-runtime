@@ -34,6 +34,10 @@ pub const ORDER_LEDGER_RETENTION: chrono::Duration = chrono::Duration::days(30);
 /// ([`ORDER_LEDGER_RETENTION`]), then refused for a year from the day it was settled.
 pub const SETTLED_KEY_RETENTION: chrono::Duration = chrono::Duration::days(365);
 
+/// How long an unsubmitted claim is left to its placer before another request may take it over
+/// (longer than any submit).
+pub const CLAIM_LEASE: chrono::Duration = chrono::Duration::minutes(2);
+
 /// How often the writer saves changed rows.
 pub const ORDER_LEDGER_WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -56,6 +60,7 @@ pub(crate) fn stored_row(
         terminal: order.status().is_terminal(),
         created_at,
         updated_at: now,
+        submitted: true,
     })
 }
 
@@ -88,12 +93,24 @@ fn unavailable() -> ClaimOutcome {
 /// second order. A key whose row was settled is refused: `client_order_id_expired` for its
 /// owner, `client_order_id_in_use` for anyone else. A claim that errors is re-read: if the
 /// insert committed it counts as `Claimed`; if the row is unreadable, the unsubmitted claim
-/// is released so a retry can place the order. Without a store it is always `Claimed`.
+/// is released so a retry can place the order. A key whose row was never saved after submit is
+/// not replayed: inside [`CLAIM_LEASE`] the request gets a 409 `claim_unconfirmed`; past it the
+/// abandoned claim is released and claimed again, once. Without a store it is always `Claimed`.
 pub(crate) async fn claim_key(
     state: &AppState,
     owner: &str,
     order: &Order,
     refusal: Option<&ErrorDetail>,
+) -> ClaimOutcome {
+    claim_key_inner(state, owner, order, refusal, true).await
+}
+
+async fn claim_key_inner(
+    state: &AppState,
+    owner: &str,
+    order: &Order,
+    refusal: Option<&ErrorDetail>,
+    takeover_allowed: bool,
 ) -> ClaimOutcome {
     let Some(store) = state.order_ledger_store.as_ref() else {
         return ClaimOutcome::Claimed;
@@ -103,16 +120,19 @@ pub(crate) async fn claim_key(
         None => order.clone(),
     };
     let now = state.clock.now();
-    let row = match stored_row(owner, &order, refusal, order.created_at(), now) {
+    let mut row = match stored_row(owner, &order, refusal, order.created_at(), now) {
         Ok(row) => row,
         Err(err) => {
             tracing::error!(error = %err, ledger_id = %order.order_id(), "serializing an order ledger row failed");
             return unavailable();
         }
     };
+    row.submitted = false;
     match store.claim(&row).await {
         Ok(()) => ClaimOutcome::Claimed,
-        Err(OrderLedgerStoreError::Duplicate(_)) => replay(state, owner, &row.ledger_id).await,
+        Err(OrderLedgerStoreError::Duplicate(_)) => {
+            resolve_duplicate(state, owner, &order, refusal, takeover_allowed).await
+        }
         Err(OrderLedgerStoreError::Settled { owner: o, .. }) if o == owner => {
             ClaimOutcome::Conflict(failure(
                 StatusCode::CONFLICT,
@@ -133,7 +153,9 @@ pub(crate) async fn claim_key(
                     tracing::warn!(ledger_id = %row.ledger_id, "the claim committed although it was reported as failed");
                     ClaimOutcome::Claimed
                 }
-                Ok(Some(_)) => replay(state, owner, &row.ledger_id).await,
+                Ok(Some(_)) => {
+                    resolve_duplicate(state, owner, &order, refusal, takeover_allowed).await
+                }
                 Ok(None) => unavailable(),
                 Err(get_err) => {
                     match store
@@ -150,6 +172,43 @@ pub(crate) async fn claim_key(
     }
 }
 
+/// Replays the stored answer for `order`'s key; an abandoned claim that `replay` released is
+/// claimed again, once (`takeover_allowed` is false on that second pass).
+async fn resolve_duplicate(
+    state: &AppState,
+    owner: &str,
+    order: &Order,
+    refusal: Option<&ErrorDetail>,
+    takeover_allowed: bool,
+) -> ClaimOutcome {
+    match replay(state, owner, order.order_id()).await {
+        ReplayOutcome::Done(outcome) => outcome,
+        ReplayOutcome::Released if takeover_allowed => {
+            Box::pin(claim_key_inner(state, owner, order, refusal, false)).await
+        }
+        ReplayOutcome::Released => claim_unconfirmed(),
+    }
+}
+
+/// What looking up a stored key came to.
+enum ReplayOutcome {
+    Done(ClaimOutcome),
+    /// The key was an abandoned claim and is released: the caller may claim it again.
+    Released,
+}
+
+/// The 409 for a key whose earlier placement was claimed but never confirmed as submitted.
+fn claim_unconfirmed() -> ClaimOutcome {
+    ClaimOutcome::Conflict(failure(
+        StatusCode::CONFLICT,
+        ErrorDetail::new(
+            ErrorCode::Conflict,
+            "an earlier placement with this client_order_id is not confirmed yet; retry later",
+        )
+        .with_context(json!({"reason": "claim_unconfirmed"})),
+    ))
+}
+
 /// The 409 for a key another caller owns.
 fn in_use() -> ClaimOutcome {
     ClaimOutcome::Conflict(failure(
@@ -159,24 +218,49 @@ fn in_use() -> ClaimOutcome {
     ))
 }
 
-async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ClaimOutcome {
+async fn replay(state: &AppState, owner: &str, ledger_id: &str) -> ReplayOutcome {
     let Some(store) = state.order_ledger_store.as_ref() else {
-        return ClaimOutcome::Claimed;
+        return ReplayOutcome::Done(ClaimOutcome::Claimed);
     };
     let stored = match store.get(ledger_id).await {
         Ok(Some(stored)) => stored,
         Ok(None) => {
             tracing::error!(%ledger_id, "a duplicate order key vanished from the store");
-            return unavailable();
+            return ReplayOutcome::Done(unavailable());
         }
         Err(err) => {
             tracing::error!(error = %err, %ledger_id, "reading a duplicate order key failed");
-            return unavailable();
+            return ReplayOutcome::Done(unavailable());
         }
     };
     if stored.owner != owner {
-        return in_use();
+        return ReplayOutcome::Done(in_use());
     }
+    if stored.refusal_json.is_none() && !stored.submitted {
+        if state.clock.now() - stored.updated_at < CLAIM_LEASE {
+            return ReplayOutcome::Done(claim_unconfirmed());
+        }
+        return match store
+            .release_claim(ledger_id, owner, &stored.order_json)
+            .await
+        {
+            Ok(true) => ReplayOutcome::Released,
+            Ok(false) => ReplayOutcome::Done(claim_unconfirmed()),
+            Err(err) => {
+                tracing::error!(error = %err, %ledger_id, "releasing an abandoned order claim failed");
+                ReplayOutcome::Done(unavailable())
+            }
+        };
+    }
+    ReplayOutcome::Done(replay_stored(state, owner, ledger_id, stored))
+}
+
+fn replay_stored(
+    state: &AppState,
+    owner: &str,
+    ledger_id: &str,
+    stored: StoredLedgerRow,
+) -> ClaimOutcome {
     let parsed = Order::from_stored_json(&stored.order_json).and_then(|order| {
         let refusal = stored
             .refusal_json

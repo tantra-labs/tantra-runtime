@@ -122,6 +122,7 @@ async fn a_key_memory_already_folded_replays_without_reloading_the_row() {
             terminal: true,
             created_at: old,
             updated_at: old,
+            submitted: true,
         })
         .await
         .unwrap();
@@ -578,11 +579,11 @@ async fn a_key_resent_after_settling_is_refused_not_placed_again() {
     assert!(store.get("K").await.unwrap().is_none());
 }
 
-/// Known limit, filed as runtime gap 0066: when the claim committed but neither `get` nor
-/// `release_claim` can reach the store, the unsubmitted row stays behind, and a retry would
-/// replay it as if the order had been placed.
+/// Gap 0066: when the claim committed but neither `get` nor `release_claim` can reach the
+/// store, the unsubmitted row stays behind; a retry inside the lease is told it is not
+/// confirmed instead of being replayed as a placed order.
 #[tokio::test]
-async fn a_claim_that_cannot_be_confirmed_or_released_leaves_the_row_behind() {
+async fn an_unconfirmed_claim_is_refused_inside_the_lease() {
     let dir = tempfile::tempdir().unwrap();
     let inner = store_at(dir.path()).await;
     let dark = base_state().with_order_ledger_store(Arc::new(CommitsThenDark(inner.clone())));
@@ -592,5 +593,46 @@ async fn a_claim_that_cannot_be_confirmed_or_released_leaves_the_row_behind() {
         body["error"]["context"]["reason"],
         json!("order_ledger_unavailable")
     );
-    assert!(inner.get("K").await.unwrap().is_some());
+    assert!(!inner.get("K").await.unwrap().unwrap().submitted);
+
+    let retry = base_state().with_order_ledger_store(inner.clone());
+    let (status, body) = call(&retry, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("claim_unconfirmed")
+    );
+    assert_eq!(row_count(&retry).await, 0);
+}
+
+/// Gap 0066: past the lease the abandoned claim is released and taken over, so the retry
+/// places the order.
+#[tokio::test]
+async fn an_abandoned_claim_is_taken_over_after_the_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = store_at(dir.path()).await;
+    let dark = base_state().with_order_ledger_store(Arc::new(CommitsThenDark(inner.clone())));
+    let (status, _) = call(&dark, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    let Database::Sqlite(pool) = Database::connect(&url).await.unwrap() else {
+        unreachable!("sqlite url");
+    };
+    sqlx::query("UPDATE order_ledger SET updated_at = $1 WHERE ledger_id = 'K'")
+        .bind(Utc::now() - chrono::Duration::minutes(3))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let retry = base_state().with_order_ledger_store(inner.clone());
+    let (status, first) = call(&retry, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row_count(&retry).await, 1);
+    assert!(inner.get("K").await.unwrap().unwrap().submitted);
+
+    let (status, again) = call(&retry, Method::POST, "/orders", Some(placement("K", 25.0))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["order_id"], first["order_id"]);
+    assert_eq!(row_count(&retry).await, 1);
 }

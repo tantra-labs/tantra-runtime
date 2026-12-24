@@ -298,6 +298,7 @@ async fn a_leg_key_claimed_in_the_order_ledger_is_409_and_queues_nothing() {
             terminal: false,
             created_at: now,
             updated_at: now,
+            submitted: true,
         })
         .await
         .unwrap();

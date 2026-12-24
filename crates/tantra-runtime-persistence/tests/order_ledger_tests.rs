@@ -28,6 +28,7 @@ fn row(id: &str, owner: &str, terminal: bool, created: DateTime<Utc>) -> StoredL
         terminal,
         created_at: created,
         updated_at: created,
+        submitted: false,
     }
 }
 
@@ -426,6 +427,28 @@ async fn release_claim_deletes_only_an_unchanged_row() {
     s.save(&saved).await.unwrap();
     assert!(!s.release_claim("b", "alice", "{\"o\":1}").await.unwrap());
     assert!(s.get("b").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn submitted_is_false_from_the_claim_until_the_first_save() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("a", "alice", false, t0())).await.unwrap();
+    assert!(!s.get("a").await.unwrap().unwrap().submitted);
+    s.save(&row("a", "alice", false, t0())).await.unwrap();
+    assert!(s.get("a").await.unwrap().unwrap().submitted);
+}
+
+#[tokio::test]
+async fn release_claim_keeps_a_submitted_row_even_with_unchanged_json() {
+    let (db, _) = file_db().await;
+    let s = SqlxOrderLedgerStore::new(&db);
+    s.claim(&row("a", "alice", false, t0())).await.unwrap();
+    s.save(&row("a", "alice", false, t0())).await.unwrap();
+    assert!(!s.release_claim("a", "alice", "{\"o\":1}").await.unwrap());
+    assert!(s.get("a").await.unwrap().is_some());
+    s.claim(&row("b", "alice", false, t0())).await.unwrap();
+    assert!(s.release_claim("b", "alice", "{\"o\":1}").await.unwrap());
 }
 
 fn settled_on(id: &str, owner: &str, instrument: &str, qty: i64) -> SettledRow {

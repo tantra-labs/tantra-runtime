@@ -44,6 +44,7 @@ fn row(owner: &str, order: &Order, refusal: Option<&ErrorDetail>) -> StoredLedge
         terminal: order.status().is_terminal(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        submitted: true,
     }
 }
 

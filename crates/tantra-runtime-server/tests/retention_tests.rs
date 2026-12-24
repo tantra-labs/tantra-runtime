@@ -103,6 +103,7 @@ fn stored(order: &Order, updated: chrono::DateTime<Utc>) -> StoredLedgerRow {
         terminal: order.status().is_terminal(),
         created_at: updated,
         updated_at: updated,
+        submitted: true,
     }
 }
 
