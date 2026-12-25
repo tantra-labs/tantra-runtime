@@ -7,10 +7,10 @@ use tantra_core::{
     PositionSide, Price, Quantity, TimeInForce,
 };
 use tantra_ledger::repository::{
-    AccountCode, AccountRecord, AccountRepository, JournalTransaction, LedgerRepository,
-    OrderRecord, OrderRepository, PositionRepository, PostingEntry,
+    AccountCode, AccountRecord, AccountRepository, LedgerRepository, OrderRecord, OrderRepository,
+    PositionRepository,
 };
-use tantra_ledger::{AccountId, AlgoId, ClientOrderId, TaxLot, TransactionId};
+use tantra_ledger::{AccountId, AlgoId, ClientOrderId, TaxLot, Transaction, TransactionId};
 use tantra_runtime_persistence::migrations::migrate;
 use tantra_runtime_persistence::{
     SqlxAccountStore, SqlxLedgerStore, SqlxOrderStore, SqlxPositionStore,
@@ -153,18 +153,18 @@ async fn test_sqlx_ledger_repository_ddd() {
     let mut store = SqlxLedgerStore::new(&db, Currency::Inr);
     let tx_id = TransactionId::new("TX_100");
 
-    let tx = JournalTransaction::new(
-        tx_id.clone(),
+    let tx = Transaction::try_from_money_legs(
+        tx_id.to_string(),
         Utc::now(),
+        [(
+            AccountCode::new(AccountCode::CASH_AT_BROKER),
+            Money::inr(dec!(500_000.00)),
+        )],
+        [(
+            AccountCode::new(AccountCode::OPENING_CAPITAL),
+            Money::inr(dec!(500_000.00)),
+        )],
         "Capital funding",
-        vec![PostingEntry {
-            account: AccountCode::new(AccountCode::CASH_AT_BROKER),
-            amount: Money::inr(dec!(500_000.00)),
-        }],
-        vec![PostingEntry {
-            account: AccountCode::new(AccountCode::OPENING_CAPITAL),
-            amount: Money::inr(dec!(500_000.00)),
-        }],
     )
     .unwrap();
 

@@ -9,7 +9,7 @@
 //!
 //! # Research-live parity cost & settlement (Phase 4.2: ledger canonicalization)
 //! Statutory fee computation (`tantra_ledger::journal::TaxCalculator`),
-//! double-entry journal posting (`tantra_ledger::journal::Transaction::try_new`),
+//! double-entry journal posting (`tantra_ledger::journal::Transaction::try_new` and `try_from_money_legs`),
 //! position/PnL tracking (`tantra_ledger::portfolio::{AccountState}` with `apply_position_fill`),
 //! and ICCL T+1 Demat settlement timing & margin holdbacks
 //! (`tantra_ledger::portfolio::{ClearingCalendar, DematHoldings, SettlementEngine}`) are all
@@ -553,23 +553,20 @@ impl<S: Strategy> BacktestEngine<S> {
     }
 
     fn post_deposit(&mut self, event: &CashFlowEvent, ts: DateTime<Utc>) {
-        let amt = event.amount.amount();
-        let mut debits = BTreeMap::new();
-        debits.insert(
-            tantra_ledger::journal::AccountCode::new("Assets:Cash:BrokerAccount"),
-            amt,
-        );
-        let mut credits = BTreeMap::new();
-        credits.insert(
-            tantra_ledger::journal::AccountCode::new("Equity:Contributions"),
-            amt,
-        );
-        // `try_new` validates (balanced, known accounts); an invalid entry is not journaled.
-        if let Ok(tx) = Transaction::try_new(
+        let amt = event.amount;
+        // `try_from_money_legs` validates (balanced, known accounts, one currency); an invalid
+        // entry is not journaled.
+        if let Ok(tx) = Transaction::try_from_money_legs(
             format!("deposit-{}", event.installment),
             ts,
-            debits,
-            credits,
+            [(
+                tantra_ledger::journal::AccountCode::new("Assets:Cash:BrokerAccount"),
+                amt,
+            )],
+            [(
+                tantra_ledger::journal::AccountCode::new("Equity:Contributions"),
+                amt,
+            )],
             format!("SIP contribution #{}", event.installment),
         ) {
             self.ledger_transactions.push(tx);

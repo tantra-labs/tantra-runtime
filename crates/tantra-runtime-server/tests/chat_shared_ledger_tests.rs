@@ -216,22 +216,22 @@ async fn ledger_portfolio_reader_answers_real_state() {
 
 #[test]
 fn ledger_repository_posts_and_reads_balances() {
+    use tantra_ledger::Transaction;
     use tantra_ledger::journal::AccountCode;
-    use tantra_ledger::{JournalTransaction, PostingEntry, TransactionId};
 
     let mut ledger = SharedLedger::new();
-    let tx = JournalTransaction::new(
-        TransactionId::from("t1"),
+    let tx = Transaction::try_from_money_legs(
+        "t1",
         Utc::now(),
+        [(
+            AccountCode::new(AccountCode::CASH_AT_BROKER),
+            Money::inr(dec!(5000)),
+        )],
+        [(
+            AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY),
+            Money::inr(dec!(5000)),
+        )],
         "test",
-        vec![PostingEntry {
-            account: AccountCode::new(AccountCode::CASH_AT_BROKER),
-            amount: Money::inr(dec!(5000)),
-        }],
-        vec![PostingEntry {
-            account: AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY),
-            amount: Money::inr(dec!(5000)),
-        }],
     )
     .unwrap();
     ledger.post_entry(&tx).unwrap();

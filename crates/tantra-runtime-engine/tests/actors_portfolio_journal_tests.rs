@@ -659,3 +659,14 @@ async fn a_dividend_posts_once_to_cash_and_income() {
         .count();
     assert_eq!(dividends, 1);
 }
+
+#[test]
+fn a_journaled_fill_carries_the_actor_base_currency() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    let txs = a.journal().transactions();
+    assert_eq!(txs.len(), 1);
+    assert_eq!(txs[0].currency(), tantra_core::Currency::Inr);
+    assert_eq!(a.journal().currency(), tantra_core::Currency::Inr);
+}

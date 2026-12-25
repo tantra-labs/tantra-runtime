@@ -29,8 +29,8 @@ use tantra_core::{
 use tantra_ledger::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryAccountRepository,
     InMemoryLedgerRepository, InMemoryOrderRepository, InMemoryPositionRepository,
-    JournalTransaction, LedgerRepository, MatchedLot, OrderRecord, OrderRepository, PositionRecord,
-    PositionRepository, RecordVersion, TaxLot, TransactionId,
+    LedgerRepository, MatchedLot, OrderRecord, OrderRepository, PositionRecord, PositionRepository,
+    RecordVersion, TaxLot, Transaction, TransactionId,
 };
 
 /// One fully closed (matched-away) tax lot as recorded by [`SharedLedger::record_fill`],
@@ -464,7 +464,7 @@ impl OrderRepository for SharedLedger {
 }
 
 impl LedgerRepository for SharedLedger {
-    fn post_entry(&mut self, tx: &JournalTransaction) -> Result<TransactionId, DomainError> {
+    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
         self.ledger
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

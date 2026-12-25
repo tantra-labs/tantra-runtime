@@ -47,8 +47,8 @@ const REPLAY_PAGE: u32 = 1000;
 /// Pause before a failed rebuild is tried again while no message arrives.
 const REBUILD_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn new_journal(capacity: usize) -> DoubleEntryLedger {
-    DoubleEntryLedger::with_max_transactions(capacity)
+fn new_journal(capacity: usize, currency: tantra_core::Currency) -> DoubleEntryLedger {
+    DoubleEntryLedger::with_max_transactions(capacity).with_currency(currency)
 }
 
 /// One retained fill-history entry (the traded instrument's position as of that fill).
@@ -176,7 +176,7 @@ impl Book {
             evicted_fills: 0,
             realized_total: Money::zero(initial_cash.currency()),
             corporate_actions: Vec::new(),
-            journal: new_journal(journal_capacity),
+            journal: new_journal(journal_capacity, initial_cash.currency()),
             journal_capacity,
             rolled_ids: BTreeSet::new(),
             rolled_order: VecDeque::new(),
@@ -364,7 +364,7 @@ impl Book {
             self.record_rolled(id);
         }
         self.journaled_ids.clear();
-        self.journal = new_journal(self.journal_capacity);
+        self.journal = new_journal(self.journal_capacity, self.base_currency);
     }
 
     /// True when the journal is at its configured capacity.
@@ -448,28 +448,23 @@ impl Book {
                 if dividend.amount().is_zero() {
                     continue;
                 }
-                account.cash = account.cash.checked_add(dividend)?;
+                // Cash changes only once the journal step has succeeded, so a refused
+                // entry (another currency, duplicate, full journal) leaves the account as it was.
+                let new_cash = account.cash.checked_add(dividend)?;
                 let id = format!("ca:{}:{name}", action.action_id());
                 if self.rolled_ids.contains(&id) || self.journaled_ids.contains(&id) {
+                    account.cash = new_cash;
                     continue;
                 }
                 let ex_date = action.ex_date();
                 let at = ex_date
                     .and_hms_opt(0, 0, 0)
                     .map_or(DateTime::<Utc>::UNIX_EPOCH, |t| t.and_utc());
-                let debits = BTreeMap::from([(
-                    AccountCode::new(AccountCode::CASH_AT_BROKER),
-                    dividend.amount(),
-                )]);
-                let credits = BTreeMap::from([(
-                    AccountCode::new(AccountCode::INCOME_DIVIDENDS),
-                    dividend.amount(),
-                )]);
-                let tx = Transaction::try_new(
+                let tx = Transaction::try_from_money_legs(
                     id.clone(),
                     at,
-                    debits,
-                    credits,
+                    [(AccountCode::new(AccountCode::CASH_AT_BROKER), dividend)],
+                    [(AccountCode::new(AccountCode::INCOME_DIVIDENDS), dividend)],
                     format!("Dividend {} {ex_date}", action.instrument()),
                 )
                 .map_err(|e| PortfolioError::LedgerError(e.to_string()))?;
@@ -484,6 +479,9 @@ impl Book {
                         other => PortfolioError::LedgerError(other.to_string()),
                     })?;
                     self.journaled_ids.insert(id);
+                }
+                if let Some(account) = self.portfolio.accounts.get_mut(name) {
+                    account.cash = new_cash;
                 }
             }
         }
@@ -530,7 +528,8 @@ impl Book {
         debits.retain(|_, amount| !amount.is_zero());
         credits.retain(|_, amount| !amount.is_zero());
         let id = format!("{}:{}", fill.client_order_id, fill.fill_id);
-        Transaction::try_new(
+        Transaction::try_new_in(
+            self.base_currency,
             id,
             fill.timestamp,
             debits,
@@ -746,7 +745,7 @@ impl PortfolioActor {
     /// Bound the journal of the current period (minimum 1).
     pub fn with_journal_capacity(mut self, capacity: usize) -> Self {
         self.book.journal_capacity = capacity.max(1);
-        self.book.journal = new_journal(self.book.journal_capacity);
+        self.book.journal = new_journal(self.book.journal_capacity, self.book.base_currency);
         self
     }
 
@@ -940,7 +939,7 @@ impl PortfolioActor {
         let Some((store, scope)) = self.events.as_ref() else {
             return Err(PortfolioError::EventLog("no event log attached".into()));
         };
-        book.journal = new_journal(usize::MAX);
+        book.journal = new_journal(usize::MAX, book.base_currency);
         let mut after = 0i64;
         let mut count = 0usize;
         let mut losses: BTreeMap<String, Decimal> = BTreeMap::new();

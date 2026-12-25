@@ -17,10 +17,10 @@ use std::sync::{Arc, RwLock};
 use tantra_core::{AccountId, AlgoId, ClientOrderId, Currency, FillReport, Money, TransactionId};
 use tantra_ledger::repository::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryLedgerRepository,
-    InMemoryPositionRepository, JournalTransaction, LedgerRepository, OrderRecord, OrderRepository,
-    PositionRecord, PositionRepository, RecordVersion,
+    InMemoryPositionRepository, LedgerRepository, OrderRecord, OrderRepository, PositionRecord,
+    PositionRepository, RecordVersion,
 };
-use tantra_ledger::{MatchedLot, TaxLot};
+use tantra_ledger::{MatchedLot, TaxLot, Transaction};
 
 use crate::orders::{OrderStore, OrderStoreError};
 use crate::positions::{PositionStore, PositionStoreError};
@@ -565,7 +565,7 @@ impl SqlxLedgerStore {
 }
 
 impl LedgerRepository for SqlxLedgerStore {
-    fn post_entry(&mut self, tx: &JournalTransaction) -> Result<TransactionId, DomainError> {
+    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
         let mut guard = self
             .inner
             .write()
