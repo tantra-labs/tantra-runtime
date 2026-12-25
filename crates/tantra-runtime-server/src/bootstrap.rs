@@ -41,8 +41,8 @@ pub enum StartupError {
     /// Refused to bind a non-loopback socket address without authentication or explicit override.
     #[error(
         "refusing to bind non-loopback address {addr} without authentication (--tokens-file, \
-         --jwt-secret, or --jwt-rsa-key); set ServeConfig::allow_insecure_bind = true, pass \
-         --allow-insecure-bind, or set {ALLOW_INSECURE_BIND_ENV}=1 to override explicitly"
+         --jwt-rsa-key, or auth.jwt_secret_file in the `server` block of tantra.jsonc); pass \
+         --allow-insecure-bind or set {ALLOW_INSECURE_BIND_ENV}=1 to override explicitly"
     )]
     UnauthenticatedNonLoopback {
         /// Requested non-loopback socket address.
@@ -99,6 +99,19 @@ pub fn validate_bind_security(
         return Ok(());
     }
     Err(StartupError::UnauthenticatedNonLoopback { addr })
+}
+
+/// The one bind-security check every serve path runs: folds `TANTRA_ALLOW_INSECURE_BIND` into
+/// `allow_insecure_bind`, fails closed on an unauthenticated non-loopback `addr`, and returns
+/// the effective override.
+pub fn check_bind_security(
+    addr: SocketAddr,
+    auth_enabled: bool,
+    allow_insecure_bind: bool,
+) -> std::result::Result<bool, StartupError> {
+    let allow = allow_insecure_bind || allow_insecure_bind_from_env()?;
+    validate_bind_security(addr, auth_enabled, allow)?;
+    Ok(allow)
 }
 
 fn insecure_bind_override_warning(addr: SocketAddr, auth_enabled: bool) -> Option<String> {
@@ -236,7 +249,7 @@ impl ServeRunsConfig {
 }
 
 /// Authentication configuration for `tantra serve` (ADR 0023, E11-S8, Phase 6.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServeAuthConfig {
     /// Path to `tokens.toml`. When set, Bearer token auth is enabled and hot-reloaded.
     pub tokens_file: Option<PathBuf>,
@@ -250,6 +263,22 @@ pub struct ServeAuthConfig {
     pub jwt_issuer: String,
     /// Expected JWT `aud` claim (default `"tantra-api"`).
     pub jwt_audience: String,
+}
+
+impl std::fmt::Debug for ServeAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServeAuthConfig")
+            .field("tokens_file", &self.tokens_file)
+            .field("audit_log_file", &self.audit_log_file)
+            .field(
+                "jwt_secret",
+                &self.jwt_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("jwt_rsa_key", &self.jwt_rsa_key)
+            .field("jwt_issuer", &self.jwt_issuer)
+            .field("jwt_audience", &self.jwt_audience)
+            .finish()
+    }
 }
 
 impl Default for ServeAuthConfig {
@@ -424,7 +453,7 @@ pub struct ServeConfig {
 /// Registered optional settings that were once read straight from the environment:
 /// `TANTRA_LIBRARY_MCP_CMD`/`_ARGS`/`TANTRA_LIBRARY_DATA_ROOT`, `TANTRA_JOBS_PATH` and
 /// `TANTRA_REGIME_INSTRUMENT`. Filled by `serve_config::resolve`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ServeExtrasConfig {
     /// Library MCP command; the subprocess is spawned only when set and non-blank.
     pub library_mcp_cmd: Option<String>,
@@ -436,6 +465,21 @@ pub struct ServeExtrasConfig {
     pub jobs_path: Option<PathBuf>,
     /// Instrument the chat snapshot tool derives its regime from.
     pub regime_instrument: Option<String>,
+}
+
+impl std::fmt::Debug for ServeExtrasConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServeExtrasConfig")
+            .field("library_mcp_cmd", &self.library_mcp_cmd)
+            .field(
+                "library_mcp_args",
+                &format_args!("<{} args>", self.library_mcp_args.len()),
+            )
+            .field("library_data_root", &self.library_data_root)
+            .field("jobs_path", &self.jobs_path)
+            .field("regime_instrument", &self.regime_instrument)
+            .finish()
+    }
 }
 
 impl ServeConfig {
@@ -996,7 +1040,7 @@ impl PreparedServer {
             live,
         } = self;
 
-        validate_bind_security(addr, auth_enabled, allow_insecure_bind)?;
+        check_bind_security(addr, auth_enabled, allow_insecure_bind)?;
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .with_context(|| format!("binding {addr}"))?;
@@ -1092,17 +1136,24 @@ impl PreparedServer {
     }
 }
 
-/// Runs `tantra serve` synchronously to completion: validates `config`, starts a multi-threaded
-/// Tokio runtime, prints `listening on http://<addr>` to stdout, and shuts down cleanly on
-/// `SIGINT` (`Ctrl-C`) or `SIGTERM`.
-pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting the async runtime")?;
+/// The server start-up path shared by `tantra-runtime`, `tantra serve` and embedders.
+pub struct ServerRuntime;
 
-    let outcome = runtime.block_on(async {
-        prepare_server(config)
+impl ServerRuntime {
+    /// Prepares `config`, binds, prints `listening on http://<addr>` to stdout and serves until
+    /// `shutdown` resolves. This is the one start-up sequence (prepare, then
+    /// [`PreparedServer::serve_with_shutdown`]).
+    pub async fn run<S>(config: ServeConfig, shutdown: S) -> Result<ServeOutcome>
+    where
+        S: Future<Output = ()> + Send + 'static,
+    {
+        // Refuse an insecure bind from the config alone, before any data is loaded.
+        check_bind_security(
+            config.addr,
+            config.auth.is_enabled(),
+            config.allow_insecure_bind,
+        )?;
+        prepare_server(&config)
             .await?
             .serve_with_shutdown(
                 |addr, warning| {
@@ -1114,10 +1165,21 @@ pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
                         tracing::warn!(error = %e, "flushing stdout failed");
                     }
                 },
-                stop_signal(),
+                shutdown,
             )
             .await
-    })?;
+    }
+}
+
+/// Runs `tantra serve` synchronously to completion: starts a multi-threaded Tokio runtime and
+/// calls [`ServerRuntime::run`], stopping cleanly on `SIGINT` (`Ctrl-C`) or `SIGTERM`.
+pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
+
+    let outcome = runtime.block_on(ServerRuntime::run(config.clone(), stop_signal()))?;
 
     if let Some(report) = outcome.bar_ingest {
         eprintln!("bar ingest: {} bars, {} errors", report.bars, report.errors);
@@ -1134,7 +1196,7 @@ pub fn run_server_blocking(config: &ServeConfig) -> Result<()> {
 }
 
 /// Resolves on `Ctrl-C` (`SIGINT`) or, on Unix, `SIGTERM`.
-async fn stop_signal() {
+pub async fn stop_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

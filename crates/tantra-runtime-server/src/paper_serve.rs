@@ -225,9 +225,7 @@ pub async fn run_tape_serve(
         },
         PaperFeed::Live(_) => parse_tape(&config.tape)?,
     };
-    let allow_insecure =
-        crate::bootstrap::allow_insecure_bind_from_env().map_err(|e| err(e.to_string()))?;
-    crate::bootstrap::validate_bind_security(config.addr, false, allow_insecure)
+    let allow_insecure = crate::bootstrap::check_bind_security(config.addr, false, false)
         .map_err(|e| err(e.to_string()))?;
 
     let state = build_state(&tape, config.initial_cash);

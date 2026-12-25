@@ -450,6 +450,17 @@ pub fn load_server_file(
     Ok(merged)
 }
 
+/// Reads one explicit `tantra.jsonc` (`--config`) and takes its `server` block.
+/// `None` when the file has no `server` block. Start-up only (sync I/O).
+pub fn load_server_file_at(path: &Path) -> Result<Option<ServeFile>, ServeConfigError> {
+    let mut doc = read_json5(path)?;
+    let Some(block) = doc.as_object_mut().and_then(|o| o.remove("server")) else {
+        return Ok(None);
+    };
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    ServeFile::from_value(block, path, base).map(Some)
+}
+
 /// Resolves the final [`ServeConfig`]: flag > env > file > defaults, per field.
 pub fn resolve(
     file: Option<ServeFile>,

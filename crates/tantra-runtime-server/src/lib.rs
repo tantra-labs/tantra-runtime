@@ -464,11 +464,20 @@ pub async fn serve_with_config(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let local_addr = listener.local_addr()?;
-    let allow_insecure = config.allow_insecure_bind
-        || bootstrap::allow_insecure_bind_from_env()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    bootstrap::validate_bind_security(local_addr, config.auth.is_enabled(), allow_insecure)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    bootstrap::check_bind_security(
+        local_addr,
+        config.auth.is_enabled(),
+        config.allow_insecure_bind,
+    )
+    .map_err(|e| {
+        let kind = match e {
+            bootstrap::StartupError::InvalidInsecureBindEnv { .. } => {
+                std::io::ErrorKind::InvalidInput
+            }
+            _ => std::io::ErrorKind::PermissionDenied,
+        };
+        std::io::Error::new(kind, e)
+    })?;
     let router = api_router_with_config(state, config)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     axum::serve(listener, router)
