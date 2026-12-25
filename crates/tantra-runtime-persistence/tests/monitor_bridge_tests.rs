@@ -57,7 +57,8 @@ fn ts(s: &str) -> DateTime<Utc> {
 /// A due, read-only monitor spec: scheduled on weekdays at 09:00 with a past
 /// `next_run` so a `tick` at `2020-01-01T00:00:01+00:00` dispatches it.
 fn due_monitor_spec(id: &str, goal: &str) -> JobSpec {
-    let mut spec = JobSpec::new(id, goal).with_schedule("0 9 * * 1-5");
+    let mut spec =
+        JobSpec::new_at(id, goal, DateTime::<Utc>::UNIX_EPOCH).with_schedule("0 9 * * 1-5");
     spec.next_run = Some("2020-01-01T00:00:00+00:00".to_string());
     spec
 }
