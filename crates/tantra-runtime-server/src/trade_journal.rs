@@ -19,6 +19,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
+use tantra_runtime_engine::exec::paper_exchange::shared_account_id_for;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -1028,6 +1029,15 @@ pub async fn post_trade_journal_note(
     created(serde_json::json!({"ok": true}))
 }
 
+/// Journal account a trade belongs to: the one it was booked to, or the owner's paper account for
+/// a trade stored before accounts were recorded (runtime gap 0058).
+fn effective_account(trade: &ClosedTrade, owner: &str) -> String {
+    trade.account_id.as_ref().map_or_else(
+        || shared_account_id_for(owner).0,
+        |account| account.as_str().to_owned(),
+    )
+}
+
 /// `GET /trade-journal/compare` — two-sided metrics comparison.
 pub async fn get_trade_journal_compare(
     caller: Caller,
@@ -1046,7 +1056,13 @@ pub async fn get_trade_journal_compare(
                 Ok(t) => t,
                 Err(e) => return journal_failure(e),
             };
-            (all.clone(), all, false, a.clone(), b.clone())
+            let on = |id: &str| -> Vec<ClosedTrade> {
+                all.iter()
+                    .filter(|t| effective_account(t, &caller.0) == id)
+                    .cloned()
+                    .collect()
+            };
+            (on(a), on(b), false, a.clone(), b.clone())
         } else if let Some(account) = &query.account {
             if query.mode.as_deref() != Some("previous") {
                 return invalid("compare with a single account requires mode=previous");

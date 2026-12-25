@@ -175,6 +175,14 @@ async fn a_closed_lot_becomes_a_trade_of_the_account_owner() {
     assert_eq!(trade.net_pnl(), Money::inr(dec!(96)));
     assert_eq!(trade.duration_ms, Some(3_600_000));
     assert_eq!(trade.exit_date, at(6, 0).date_naive());
+    assert_eq!(
+        trade.account_id,
+        Some(JournalAccountId::new("rest-api:alice"))
+    );
+    assert_eq!(
+        saved[1].1.account_id,
+        Some(JournalAccountId::new("rest-api"))
+    );
 }
 
 #[tokio::test]

@@ -49,6 +49,7 @@ fn trade(id: &str, exit: NaiveDate) -> ClosedTrade {
         exit_date: exit,
         duration_ms: Some(1234),
         annotation: TradeAnnotation::default(),
+        account_id: None,
     }
 }
 

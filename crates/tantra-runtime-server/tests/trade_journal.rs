@@ -32,6 +32,7 @@ fn closed_trade(id: &str, exit_date: NaiveDate) -> ClosedTrade {
         exit_date,
         duration_ms: None,
         annotation: TradeAnnotation::new(),
+        account_id: None,
     }
 }
 
@@ -292,6 +293,46 @@ async fn compare() {
     assert!(!body["data"]["is_prior_period"].as_bool().unwrap());
     assert_eq!(body["data"]["account_a"]["account_id"], "acc-journal-1");
     assert_eq!(body["data"]["account_b"]["account_id"], "acc-journal-1");
+}
+
+#[tokio::test]
+async fn compare_splits_trades_by_account() {
+    let mut store = JournalStore::new();
+    let booked = |id: &str, account: Option<&str>, pnl: i64| {
+        let mut t = closed_trade(id, now());
+        t.realized_pnl = tantra_core::Money::inr(Decimal::from(pnl));
+        t.account_id = account.map(JournalAccountId::new);
+        t
+    };
+    store.set_closed_trade(booked("A1", Some("acc-a"), 1000));
+    store.set_closed_trade(booked("A2", Some("acc-a"), 500));
+    store.set_closed_trade(booked("B1", Some("acc-b"), 300));
+    // Stored before accounts were recorded: the caller's paper account.
+    store.set_closed_trade(booked("L1", None, 100));
+    let router = router_with_store(store);
+    let paper = tantra_runtime_engine::exec::paper_exchange::shared_account_id_for(
+        tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
+    )
+    .0;
+
+    let get = |a: String, b: String| {
+        let router = router.clone();
+        async move {
+            let uri = format!("/api/v2/trade-journal/compare?accountA={a}&accountB={b}");
+            let (status, body) = call(&router, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK);
+            body
+        }
+    };
+    let body = get("acc-a".into(), "acc-b".into()).await;
+    assert_eq!(body["data"]["account_a"]["metrics"]["total_trades"], 2);
+    assert_eq!(body["data"]["account_b"]["metrics"]["total_trades"], 1);
+    assert_eq!(body["data"]["account_a"]["metrics"]["net_pnl"], "1460");
+    assert_eq!(body["data"]["account_b"]["metrics"]["net_pnl"], "280");
+
+    let body = get(paper, "acc-b".into()).await;
+    assert_eq!(body["data"]["account_a"]["metrics"]["total_trades"], 1);
+    assert_eq!(body["data"]["account_b"]["metrics"]["total_trades"], 1);
 }
 
 #[tokio::test]

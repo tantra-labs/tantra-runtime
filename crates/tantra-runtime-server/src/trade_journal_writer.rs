@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tantra_core::{AccountId, PositionSide};
-use tantra_ledger::performance::model::{ClosedTrade, TradeAnnotation};
+use tantra_ledger::performance::model::{ClosedTrade, JournalAccountId, TradeAnnotation};
 use tantra_runtime_api::{ClosedLotEntry, ClosedLotSink};
 use tantra_runtime_engine::exec::paper_exchange::owner_of_shared_account;
 use tantra_runtime_persistence::TradeJournalRepository;
@@ -141,7 +141,7 @@ impl TradeJournalWriter {
         )
     }
 
-    fn closed_trade(&self, lot: &ClosedLotEntry) -> ClosedTrade {
+    fn closed_trade(&self, account: &AccountId, lot: &ClosedLotEntry) -> ClosedTrade {
         let ist = lot.matched_at + chrono::Duration::seconds(IST_OFFSET_SECS);
         ClosedTrade {
             trade_id: self.trade_id(lot),
@@ -158,6 +158,7 @@ impl TradeJournalWriter {
             exit_date: ist.date_naive(),
             duration_ms: u64::try_from((lot.matched_at - lot.opened_at).num_milliseconds()).ok(),
             annotation: TradeAnnotation::default(),
+            account_id: Some(JournalAccountId::new(account.0.clone())),
         }
     }
 }
@@ -170,7 +171,7 @@ impl ClosedLotSink for TradeJournalWriter {
         };
         let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         for lot in lots {
-            let trade = self.closed_trade(lot);
+            let trade = self.closed_trade(account, lot);
             let trade_id = trade.trade_id.clone();
             // Counted first: the task may save it before `try_send` returns.
             self.counters.queued.fetch_add(1, Ordering::Relaxed);

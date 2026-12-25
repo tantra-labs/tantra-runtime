@@ -34,7 +34,7 @@
 
 - Open paper lots across a restart: rebuild them at start-up by replaying the stored fills (which keep their product). No open-lots table.
 - Paper short sales: model them. A sell-to-open opens a short lot, a buy-to-cover closes it into the journal (reuse the signed lots of ledger 0029).
-- Trade-journal compare: `ClosedTrade` records the account it was booked to (from the fill), stored in a new column; `compare` filters on it. Rows stored before the column read as the caller's default account.
+- Trade-journal compare: `ClosedTrade` records the account it was booked to (from the fill), inside the stored trade payload (no migration needed); `compare` filters on it. Trades stored without it read as the caller's paper account.
 - Zero-price opening fill (free allotment): a corporate-action path books a zero-cost lot and a journal memo with no cash legs; the gain is taxed at sale. A zero price outside that path is still refused.
 
 ## How to close it
