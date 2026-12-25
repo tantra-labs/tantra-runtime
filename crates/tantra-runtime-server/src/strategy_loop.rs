@@ -1113,59 +1113,77 @@ pub(crate) async fn post_recommend_hedge(
     });
     let hedge_policy = HedgeSynthesizer;
 
-    let report = match StrategyLoopKernel::evaluate(
-        &eval_req,
-        &calendar,
-        pipeline.zone_extractor.as_ref(),
-        pipeline.entry_filter.as_ref(),
-        &stop_policy,
-        &hedge_policy,
-    ) {
-        Ok(r) => r,
-        Err(e) => return map_study_err(e),
+    let computed = state
+        .compute
+        .run(|| {
+            let report = match StrategyLoopKernel::evaluate(
+                &eval_req,
+                &calendar,
+                pipeline.zone_extractor.as_ref(),
+                pipeline.entry_filter.as_ref(),
+                &stop_policy,
+                &hedge_policy,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Err(e),
+            };
+
+            let clean = SplitArtifactGuard::default().clean(&raw_bars);
+            let clean_bars = &clean.adjusted_bars;
+            let (spot_price, atr) = latest_spot_and_atr(clean_bars, atr_period, live_spot);
+
+            let resolved_dir = req
+                .direction
+                .map(to_domain_dir)
+                .or_else(|| report.signals.last().map(|s| s.direction));
+
+            let synthesize_for = |horizon: LoopExpiryHorizon| -> HedgeRecommendationDto {
+                let h = hedge_policy.synthesize(&HedgeSynthesisInput {
+                    symbol: canonical_id.symbol().to_string(),
+                    asset_class: domain_asset,
+                    spot: spot_price,
+                    atr,
+                    horizon: to_domain_horizon(horizon),
+                    direction: resolved_dir,
+                    zones: Some(&report.zones),
+                    penetration: Some(&report.penetration),
+                    iv_gt_rv: req.iv_gt_rv,
+                    trap_rate_pct: report.kpis.false_sweep_stop_rate_pct,
+                    live_chain: &live_chain,
+                    lot_size,
+                    tick_size,
+                    capital,
+                    spread_cost: &spread_cost,
+                });
+                map_hedge_dto(&h, live_contract_count)
+            };
+
+            let recommended = synthesize_for(req.expiry_horizon);
+            let all_horizons = vec![
+                synthesize_for(LoopExpiryHorizon::Day),
+                synthesize_for(LoopExpiryHorizon::Weekly),
+                synthesize_for(LoopExpiryHorizon::Monthly),
+                synthesize_for(LoopExpiryHorizon::CommodityCycle),
+            ];
+
+            let x1 = clean_bars.len().min(300).saturating_sub(1);
+            let x0 = x1.saturating_sub(20).min(x1);
+            let hedges = build_hedge_overlays(&recommended, x0, x1);
+            Ok((
+                spot_price,
+                atr,
+                resolved_dir,
+                recommended,
+                all_horizons,
+                hedges,
+            ))
+        })
+        .await;
+    let (spot_price, atr, resolved_dir, recommended, all_horizons, hedges) = match computed {
+        Err(detail) => return crate::market::error(detail),
+        Ok(Err(e)) => return map_study_err(e),
+        Ok(Ok(out)) => out,
     };
-
-    let clean = SplitArtifactGuard::default().clean(&raw_bars);
-    let clean_bars = &clean.adjusted_bars;
-    let (spot_price, atr) = latest_spot_and_atr(clean_bars, atr_period, live_spot);
-
-    let resolved_dir = req
-        .direction
-        .map(to_domain_dir)
-        .or_else(|| report.signals.last().map(|s| s.direction));
-
-    let synthesize_for = |horizon: LoopExpiryHorizon| -> HedgeRecommendationDto {
-        let h = hedge_policy.synthesize(&HedgeSynthesisInput {
-            symbol: canonical_id.symbol().to_string(),
-            asset_class: domain_asset,
-            spot: spot_price,
-            atr,
-            horizon: to_domain_horizon(horizon),
-            direction: resolved_dir,
-            zones: Some(&report.zones),
-            penetration: Some(&report.penetration),
-            iv_gt_rv: req.iv_gt_rv,
-            trap_rate_pct: report.kpis.false_sweep_stop_rate_pct,
-            live_chain: &live_chain,
-            lot_size,
-            tick_size,
-            capital,
-            spread_cost: &spread_cost,
-        });
-        map_hedge_dto(&h, live_contract_count)
-    };
-
-    let recommended = synthesize_for(req.expiry_horizon);
-    let all_horizons = vec![
-        synthesize_for(LoopExpiryHorizon::Day),
-        synthesize_for(LoopExpiryHorizon::Weekly),
-        synthesize_for(LoopExpiryHorizon::Monthly),
-        synthesize_for(LoopExpiryHorizon::CommodityCycle),
-    ];
-
-    let x1 = clean_bars.len().min(300).saturating_sub(1);
-    let x0 = x1.saturating_sub(20).min(x1);
-    let hedges = build_hedge_overlays(&recommended, x0, x1);
 
     success(ExpiryHedgeResponse {
         instrument_id: canonical_id.to_string(),

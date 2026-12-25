@@ -51,7 +51,7 @@ use tantra_runtime_api::{
 use tantra_runtime_engine::backtest::NseTradingCalendar;
 
 use crate::market::{
-    ApiQuery, failure, instrument_not_found, port_failure, success, unprocessable,
+    ApiQuery, error, failure, instrument_not_found, port_failure, success, unprocessable,
 };
 use crate::{ApiJson, AppState};
 pub(crate) use tantra_runtime_engine::research::strategy_runner::{
@@ -1009,60 +1009,67 @@ pub(crate) async fn post_returns(
         spread_cost,
     };
 
-    let report = match studies::evaluate_returns_study(&study_bars, &calendar, &cfg) {
-        Ok(r) => r,
-        Err(StudyError::EmptyBars { .. }) => {
+    let computed = state
+        .compute
+        .run(|| {
+            let report = studies::evaluate_returns_study(&study_bars, &calendar, &cfg)?;
+            // Compute optional Period+1 forward conditional group so both accordions render when applicable.
+            let forward_conditional_plus_one = if req.sub_cycle == SubCycleKind::Current
+                && req.period != PeriodScheduleKind::WeekPlusOne
+                && req.period != PeriodScheduleKind::Daily
+            {
+                let (mut p1_periods, _) = studies::slice_periods(
+                    &study_bars,
+                    &cfg.symbol,
+                    cfg.asset_class,
+                    cfg.schedule,
+                    DomainSubCycle::PlusOne,
+                    cfg.calc_kind,
+                    &calendar,
+                );
+                studies::apply_spread_and_basis(
+                    &mut p1_periods,
+                    cfg.asset_class,
+                    &canonical_id.to_string(),
+                    cfg.calc_kind,
+                    &cfg.spread_cost,
+                    ma_window,
+                );
+                if p1_periods.len() >= 2 {
+                    let b1 = studies::analyze_distributions_and_outliers(
+                        &p1_periods,
+                        report.distributions.current_price,
+                        report.distributions.current_reference_price,
+                        outlier_coverage_pct,
+                        tail_threshold_pct,
+                    );
+                    Some(map_forward_group(&b1.forward_conditional))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Ok::<_, StudyError>((report, forward_conditional_plus_one))
+        })
+        .await;
+    let (report, forward_conditional_plus_one) = match computed {
+        Err(detail) => return error(detail),
+        Ok(Err(StudyError::EmptyBars { .. })) => {
             return unprocessable(invalid_field(
                 "start_date",
                 "empty_bars",
                 "no daily bars available in selected date range",
             ));
         }
-        Err(StudyError::NoPeriods { .. }) => {
+        Ok(Err(StudyError::NoPeriods { .. })) => {
             return unprocessable(invalid_field(
                 "period",
                 "insufficient_periods",
                 "selected date range does not produce at least one complete period",
             ));
         }
-    };
-
-    // Compute optional Period+1 forward conditional group so both accordions render when applicable.
-    let forward_conditional_plus_one = if req.sub_cycle == SubCycleKind::Current
-        && req.period != PeriodScheduleKind::WeekPlusOne
-        && req.period != PeriodScheduleKind::Daily
-    {
-        let (mut p1_periods, _) = studies::slice_periods(
-            &study_bars,
-            &cfg.symbol,
-            cfg.asset_class,
-            cfg.schedule,
-            DomainSubCycle::PlusOne,
-            cfg.calc_kind,
-            &calendar,
-        );
-        studies::apply_spread_and_basis(
-            &mut p1_periods,
-            cfg.asset_class,
-            &canonical_id.to_string(),
-            cfg.calc_kind,
-            &cfg.spread_cost,
-            ma_window,
-        );
-        if p1_periods.len() >= 2 {
-            let b1 = studies::analyze_distributions_and_outliers(
-                &p1_periods,
-                report.distributions.current_price,
-                report.distributions.current_reference_price,
-                outlier_coverage_pct,
-                tail_threshold_pct,
-            );
-            Some(map_forward_group(&b1.forward_conditional))
-        } else {
-            None
-        }
-    } else {
-        None
+        Ok(Ok(pair)) => pair,
     };
 
     // Paginate Daily OHLC rows newest-first cleanly.
@@ -1505,33 +1512,43 @@ pub(crate) async fn post_intraday(
     let domain_asset = to_domain_asset_class(req.asset_class);
     let domain_schedule = to_domain_schedule(req.period);
 
-    let (periods, _) = studies::slice_periods(
-        &daily_bars,
-        canonical_id.symbol(),
-        domain_asset,
-        domain_schedule,
-        DomainSubCycle::Current,
-        DomainCalc::OpenToClose,
-        &calendar,
-    );
+    let computed = state
+        .compute
+        .run(|| {
+            let (periods, _) = studies::slice_periods(
+                &daily_bars,
+                canonical_id.symbol(),
+                domain_asset,
+                domain_schedule,
+                DomainSubCycle::Current,
+                DomainCalc::OpenToClose,
+                &calendar,
+            );
 
-    let intra = studies::analyze_intraday_movement(&bars_5m);
-    let gaps = studies::analyze_gaps(&daily_bars, &bars_5m);
-    let five_day = studies::analyze_rolling_5day(&daily_bars, tail_threshold_pct);
-    let cycle_progress = studies::analyze_cycle_progress(&daily_bars, &periods);
-    let orb = studies::run_orb15_flip_backtest(
-        &bars_5m,
-        domain_asset,
-        &canonical_id.to_string(),
-        &OrbConfig {
-            opening_range_minutes,
-            max_flips_per_day,
-            stop_loss_pct,
-            target_pct,
-            spread_slippage_bps,
-            include_statutory_costs: req.include_statutory_costs,
-        },
-    );
+            let intra = studies::analyze_intraday_movement(&bars_5m);
+            let gaps = studies::analyze_gaps(&daily_bars, &bars_5m);
+            let five_day = studies::analyze_rolling_5day(&daily_bars, tail_threshold_pct);
+            let cycle_progress = studies::analyze_cycle_progress(&daily_bars, &periods);
+            let orb = studies::run_orb15_flip_backtest(
+                &bars_5m,
+                domain_asset,
+                &canonical_id.to_string(),
+                &OrbConfig {
+                    opening_range_minutes,
+                    max_flips_per_day,
+                    stop_loss_pct,
+                    target_pct,
+                    spread_slippage_bps,
+                    include_statutory_costs: req.include_statutory_costs,
+                },
+            );
+            (intra, gaps, five_day, cycle_progress, orb)
+        })
+        .await;
+    let (intra, gaps, five_day, cycle_progress, orb) = match computed {
+        Ok(out) => out,
+        Err(detail) => return error(detail),
+    };
 
     let resp = ExperimentalIntradayResponse {
         instrument_id: canonical_id.to_string(),
@@ -1758,12 +1775,21 @@ pub(crate) async fn post_correlation(
         ));
     }
 
-    let corr = studies::analyze_cross_asset_correlation(
-        &series,
-        &primary_canon,
-        &benchmark_canon,
-        rolling_window,
-    );
+    let corr = match state
+        .compute
+        .run(|| {
+            studies::analyze_cross_asset_correlation(
+                &series,
+                &primary_canon,
+                &benchmark_canon,
+                rolling_window,
+            )
+        })
+        .await
+    {
+        Ok(c) => c,
+        Err(detail) => return error(detail),
+    };
     if corr.aligned_sessions == 0 {
         return unprocessable(invalid_field(
             "benchmark_id",
@@ -1989,22 +2015,31 @@ pub(crate) async fn post_options_overlay(
         Err(_) => Vec::new(),
     };
 
-    let report = studies::evaluate_options_overlay(
-        &periods,
-        &live_quotes,
-        &studies::OptionsOverlayConfig {
-            symbol: canonical_id.to_string(),
-            asset_class: domain_asset,
-            strategy: map_to_domain_strategy(req.strategy),
-            target_short_prob_pct,
-            wing_width_pct,
-            lot_size,
-            tick_size,
-            spread_slippage_bps,
-            include_statutory_costs: req.include_statutory_costs,
-            live_spot_override: live_spot,
-        },
-    );
+    let report = match state
+        .compute
+        .run(|| {
+            studies::evaluate_options_overlay(
+                &periods,
+                &live_quotes,
+                &studies::OptionsOverlayConfig {
+                    symbol: canonical_id.to_string(),
+                    asset_class: domain_asset,
+                    strategy: map_to_domain_strategy(req.strategy),
+                    target_short_prob_pct,
+                    wing_width_pct,
+                    lot_size,
+                    tick_size,
+                    spread_slippage_bps,
+                    include_statutory_costs: req.include_statutory_costs,
+                    live_spot_override: live_spot,
+                },
+            )
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(detail) => return error(detail),
+    };
 
     success(ExperimentalOptionsOverlayResponse {
         instrument_id: canonical_id.to_string(),
@@ -2175,22 +2210,30 @@ pub(crate) async fn post_forecast(
         ));
     }
 
-    studies::apply_spread_and_basis(
-        &mut periods,
-        domain_asset,
-        &canonical_id.to_string(),
-        domain_calc,
-        &SpreadCostConfig {
-            mode: to_domain_roll_mode(req.roll_basis_mode),
-            spread_slippage_bps,
-            futures_roll_basis_bps,
-            include_statutory_costs: req.include_statutory_costs,
-        },
-        20,
-    );
-
     let live_spot = read_live_spot(&state, &canonical_id).await;
-    let forecast = studies::evaluate_forecasting(&periods, live_spot, horizon_steps);
+    let forecast = match state
+        .compute
+        .run(|| {
+            studies::apply_spread_and_basis(
+                &mut periods,
+                domain_asset,
+                &canonical_id.to_string(),
+                domain_calc,
+                &SpreadCostConfig {
+                    mode: to_domain_roll_mode(req.roll_basis_mode),
+                    spread_slippage_bps,
+                    futures_roll_basis_bps,
+                    include_statutory_costs: req.include_statutory_costs,
+                },
+                20,
+            );
+            studies::evaluate_forecasting(&periods, live_spot, horizon_steps)
+        })
+        .await
+    {
+        Ok(f) => f,
+        Err(detail) => return error(detail),
+    };
 
     success(ExperimentalForecastResponse {
         instrument_id: canonical_id.to_string(),
@@ -2469,12 +2512,21 @@ pub(crate) async fn post_events(
     let mut seen_events: BTreeSet<(NaiveDate, String)> = BTreeSet::new();
     events.retain(|ev| seen_events.insert((ev.event_date, ev.title.clone())));
 
-    let report = studies::evaluate_event_study(
-        &daily_bars,
-        benchmark_bars.as_deref(),
-        benchmark_symbol.as_deref(),
-        &events,
-    );
+    let report = match state
+        .compute
+        .run(|| {
+            studies::evaluate_event_study(
+                &daily_bars,
+                benchmark_bars.as_deref(),
+                benchmark_symbol.as_deref(),
+                &events,
+            )
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(detail) => return error(detail),
+    };
 
     success(ExperimentalEventStudyResponse {
         instrument_id: canonical_id.to_string(),
@@ -2608,123 +2660,131 @@ pub(crate) async fn post_outlier_news(
     let mut macro_calendar_available = false;
     let mut filings_available = false;
 
-    if let Some(root) = state.lakehouse_root() {
-        if let Ok(articles) = NewsProjectionReader::new(root).read() {
-            news_archive_available = true;
-            for a in articles {
-                let d = a.published_date;
-                if d < expanded_start || d > expanded_end {
-                    continue;
+    let scanned = state
+        .compute
+        .run(|| {
+            if let Some(root) = state.lakehouse_root() {
+                if let Ok(articles) = NewsProjectionReader::new(root).read() {
+                    news_archive_available = true;
+                    for a in articles {
+                        let d = a.published_date;
+                        if d < expanded_start || d > expanded_end {
+                            continue;
+                        }
+                        let mentions = a
+                            .instruments
+                            .iter()
+                            .any(|tag| instrument_text_matches(tag, &canonical_id));
+                        let haystack = format!(
+                            "{} {} {}",
+                            a.title,
+                            a.summary.as_deref().unwrap_or(""),
+                            a.instruments.join(" ")
+                        );
+                        if mentions || matches_kw(&haystack) {
+                            items.push(OutlierNewsItem {
+                                kind: "news".to_string(),
+                                date: d.format("%Y-%m-%d").to_string(),
+                                published_at: a.published_at.to_rfc3339(),
+                                title: a.title,
+                                source: a.source,
+                                url: if a.url.is_empty() { None } else { Some(a.url) },
+                                summary: a.summary,
+                                instruments: a.instruments,
+                            });
+                        }
+                    }
                 }
-                let mentions = a
-                    .instruments
-                    .iter()
-                    .any(|tag| instrument_text_matches(tag, &canonical_id));
-                let haystack = format!(
-                    "{} {} {}",
-                    a.title,
-                    a.summary.as_deref().unwrap_or(""),
-                    a.instruments.join(" ")
-                );
-                if mentions || matches_kw(&haystack) {
-                    items.push(OutlierNewsItem {
-                        kind: "news".to_string(),
-                        date: d.format("%Y-%m-%d").to_string(),
-                        published_at: a.published_at.to_rfc3339(),
-                        title: a.title,
-                        source: a.source,
-                        url: if a.url.is_empty() { None } else { Some(a.url) },
-                        summary: a.summary,
-                        instruments: a.instruments,
-                    });
-                }
-            }
-        }
 
-        if let Ok(cal_rows) = EconomicCalendarProjectionReader::new(root).read() {
-            macro_calendar_available = true;
-            for ev in cal_rows {
-                if ev.scheduled_date < expanded_start || ev.scheduled_date > expanded_end {
-                    continue;
+                if let Ok(cal_rows) = EconomicCalendarProjectionReader::new(root).read() {
+                    macro_calendar_available = true;
+                    for ev in cal_rows {
+                        if ev.scheduled_date < expanded_start || ev.scheduled_date > expanded_end {
+                            continue;
+                        }
+                        let haystack = format!("{} {} {}", ev.event_name, ev.category, ev.country);
+                        let important = ev.impact_level.eq_ignore_ascii_case("high");
+                        if important || matches_kw(&haystack) {
+                            items.push(OutlierNewsItem {
+                                kind: "macro_calendar".to_string(),
+                                date: ev.scheduled_date.format("%Y-%m-%d").to_string(),
+                                published_at: ev.scheduled_at.clone(),
+                                title: ev.event_name,
+                                source: format!("Macro Calendar ({})", ev.country),
+                                url: None,
+                                summary: Some(format!(
+                                    "{} | impact={} | actual={} | forecast={} | prior={}",
+                                    ev.category,
+                                    ev.impact_level,
+                                    ev.actual
+                                        .map(|d| d.to_string())
+                                        .unwrap_or_else(|| "—".to_string()),
+                                    ev.forecast
+                                        .map(|d| d.to_string())
+                                        .unwrap_or_else(|| "—".to_string()),
+                                    ev.prior
+                                        .map(|d| d.to_string())
+                                        .unwrap_or_else(|| "—".to_string()),
+                                )),
+                                instruments: vec![canonical_id.to_string()],
+                            });
+                        }
+                    }
                 }
-                let haystack = format!("{} {} {}", ev.event_name, ev.category, ev.country);
-                let important = ev.impact_level.eq_ignore_ascii_case("high");
-                if important || matches_kw(&haystack) {
-                    items.push(OutlierNewsItem {
-                        kind: "macro_calendar".to_string(),
-                        date: ev.scheduled_date.format("%Y-%m-%d").to_string(),
-                        published_at: ev.scheduled_at.clone(),
-                        title: ev.event_name,
-                        source: format!("Macro Calendar ({})", ev.country),
-                        url: None,
-                        summary: Some(format!(
-                            "{} | impact={} | actual={} | forecast={} | prior={}",
-                            ev.category,
-                            ev.impact_level,
-                            ev.actual
-                                .map(|d| d.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                            ev.forecast
-                                .map(|d| d.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                            ev.prior
-                                .map(|d| d.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                        )),
-                        instruments: vec![canonical_id.to_string()],
-                    });
-                }
-            }
-        }
 
-        if let Ok(filings) = FilingsProjectionReader::new(root).read() {
-            filings_available = true;
-            for f in filings {
-                if f.filing_date < expanded_start || f.filing_date > expanded_end {
-                    continue;
+                if let Ok(filings) = FilingsProjectionReader::new(root).read() {
+                    filings_available = true;
+                    for f in filings {
+                        if f.filing_date < expanded_start || f.filing_date > expanded_end {
+                            continue;
+                        }
+                        if !instrument_text_matches(&f.instrument, &canonical_id) {
+                            continue;
+                        }
+                        items.push(OutlierNewsItem {
+                            kind: "filing".to_string(),
+                            date: f.filing_date.format("%Y-%m-%d").to_string(),
+                            published_at: format!("{}T00:00:00Z", f.filing_date),
+                            title: f.title,
+                            source: format!("Exchange Filing ({})", f.filing_type),
+                            url: f.source_url,
+                            summary: None,
+                            instruments: vec![f.instrument],
+                        });
+                    }
                 }
-                if !instrument_text_matches(&f.instrument, &canonical_id) {
-                    continue;
-                }
-                items.push(OutlierNewsItem {
-                    kind: "filing".to_string(),
-                    date: f.filing_date.format("%Y-%m-%d").to_string(),
-                    published_at: format!("{}T00:00:00Z", f.filing_date),
-                    title: f.title,
-                    source: format!("Exchange Filing ({})", f.filing_type),
-                    url: f.source_url,
-                    summary: None,
-                    instruments: vec![f.instrument],
-                });
-            }
-        }
 
-        if let Ok(actions) = CorporateActionsProjectionReader::new(root).read() {
-            for act in actions {
-                if act.ex_date < expanded_start || act.ex_date > expanded_end {
-                    continue;
+                if let Ok(actions) = CorporateActionsProjectionReader::new(root).read() {
+                    for act in actions {
+                        if act.ex_date < expanded_start || act.ex_date > expanded_end {
+                            continue;
+                        }
+                        if !instrument_text_matches(&act.instrument, &canonical_id) {
+                            continue;
+                        }
+                        items.push(OutlierNewsItem {
+                            kind: "corporate_action".to_string(),
+                            date: act.ex_date.format("%Y-%m-%d").to_string(),
+                            published_at: format!("{}T00:00:00Z", act.ex_date),
+                            title: format!(
+                                "Corporate Action: {} ({})",
+                                act.action_type,
+                                canonical_id.symbol()
+                            ),
+                            source: "Corporate Actions Registry".to_string(),
+                            url: None,
+                            summary: act
+                                .per_share
+                                .map(|v| format!("Per share: {v} {}", act.currency)),
+                            instruments: vec![act.instrument],
+                        });
+                    }
                 }
-                if !instrument_text_matches(&act.instrument, &canonical_id) {
-                    continue;
-                }
-                items.push(OutlierNewsItem {
-                    kind: "corporate_action".to_string(),
-                    date: act.ex_date.format("%Y-%m-%d").to_string(),
-                    published_at: format!("{}T00:00:00Z", act.ex_date),
-                    title: format!(
-                        "Corporate Action: {} ({})",
-                        act.action_type,
-                        canonical_id.symbol()
-                    ),
-                    source: "Corporate Actions Registry".to_string(),
-                    url: None,
-                    summary: act
-                        .per_share
-                        .map(|v| format!("Per share: {v} {}", act.currency)),
-                    instruments: vec![act.instrument],
-                });
             }
-        }
+        })
+        .await;
+    if let Err(detail) = scanned {
+        return error(detail);
     }
 
     items.sort_by(|a, b| b.published_at.cmp(&a.published_at));
