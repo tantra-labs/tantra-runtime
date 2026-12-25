@@ -23,7 +23,7 @@ Engine-side items (actors, backtest, jobs, audit) are in sibling plan [0013](001
 | [0023](../gaps/0023-single-route-inventory.md) | Three route inventories; stale capability manifest | duplication | medium |
 | [0024](../gaps/0024-decimal-to-f64-on-wire.md) | Decimal money cast to f64 on wire and glue | design-flaw | medium |
 | [0025](../gaps/0025-async-purity-auth-sse.md) | Sync I/O and wall clock in async request paths | design-flaw | medium |
-| [0026](../gaps/0026-single-composition-root-serve.md) | Two composition roots; partial `tantra serve`; scattered env | design-flaw | high |
+| [0026](../gaps/README.md#closed-gaps) | Two composition roots; partial `tantra serve`; scattered env | design-flaw | high |
 | ~~0027~~ | Options-chain fields encode unavailable data as zero/model values, no per-field provenance — closed `ed447c7` | design-flaw | high |
 
 Plan-only items (no standalone gap doc):

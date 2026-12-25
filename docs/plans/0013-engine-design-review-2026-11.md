@@ -50,7 +50,7 @@ Plan-only items (no standalone gap doc):
 3. **0031** — submit-then-cancel trailing with versioned ids and a two-phase state machine.
 4. **R1** — inject `Arc<dyn Clock>` (a `tantra-core` port) into actors; stamp event time from the tick/bar; add a replay test driving the actor pipeline from a recorded tick log and comparing against `BacktestEngine` fills (golden vector).
 5. **R2** — enhancer calls the `tantra_core::analytics` gates and keeps only the search algorithms; run searches via `SweepContext.pool`; add a cross-implementation golden-vector test. Coordinates with root plan 0019 P4.2.
-6. **R3** — one validated `RuntimeConfig` (env plus `tantra.jsonc`, schemars) in `tantra-runtime-strategy::config`; libraries take explicit absolute paths; precedence tests. Shares the composition root work in gap [0026](../gaps/0026-single-composition-root-serve.md).
+6. **R3** — one validated `RuntimeConfig` (env plus `tantra.jsonc`, schemars) in `tantra-runtime-strategy::config`; libraries take explicit absolute paths; precedence tests. Shares the composition root work in gap [0026](../gaps/README.md#closed-gaps).
 
 **Gate**: Phase A commands plus chaos tests in `crates/tantra-runtime-actors/tests/`.
 
