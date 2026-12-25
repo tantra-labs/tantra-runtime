@@ -628,6 +628,8 @@ impl AppState {
         mut self,
         clock: Arc<dyn tantra_runtime_engine::runtime::clock::WallClock>,
     ) -> Self {
+        self.exec = self.exec.clone().with_clock(Arc::clone(&clock));
+        self.paper_accounts = self.paper_accounts.clone().with_clock(Arc::clone(&clock));
         self.clock = clock;
         self
     }
@@ -850,14 +852,16 @@ impl AppState {
     pub fn with_execution_sim(mut self, exchange: tantra_exec_paper::PaperExchange) -> Self {
         let initial_cash = exchange.cash();
         self.exec =
-            tantra_runtime_engine::exec::paper_exchange::ExecGateway::with_exchange(exchange);
+            tantra_runtime_engine::exec::paper_exchange::ExecGateway::with_exchange(exchange)
+                .with_clock(Arc::clone(&self.clock));
         self.paper_accounts =
             tantra_runtime_engine::exec::paper_exchange::CallerPaperAccounts::seeded_with_cash(
                 tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
                 self.orders.clone(),
                 self.exec.clone(),
                 initial_cash,
-            );
+            )
+            .with_clock(Arc::clone(&self.clock));
         self
     }
 

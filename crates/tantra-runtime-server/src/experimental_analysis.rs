@@ -2834,10 +2834,6 @@ pub(crate) struct FeedStudyReader {
 impl FeedStudyReader {
     /// Injects the wall clock the default study end date reads.
     #[must_use]
-    #[expect(
-        dead_code,
-        reason = "gap 0025: ToolRuntime is built before an AppState clock exists"
-    )]
     pub(crate) fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
         self.clock = clock;
         self

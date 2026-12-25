@@ -389,8 +389,8 @@ struct AuditWriter {
 }
 
 impl AuditWriter {
-    fn start(path: PathBuf) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(AUDIT_QUEUE);
+    fn start_with_capacity(path: PathBuf, capacity: usize) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(capacity);
         std::thread::Builder::new()
             .name("tantra-auth-audit".into())
             .spawn(move || {
@@ -446,9 +446,20 @@ impl AuthLayer {
         audit_log_path: Option<PathBuf>,
         jwt_config: Option<JwtConfig>,
     ) -> Self {
+        Self::from_parts_with_audit_capacity(store, audit_log_path, jwt_config, AUDIT_QUEUE)
+    }
+
+    /// Like [`Self::from_parts`], with an explicit audit queue capacity (gap 0025 seam; a
+    /// full queue drops the newest line instead of blocking the request).
+    pub fn from_parts_with_audit_capacity(
+        store: Option<FileTokenStore>,
+        audit_log_path: Option<PathBuf>,
+        jwt_config: Option<JwtConfig>,
+        audit_capacity: usize,
+    ) -> Self {
         Self {
             store,
-            audit: audit_log_path.and_then(AuditWriter::start),
+            audit: audit_log_path.and_then(|p| AuditWriter::start_with_capacity(p, audit_capacity)),
             jwt_config,
             clock: Arc::new(SystemWallClock),
         }

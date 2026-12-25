@@ -94,9 +94,24 @@ struct CallerPaperAccountsInner {
     accounts: HashMap<String, PaperAccount>,
     claimed_ids: HashMap<String, String>,
     bar_history: VecDeque<Bar>,
+    clock: Arc<dyn WallClock>,
 }
 
 impl CallerPaperAccounts {
+    /// Injects the wall clock for the default account's exchange and every lazily created
+    /// per-caller exchange (gap 0025).
+    #[must_use]
+    pub fn with_clock(self, clock: Arc<dyn WallClock>) -> Self {
+        {
+            let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+            for acct in guard.accounts.values_mut() {
+                acct.exec = acct.exec.clone().with_clock(Arc::clone(&clock));
+            }
+            guard.clock = clock;
+        }
+        self
+    }
+
     /// Creates the account table seeded with `default_owner` backed by `orders` and `exec`.
     pub fn seeded(default_owner: &str, orders: OrderLedger, exec: ExecGateway) -> Self {
         Self::seeded_inner(default_owner, orders, exec, None)
@@ -135,6 +150,7 @@ impl CallerPaperAccounts {
                 accounts,
                 claimed_ids: HashMap::new(),
                 bar_history: VecDeque::new(),
+                clock: Arc::new(SystemWallClock),
             })),
         }
     }
@@ -163,6 +179,7 @@ impl CallerPaperAccounts {
             Some(cash) => ExecGateway::with_exchange(PaperExchange::new(cash)),
             None => ExecGateway::default_sim(),
         };
+        let exec = exec.with_clock(Arc::clone(&guard.clock));
         exec.seed_bars(guard.bar_history.iter());
         let acct = PaperAccount {
             owner: caller.to_string(),

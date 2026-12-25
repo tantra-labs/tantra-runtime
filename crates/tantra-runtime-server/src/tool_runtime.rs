@@ -146,6 +146,37 @@ impl ToolRuntime {
         portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
         database: Option<&tantra_runtime_persistence::Database>,
     ) -> anyhow::Result<Self> {
+        Self::from_parts_with_clock(
+            instruments,
+            bars,
+            quotes,
+            depth,
+            risk_engine,
+            profiles,
+            shared_ledger,
+            data_root,
+            portfolios,
+            database,
+            Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
+        )
+    }
+
+    /// Same as [`Self::from_parts_with_db`], with the wall clock the market, snapshot and
+    /// study readers read (gap 0025).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with_clock(
+        instruments: Arc<dyn InstrumentMaster>,
+        bars: Arc<dyn BarReader>,
+        quotes: Arc<dyn QuoteReader>,
+        depth: Arc<dyn DepthReader>,
+        risk_engine: SharedRiskEngine,
+        profiles: Arc<tantra_runtime_engine::portfolio::profile_store::ProfileStore>,
+        shared_ledger: Arc<SharedLedger>,
+        data_root: &std::path::Path,
+        portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
+        database: Option<&tantra_runtime_persistence::Database>,
+        clock: Arc<dyn tantra_runtime_engine::runtime::clock::WallClock>,
+    ) -> anyhow::Result<Self> {
         let mut registry = ToolRegistry::new();
         let session_callers = Arc::new(SessionCallers::new());
         let loop_cell: Arc<OnceLock<Weak<AppState>>> = Arc::new(OnceLock::new());
@@ -177,13 +208,15 @@ impl ToolRuntime {
             .with_institutional_flows(data_root)
             .with_delivery(data_root)
             .with_economic_calendar(data_root)
-            .with_depth_reader(depth),
+            .with_depth_reader(depth)
+            .with_clock(Arc::clone(&clock)),
         );
         // The market reader deliberately wires no live `TradeReader`: no broker trade feed
         // exists in this runtime yet (real feeds remain `tantra-market` gaps 0001/0002), so
         // `quote` honestly falls back to the bid/ask midpoint until one is attached.
-        let mut snapshot =
-            FeedSnapshotSource::new(instruments.clone()).with_risk_engine(risk_engine.clone());
+        let mut snapshot = FeedSnapshotSource::new(instruments.clone())
+            .with_risk_engine(risk_engine.clone())
+            .with_clock(Arc::clone(&clock));
         if let Some(regime_instrument) = std::env::var("TANTRA_REGIME_INSTRUMENT")
             .ok()
             .and_then(|raw| tantra_runtime_engine::chat::chat_market::parse_instrument(&raw))
@@ -239,13 +272,15 @@ impl ToolRuntime {
                 quotes.clone(),
                 Some(data_root.to_path_buf()),
             ));
-        let study: Arc<dyn tantra_agent_chat_tools::ports::study::StudyReader> =
-            Arc::new(crate::experimental_analysis::FeedStudyReader::new(
+        let study: Arc<dyn tantra_agent_chat_tools::ports::study::StudyReader> = Arc::new(
+            crate::experimental_analysis::FeedStudyReader::new(
                 instruments,
                 bars,
                 quotes,
                 data_root.to_path_buf(),
-            ));
+            )
+            .with_clock(Arc::clone(&clock)),
+        );
         tantra_agent_chat_tools::catalog::register_read_only_tools_with_studies(
             &mut registry,
             portfolio,
