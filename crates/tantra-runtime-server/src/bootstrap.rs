@@ -336,6 +336,13 @@ pub struct ServeRiskConfig {
     pub risk_config: Option<PathBuf>,
 }
 
+/// Regulatory audit trail settings for live execution (plan `0029-one-audit-sink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeAuditConfig {
+    /// Optional directory for the hash-chained SEBI order-lifecycle audit journal.
+    pub journal_dir: Option<PathBuf>,
+}
+
 /// Order placement settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeOrdersConfig {
@@ -440,6 +447,8 @@ pub struct ServeConfig {
     pub ingest: ServeIngestConfig,
     /// Pre-trade risk limit file settings.
     pub risk: ServeRiskConfig,
+    /// Regulatory audit trail settings.
+    pub audit: ServeAuditConfig,
     /// Order placement (approval queue) settings.
     pub orders: ServeOrdersConfig,
     /// Backtest fill model and tick store settings.
@@ -496,6 +505,7 @@ impl ServeConfig {
             auth: ServeAuthConfig::default(),
             ingest: ServeIngestConfig::default(),
             risk: ServeRiskConfig::default(),
+            audit: ServeAuditConfig::default(),
             orders: ServeOrdersConfig::default(),
             fill: ServeFillConfig::default(),
             limits: crate::limits::RequestLimits::default(),
@@ -545,16 +555,76 @@ pub struct ServeOutcome {
     pub live_shutdown_error: Option<String>,
 }
 
+/// Handle exposing actor mailboxes of a running [`LiveExecution`] attached to [`PreparedServer`].
+///
+/// Holds only channel senders so retaining a clone never delays actor or audit-sink teardown.
+#[derive(Clone, Debug)]
+pub struct LiveExecutionHandle {
+    market_data_tx: tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::MarketDataMsg>,
+    risk_tx: tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::RiskMsg>,
+    execution_tx: tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::ExecutionMsg>,
+}
+
+impl LiveExecutionHandle {
+    /// Sender of the market-data actor (subscribe instruments and inject live ticks or bars).
+    pub fn market_data_sender(
+        &self,
+    ) -> &tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::MarketDataMsg> {
+        &self.market_data_tx
+    }
+
+    /// Sender of the risk actor (evaluate orders, record fills, halt/resume).
+    pub fn risk_sender(
+        &self,
+    ) -> &tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::RiskMsg> {
+        &self.risk_tx
+    }
+
+    /// Sender of the execution actor.
+    pub fn execution_sender(
+        &self,
+    ) -> &tokio::sync::mpsc::Sender<tantra_runtime_engine::actors::ExecutionMsg> {
+        &self.execution_tx
+    }
+
+    /// Cancel an order by broker order ID through the execution actor.
+    pub async fn cancel_order(
+        &self,
+        order_id: impl Into<String>,
+        algo_id: impl Into<String>,
+    ) -> std::result::Result<(), tantra_exec_core::BrokerError> {
+        let (reply_to, rx) = tokio::sync::oneshot::channel();
+        self.execution_tx
+            .send(tantra_runtime_engine::actors::ExecutionMsg::CancelOrder {
+                order_id: order_id.into(),
+                algo_id: algo_id.into(),
+                reply_to,
+            })
+            .await
+            .map_err(|_| {
+                tantra_exec_core::BrokerError::Transport("execution actor stopped".into())
+            })?;
+        rx.await.map_err(|_| {
+            tantra_exec_core::BrokerError::Transport("execution actor dropped the cancel".into())
+        })?
+    }
+}
+
+type StartedLive = (
+    LiveExecution,
+    Option<Arc<tantra_exec_audit::JournalAuditSink>>,
+);
+
 /// Starts live execution on the server's shared risk engine.
 type LiveStarter = Box<
-    dyn FnOnce(SharedRiskEngine) -> BoxFuture<'static, Result<LiveExecution, LiveStartError>>
-        + Send,
+    dyn FnOnce(SharedRiskEngine) -> BoxFuture<'static, Result<StartedLive, LiveStartError>> + Send,
 >;
 
 /// Live execution to run beside the REST server.
 struct LiveServe {
     start: LiveStarter,
     shutdown_timeout: Duration,
+    on_started: Option<Box<dyn FnOnce(LiveExecutionHandle) + Send>>,
 }
 
 /// Validated, pre-loaded server state ready to bind and serve.
@@ -804,6 +874,9 @@ pub async fn prepare_server_with_database(
     if let Some(journal) = &config.runs.operator_journal {
         state = state.with_operator_journal(journal);
     }
+    if let Some(dir) = &config.audit.journal_dir {
+        state = state.with_audit_journal_dir(dir);
+    }
     let mut state = state
         .with_journals_dir(&config.runs.journals_dir, config.runs.service_config())
         .map_err(|e| anyhow::anyhow!("{}", e.message))
@@ -962,12 +1035,20 @@ pub async fn prepare_server_with_database(
 const TRADE_JOURNAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl PreparedServer {
+    /// Inspect the prepared [`AppState`] before serving.
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
     /// Run live execution beside the REST server, on the same risk engine: a halt from either
     /// side stops both. Off unless this is called. It starts once the socket is bound and stops
     /// after serving has drained, within `shutdown_timeout`; a failed start fails the server.
     ///
     /// `configure` receives the server's database, so orders, fills and risk halts share it, and
     /// names the accounts. Brokers and credentials are the caller's; nothing is defaulted.
+    /// When `config.audit_ledger` is left `None`, an [`tantra_runtime_persistence::AuditLedger`]
+    /// over the server database is attached automatically, fanned out to a
+    /// [`tantra_exec_audit::JournalAuditSink`] when `audit.journal_dir` is configured.
     ///
     /// # Errors
     /// When the server has no database (a trading halt would not survive a restart), or its risk
@@ -996,15 +1077,77 @@ impl PreparedServer {
                  fail-closed --risk-config"
             );
         }
-        let mut config = configure(db);
+        let mut config = configure(db.clone());
         if config.metrics.is_none() {
             config.metrics = Some(Arc::clone(self.state.metrics()));
         }
+        let audit_journal_dir = self.state.audit_journal_dir.clone();
         self.live = Some(LiveServe {
-            start: Box::new(move |risk| LiveExecution::start(strategy_factory, risk, config)),
+            start: Box::new(move |risk| {
+                Box::pin(async move {
+                    let mut journal_sink: Option<Arc<tantra_exec_audit::JournalAuditSink>> = None;
+                    if config.audit_ledger.is_none() {
+                        let ledger = tantra_runtime_persistence::AuditLedger::from_database(db)
+                            .await
+                            .map_err(|e| LiveStartError::Migration(e.to_string()))?;
+                        let ledger_sink: Arc<dyn tantra_exec_core::audit::AuditSink> =
+                            Arc::new(ledger);
+                        if let Some(dir) = audit_journal_dir {
+                            let journal = tokio::task::spawn_blocking(move || {
+                                tantra_exec_audit::AuditJournal::open(
+                                    dir,
+                                    tantra_exec_audit::SystemMeta::default(),
+                                )
+                            })
+                            .await
+                            .map_err(|e| {
+                                LiveStartError::Migration(format!(
+                                    "audit journal open task failed: {e}"
+                                ))
+                            })?
+                            .map_err(|e| {
+                                LiveStartError::Migration(format!("opening audit journal: {e}"))
+                            })?;
+                            let writer = tantra_exec_audit::AsyncAuditWriter::spawn(journal);
+                            let js =
+                                Arc::new(tantra_exec_audit::JournalAuditSink::from_writer(writer));
+                            let fan_out = tantra_exec_core::audit::FanOutAuditSink::new(vec![
+                                ledger_sink,
+                                Arc::clone(&js) as Arc<dyn tantra_exec_core::audit::AuditSink>,
+                            ]);
+                            config.audit_ledger = Some(Arc::new(fan_out));
+                            journal_sink = Some(js);
+                        } else {
+                            config.audit_ledger = Some(ledger_sink);
+                        }
+                    }
+                    match LiveExecution::start(strategy_factory, risk, config).await {
+                        Ok(live) => Ok((live, journal_sink)),
+                        Err(e) => {
+                            if let Some(js) = journal_sink {
+                                let _ = tokio::task::spawn_blocking(move || drop(js)).await;
+                            }
+                            Err(e)
+                        }
+                    }
+                })
+            }),
             shutdown_timeout,
+            on_started: None,
         });
         Ok(self)
+    }
+
+    /// Receives a [`LiveExecutionHandle`] once [`PreparedServer::with_live_execution`] has started
+    /// the live actor pipeline inside [`PreparedServer::serve_with_shutdown`].
+    pub fn with_live_execution_handle(
+        mut self,
+        on_started: impl FnOnce(LiveExecutionHandle) + Send + 'static,
+    ) -> Self {
+        if let Some(live) = &mut self.live {
+            live.on_started = Some(Box::new(on_started));
+        }
+        self
     }
 
     /// The prepared server's router, for in-process embedding without a socket (the
@@ -1054,12 +1197,20 @@ impl PreparedServer {
             Some(LiveServe {
                 start,
                 shutdown_timeout,
-            }) => Some((
-                start(state.risk_engine.clone())
+                on_started,
+            }) => {
+                let (live_exec, journal_sink) = start(state.risk_engine.clone())
                     .await
-                    .context("starting live execution")?,
-                shutdown_timeout,
-            )),
+                    .context("starting live execution")?;
+                if let Some(cb) = on_started {
+                    cb(LiveExecutionHandle {
+                        market_data_tx: live_exec.market_data_sender().clone(),
+                        risk_tx: live_exec.risk_sender().clone(),
+                        execution_tx: live_exec.execution_sender().clone(),
+                    });
+                }
+                Some((live_exec, journal_sink, shutdown_timeout))
+            }
             None => None,
         };
         let pump = bar_ingest.then(|| state.start_bar_ingest(bar_ingest_capacity));
@@ -1083,6 +1234,13 @@ impl PreparedServer {
             state.clone(),
             crate::retention::RETENTION_INTERVAL,
         );
+        let audit_maintenance = (state.database.is_some() || state.audit_journal_dir.is_some())
+            .then(|| {
+                crate::audit_maintenance::spawn_audit_maintenance_task(
+                    state.clone(),
+                    crate::audit_maintenance::AUDIT_MAINTENANCE_INTERVAL,
+                )
+            });
         on_bound(bound_addr, warning.as_deref());
 
         let served = crate::serve_with_config(listener, state.clone(), &api_config, shutdown)
@@ -1091,16 +1249,28 @@ impl PreparedServer {
 
         // Before the snapshotter stops, so a halt raised while stopping is saved.
         let mut live_shutdown_error = None;
-        if let Some((live, timeout)) = live
-            && let Err(e) = live.shutdown(timeout).await
-        {
-            tracing::error!(error = %e, "live execution did not stop cleanly");
-            live_shutdown_error = Some(e.to_string());
+        if let Some((live, journal_sink, timeout)) = live {
+            if let Err(e) = live.shutdown(timeout).await {
+                tracing::error!(error = %e, "live execution did not stop cleanly");
+                live_shutdown_error = Some(e.to_string());
+            }
+            if let Some(js) = journal_sink {
+                if let Err(e) = js.flush().await {
+                    tracing::error!(error = %e, "flushing audit journal failed during shutdown");
+                    if live_shutdown_error.is_none() {
+                        live_shutdown_error = Some(e.to_string());
+                    }
+                }
+                let _ = tokio::task::spawn_blocking(move || drop(js)).await;
+            }
         }
         if let Some(refresher) = refresher {
             refresher.stop().await;
         }
         retention.stop().await;
+        if let Some(audit_maintenance) = audit_maintenance {
+            audit_maintenance.stop().await;
+        }
         if let Some(snapshotter) = snapshotter {
             snapshotter.stop().await;
         }

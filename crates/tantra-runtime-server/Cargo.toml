@@ -14,12 +14,17 @@ name = "tantra_runtime_server"
 name = "tantra-runtime"
 path = "src/bin/tantra_runtime.rs"
 
+[[bin]]
+name = "tantra-audit"
+path = "src/bin/tantra_audit.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 tantra-core.workspace = true
 tantra-research.workspace = true
 tantra-exec-paper.workspace = true
 tantra-exec-core.workspace = true
+tantra-exec-audit.workspace = true
 tantra-exec-router.workspace = true
 tantra-risk.workspace = true
 tantra-runtime-api.workspace = true

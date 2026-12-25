@@ -19,6 +19,7 @@ use std::time::Duration;
 use chrono::TimeDelta;
 use futures::future::BoxFuture;
 use tantra_core::{FillReport, Money};
+use tantra_exec_core::audit::AuditSink;
 use tantra_exec_core::{
     BrokerError, BrokerExecutor, ExecutionStream, OrderCorrelationStore, Product,
     RateLimitedBroker, ReconcilingStream,
@@ -26,8 +27,7 @@ use tantra_exec_core::{
 use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::{
     CorrelationStoreError, DEFAULT_MAX_RESTORED_ORDERS, Database, FillStore, OmsRestoreError,
-    PortfolioEventStore, RestoredOms, SqliteAuditLedger, SqlxOrderCorrelationStore, migrate,
-    restore_oms,
+    PortfolioEventStore, RestoredOms, SqlxOrderCorrelationStore, migrate, restore_oms,
 };
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -126,8 +126,8 @@ pub struct LiveExecutionConfig {
     pub stream_open_timeout: Duration,
     /// Metrics for every actor.
     pub metrics: Option<Arc<MetricsCollector>>,
-    /// Audit ledger for the risk and execution actors.
-    pub audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    /// Audit sink for the risk, execution and portfolio actors.
+    pub audit_ledger: Option<Arc<dyn AuditSink>>,
 }
 
 impl LiveExecutionConfig {
@@ -524,6 +524,7 @@ struct KeeperCtx {
     risk: SharedRiskEngine,
     clock: LiveClock,
     losses: LossReporter,
+    audit_ledger: Option<Arc<dyn AuditSink>>,
     root: CancellationToken,
     stop: CancellationToken,
 }
@@ -534,9 +535,15 @@ async fn keeper_task(ctx: KeeperCtx, mailbox: Mailbox<PortfolioMsg>, first: Port
     loop {
         let actor = match first.take() {
             Some(a) => a,
-            None => PortfolioActor::new(ctx.opening_cash, mailbox.attach())
-                .with_event_log(PortfolioEventStore::new(&ctx.db), ctx.account.clone())
-                .with_loss_reporter(ctx.losses.clone(), ctx.account.clone()),
+            None => {
+                let mut a = PortfolioActor::new(ctx.opening_cash, mailbox.attach())
+                    .with_event_log(PortfolioEventStore::new(&ctx.db), ctx.account.clone())
+                    .with_loss_reporter(ctx.losses.clone(), ctx.account.clone());
+                if let Some(ref audit) = ctx.audit_ledger {
+                    a = a.with_audit_ledger(Arc::clone(audit));
+                }
+                a
+            }
         };
         let mut guard = AbortGuard(tokio::spawn(actor.run()));
         let outcome = tokio::select! {
@@ -1008,6 +1015,9 @@ impl LiveExecution {
             let mut actor = PortfolioActor::new(*cash, rx)
                 .with_event_log(PortfolioEventStore::new(&db), name.clone())
                 .with_loss_reporter(losses.clone(), name.clone());
+            if let Some(ref audit) = audit_ledger {
+                actor = actor.with_audit_ledger(Arc::clone(audit));
+            }
             actor
                 .rebuild()
                 .await
@@ -1024,6 +1034,7 @@ impl LiveExecution {
                 risk: risk.clone(),
                 clock: Arc::clone(&clock),
                 losses: losses.clone(),
+                audit_ledger: audit_ledger.clone(),
                 root: tasks.root.clone(),
                 stop: tasks.keeper_stop.clone(),
             };
@@ -1181,6 +1192,16 @@ impl LiveExecution {
             portfolio_senders,
             accounts: names,
         })
+    }
+
+    /// Borrow the underlying actor [`Supervisor`].
+    pub fn supervisor(&self) -> &Supervisor {
+        &self.supervisor
+    }
+
+    /// Sender of the execution actor.
+    pub fn execution_sender(&self) -> &mpsc::Sender<ExecutionMsg> {
+        self.supervisor.execution_sender()
     }
 
     /// Sender of the risk actor: the only way to submit orders (they pass the risk gate).

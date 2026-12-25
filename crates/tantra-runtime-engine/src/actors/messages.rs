@@ -3,8 +3,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
-    Bar, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderStatus, Price, Quantity,
-    Tick,
+    Bar, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderStatus, Tick,
 };
 use tantra_ledger::portfolio::CorporateAction;
 use tantra_ledger::portfolio::TaxSummary;
@@ -129,29 +128,8 @@ pub enum RiskMsg {
     Shutdown,
 }
 
-/// Structured risk breach event emitted for persistence audit stream.
-///
-/// Emitted synchronously when `RiskEngine` refuses an order, providing
-/// an immutable record for SEBI regulatory audit and post-trade analysis.
-#[derive(Debug, Clone)]
-pub struct RiskBreachEvent {
-    /// Timestamp of the breach
-    pub ts: DateTime<Utc>,
-    /// Algo ID associated with the breach
-    pub algo_id: String,
-    /// Instrument being traded
-    pub instrument: InstrumentId,
-    /// Refusal reason from the risk engine
-    pub refusal_reason: String,
-    /// Regulatory rule code (e.g., "freeze_limit_exceeded", "price_band_violation")
-    pub rule_code: &'static str,
-    /// Evaluation latency in microseconds
-    pub eval_duration_us: u64,
-    /// Requested order quantity
-    pub requested_qty: Option<Quantity>,
-    /// Requested order price limit
-    pub requested_price: Option<Price>,
-}
+/// Re-export canonical structured risk breach event for persistence audit stream.
+pub use tantra_exec_core::audit::RiskBreachEvent;
 
 /// Commands and queries dispatched to the `ExecutionActor`.
 #[derive(Debug)]

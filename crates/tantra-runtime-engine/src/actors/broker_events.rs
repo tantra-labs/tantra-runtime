@@ -89,6 +89,14 @@ impl BrokerOrderIndex {
             .copied()
     }
 
+    /// Look up `(account, client_order_id)` by `broker_order_id` across tracked accounts.
+    pub fn find_by_broker_order_id(&self, broker_order_id: &str) -> Option<(&str, ClientOrderId)> {
+        self.map
+            .iter()
+            .find(|((_, bid), _)| bid == broker_order_id)
+            .map(|((account, _), cid)| (account.as_str(), *cid))
+    }
+
     /// Remove a mapping.
     pub fn remove(&mut self, account: &str, broker_order_id: &str) -> Option<ClientOrderId> {
         self.map

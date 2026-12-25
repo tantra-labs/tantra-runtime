@@ -306,6 +306,9 @@ pub struct AppState {
     /// NDJSON file `PUT /trading-state` appends one record per change to; `None` until
     /// configured ([`AppState::with_operator_journal`]). The state is never restored from it.
     pub operator_journal: Option<PathBuf>,
+    /// Optional directory for the hash-chained SEBI order-lifecycle audit journal fanned out
+    /// alongside `sebi_audit_ledger` in live execution ([`AppState::with_audit_journal_dir`]).
+    pub audit_journal_dir: Option<PathBuf>,
     /// Account currency of the runs (journal fills carry no costs; they are zero in this).
     pub account_currency: Currency,
     /// The pre-trade risk gate every order path checks against (ADR 0018 decision 7, root ADR
@@ -490,6 +493,7 @@ impl AppState {
             intraday_chain: None,
             futures_oi: None,
             operator_journal: None,
+            audit_journal_dir: None,
             account_currency: Currency::Inr,
             // `tantra_runtime_api::TradingState` has no `Default` (ADR 0018 enumerates three
             // operator states with no "untouched" one); `Active` is the sensible start.
@@ -761,6 +765,12 @@ impl AppState {
     /// `SqlxSessionStore` instead of the in-memory store.
     pub fn with_database(mut self, database: tantra_runtime_persistence::Database) -> Self {
         self.database = Some(Arc::new(database));
+        self
+    }
+
+    /// Configures the directory for the hash-chained SEBI order-lifecycle audit journal.
+    pub fn with_audit_journal_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.audit_journal_dir = Some(dir.into());
         self
     }
 

@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -328,10 +328,18 @@ impl AuditLedger {
 
     /// Persist an order submission attempt (`order_attempt`).
     pub async fn record_order_attempt(&self, req: &OrderRequest) -> Result<i64, AuditError> {
-        let now = Utc::now();
+        self.record_order_attempt_at(req, Utc::now()).await
+    }
+
+    /// Persist an order submission attempt (`order_attempt`) at an explicit timestamp.
+    pub async fn record_order_attempt_at(
+        &self,
+        req: &OrderRequest,
+        ts: DateTime<Utc>,
+    ) -> Result<i64, AuditError> {
         self.append(AuditRow {
-            timestamp_ms: now.timestamp_millis(),
-            timestamp_utc: now.to_rfc3339(),
+            timestamp_ms: ts.timestamp_millis(),
+            timestamp_utc: ts.to_rfc3339(),
             event_type: "order_attempt",
             algo_id: req.algo_id.as_str().to_string(),
             client_id: req.client_id_str().to_string(),
@@ -356,10 +364,21 @@ impl AuditLedger {
         refusal_reason: &str,
         eval_duration_us: u64,
     ) -> Result<i64, AuditError> {
-        let now = Utc::now();
+        self.record_risk_refusal_at(req, refusal_reason, eval_duration_us, Utc::now())
+            .await
+    }
+
+    /// Persist a pre-trade risk refusal (`risk_refusal`) at an explicit timestamp.
+    pub async fn record_risk_refusal_at(
+        &self,
+        req: &OrderRequest,
+        refusal_reason: &str,
+        eval_duration_us: u64,
+        ts: DateTime<Utc>,
+    ) -> Result<i64, AuditError> {
         self.append(AuditRow {
-            timestamp_ms: now.timestamp_millis(),
-            timestamp_utc: now.to_rfc3339(),
+            timestamp_ms: ts.timestamp_millis(),
+            timestamp_utc: ts.to_rfc3339(),
             event_type: "risk_refusal",
             algo_id: req.algo_id.as_str().to_string(),
             client_id: req.client_id_str().to_string(),
@@ -455,14 +474,42 @@ impl AuditLedger {
         reason: &str,
         latency_us: u64,
     ) -> Result<i64, AuditError> {
-        let now = Utc::now();
+        self.record_cancellation_at(
+            algo_id,
+            client_id,
+            correlation_id,
+            None,
+            order_id,
+            instrument,
+            reason,
+            latency_us,
+            Utc::now(),
+        )
+        .await
+    }
+
+    /// Persist an order cancellation (`cancellation`) with optional `client_order_id` and explicit timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_cancellation_at(
+        &self,
+        algo_id: &str,
+        client_id: &str,
+        correlation_id: Uuid,
+        client_order_id: Option<Uuid>,
+        order_id: &str,
+        instrument: &str,
+        reason: &str,
+        latency_us: u64,
+        ts: DateTime<Utc>,
+    ) -> Result<i64, AuditError> {
         self.append(AuditRow {
-            timestamp_ms: now.timestamp_millis(),
-            timestamp_utc: now.to_rfc3339(),
+            timestamp_ms: ts.timestamp_millis(),
+            timestamp_utc: ts.to_rfc3339(),
             event_type: "cancellation",
             algo_id: algo_id.to_string(),
             client_id: client_id.to_string(),
             correlation_id: correlation_id.to_string(),
+            client_order_id: client_order_id.map(|id| id.to_string()).unwrap_or_default(),
             broker_order_id: Some(order_id.to_string()),
             instrument: instrument.to_string(),
             side: "NONE".into(),
@@ -489,14 +536,44 @@ impl AuditLedger {
         new_qty: Quantity,
         latency_us: u64,
     ) -> Result<i64, AuditError> {
-        let now = Utc::now();
+        self.record_modification_at(
+            algo_id,
+            client_id,
+            correlation_id,
+            None,
+            order_id,
+            instrument,
+            new_price,
+            new_qty,
+            latency_us,
+            Utc::now(),
+        )
+        .await
+    }
+
+    /// Persist an order modification (`modification`) with optional `client_order_id` and explicit timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_modification_at(
+        &self,
+        algo_id: &str,
+        client_id: &str,
+        correlation_id: Uuid,
+        client_order_id: Option<Uuid>,
+        order_id: &str,
+        instrument: &str,
+        new_price: Option<Price>,
+        new_qty: Quantity,
+        latency_us: u64,
+        ts: DateTime<Utc>,
+    ) -> Result<i64, AuditError> {
         self.append(AuditRow {
-            timestamp_ms: now.timestamp_millis(),
-            timestamp_utc: now.to_rfc3339(),
+            timestamp_ms: ts.timestamp_millis(),
+            timestamp_utc: ts.to_rfc3339(),
             event_type: "modification",
             algo_id: algo_id.to_string(),
             client_id: client_id.to_string(),
             correlation_id: correlation_id.to_string(),
+            client_order_id: client_order_id.map(|id| id.to_string()).unwrap_or_default(),
             broker_order_id: Some(order_id.to_string()),
             instrument: instrument.to_string(),
             side: "NONE".into(),
@@ -683,5 +760,170 @@ impl AuditLedger {
         }
         writer.flush()?;
         Ok(count)
+    }
+
+    /// Export all audit records to RFC-4180 CSV with a fixed column header.
+    pub async fn export_csv(
+        &self,
+        writer: &mut (impl std::io::Write + Send),
+    ) -> Result<usize, AuditError> {
+        const CSV_HEADER: &str = "id,timestamp_ms,timestamp_utc,event_type,algo_id,client_id,\
+            correlation_id,client_order_id,broker_order_id,exchange_order_id,instrument,side,\
+            order_type,quantity,price,status,refusal_reason,latency_us,metadata_json,\
+            prev_hash,row_hash\n";
+        let records = self.query_all().await?;
+        let count = records.len();
+        writer.write_all(CSV_HEADER.as_bytes())?;
+        for rec in &records {
+            let id_str = rec.id.to_string();
+            let ts_ms_str = rec.timestamp_ms.to_string();
+            let latency_str = rec.latency_us.map(|v| v.to_string());
+            let fields: [&str; 21] = [
+                &id_str,
+                &ts_ms_str,
+                &rec.timestamp_utc,
+                &rec.event_type,
+                &rec.algo_id,
+                &rec.client_id,
+                &rec.correlation_id,
+                &rec.client_order_id,
+                rec.broker_order_id.as_deref().unwrap_or(""),
+                rec.exchange_order_id.as_deref().unwrap_or(""),
+                &rec.instrument,
+                &rec.side,
+                &rec.order_type,
+                &rec.quantity,
+                rec.price.as_deref().unwrap_or(""),
+                &rec.status,
+                rec.refusal_reason.as_deref().unwrap_or(""),
+                latency_str.as_deref().unwrap_or(""),
+                rec.metadata_json.as_deref().unwrap_or(""),
+                &rec.prev_hash,
+                &rec.row_hash,
+            ];
+            for (idx, field) in fields.iter().enumerate() {
+                if idx > 0 {
+                    writer.write_all(b",")?;
+                }
+                write_csv_field(writer, field)?;
+            }
+            writer.write_all(b"\n")?;
+        }
+        writer.flush()?;
+        Ok(count)
+    }
+}
+
+fn write_csv_field(writer: &mut impl std::io::Write, field: &str) -> std::io::Result<()> {
+    if field.contains([',', '"', '\n', '\r']) {
+        writer.write_all(b"\"")?;
+        for ch in field.chars() {
+            if ch == '"' {
+                writer.write_all(b"\"\"")?;
+            } else {
+                let mut buf = [0u8; 4];
+                writer.write_all(ch.encode_utf8(&mut buf).as_bytes())?;
+            }
+        }
+        writer.write_all(b"\"")
+    } else {
+        writer.write_all(field.as_bytes())
+    }
+}
+
+fn map_audit_error(err: AuditError) -> tantra_exec_core::audit::AuditSinkError {
+    use tantra_exec_core::audit::AuditSinkError;
+    match err {
+        AuditError::Database(e) => AuditSinkError::Unavailable(e.to_string()),
+        AuditError::Migration(e) => AuditSinkError::Unavailable(e.to_string()),
+        AuditError::ChainBroken { .. } => AuditSinkError::Rejected(err.to_string()),
+        AuditError::Io(e) => AuditSinkError::Io(e.to_string()),
+        AuditError::Serialization(e) => AuditSinkError::Io(e.to_string()),
+    }
+}
+
+#[async_trait::async_trait]
+impl tantra_exec_core::audit::AuditSink for AuditLedger {
+    async fn record(
+        &self,
+        event: &tantra_exec_core::audit::AuditEvent,
+    ) -> Result<(), tantra_exec_core::audit::AuditSinkError> {
+        use tantra_exec_core::audit::AuditEvent;
+        let res = match event {
+            AuditEvent::OrderAttempt { request, timestamp } => {
+                self.record_order_attempt_at(request, *timestamp).await
+            }
+            AuditEvent::RiskRefusal {
+                request,
+                refusal_reason,
+                eval_duration_us,
+                timestamp,
+            } => {
+                self.record_risk_refusal_at(request, refusal_reason, *eval_duration_us, *timestamp)
+                    .await
+            }
+            AuditEvent::RiskBreach(breach) => self.record_risk_breach_event(breach).await,
+            AuditEvent::BrokerAck {
+                request,
+                ack,
+                dispatch_duration_us,
+            } => {
+                self.record_broker_ack(request, ack, *dispatch_duration_us)
+                    .await
+            }
+            AuditEvent::Cancellation {
+                algo_id,
+                client_id,
+                correlation_id,
+                client_order_id,
+                order_id,
+                instrument,
+                reason,
+                latency_us,
+                timestamp,
+            } => {
+                self.record_cancellation_at(
+                    algo_id,
+                    client_id,
+                    *correlation_id,
+                    *client_order_id,
+                    order_id,
+                    instrument,
+                    reason,
+                    *latency_us,
+                    *timestamp,
+                )
+                .await
+            }
+            AuditEvent::Modification {
+                algo_id,
+                client_id,
+                correlation_id,
+                client_order_id,
+                order_id,
+                instrument,
+                new_price,
+                new_qty,
+                latency_us,
+                timestamp,
+            } => {
+                self.record_modification_at(
+                    algo_id,
+                    client_id,
+                    *correlation_id,
+                    *client_order_id,
+                    order_id,
+                    instrument,
+                    *new_price,
+                    *new_qty,
+                    *latency_us,
+                    *timestamp,
+                )
+                .await
+            }
+            AuditEvent::Fill(fill) => self.record_fill(fill).await,
+            AuditEvent::EstimatedFill(fill) => self.record_estimated_fill(fill).await,
+        };
+        res.map(|_| ()).map_err(map_audit_error)
     }
 }

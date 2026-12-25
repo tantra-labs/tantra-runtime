@@ -242,3 +242,167 @@ async fn removed_row_is_detected() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn audit_sink_dispatches_all_variants_and_export_csv_escapes_fields() {
+    use chrono::TimeZone;
+    use tantra_exec_core::audit::{AuditEvent, AuditSink, RiskBreachEvent};
+    use uuid::Uuid;
+
+    let ledger = SqliteAuditLedger::from_database(support::test_db().await)
+        .await
+        .unwrap();
+    let sink: &dyn AuditSink = &ledger;
+
+    let inst = InstrumentId::try_new(Exchange::Nse, "INFY").unwrap();
+    let cid = Uuid::from_u128(42);
+    let mut req = OrderRequest::with_id(
+        cid,
+        inst.clone(),
+        OrderSide::Buy,
+        OrderType::Limit(Price::from_rupees("1500.25").unwrap()),
+        Quantity::from_u64(10),
+        "ALGO-SINK",
+    )
+    .with_client_id("acct-sink");
+    req.tag = Some("note,with,\"quotes\"".to_string());
+
+    let t1 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 1).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 2).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 3).unwrap();
+    let t4 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 4).unwrap();
+    let t5 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 5).unwrap();
+    let t6 = Utc.with_ymd_and_hms(2026, 5, 1, 9, 15, 6).unwrap();
+
+    // 1. OrderAttempt
+    sink.record(&AuditEvent::OrderAttempt {
+        request: Box::new(req.clone()),
+        timestamp: t1,
+    })
+    .await
+    .unwrap();
+
+    // 2. RiskRefusal
+    sink.record(&AuditEvent::RiskRefusal {
+        request: Box::new(req.clone()),
+        refusal_reason: "band, \"breach\"\nline2".to_string(),
+        eval_duration_us: 15,
+        timestamp: t2,
+    })
+    .await
+    .unwrap();
+
+    // 3. RiskBreach
+    sink.record(&AuditEvent::RiskBreach(RiskBreachEvent {
+        ts: t2,
+        algo_id: "ALGO-SINK".to_string(),
+        instrument: inst.clone(),
+        refusal_reason: "price_band".to_string(),
+        rule_code: "price_band_violation",
+        eval_duration_us: 15,
+        requested_qty: Some(Quantity::from_u64(10)),
+        requested_price: Some(Price::from_rupees("1500.25").unwrap()),
+    }))
+    .await
+    .unwrap();
+
+    // 4. BrokerAck
+    let ack = OrderAck {
+        order_id: "BRK-42".to_string(),
+        client_order_id: req.client_order_id,
+        exchange_order_id: Some("EX-42".to_string()),
+        status: OrderStatus::New,
+        timestamp: t3,
+        correlation_id: Some(req.correlation_id()),
+        client_id: Some("acct-sink".to_string()),
+        trace_context: None,
+    };
+    sink.record(&AuditEvent::BrokerAck {
+        request: Box::new(req.clone()),
+        ack: Box::new(ack),
+        dispatch_duration_us: 350,
+    })
+    .await
+    .unwrap();
+
+    // 5. Modification
+    sink.record(&AuditEvent::Modification {
+        algo_id: "ALGO-SINK".to_string(),
+        client_id: "acct-sink".to_string(),
+        correlation_id: req.correlation_id(),
+        client_order_id: Some(cid),
+        order_id: "BRK-42".to_string(),
+        instrument: "NSE:INFY".to_string(),
+        new_price: Some(Price::from_rupees("1505.00").unwrap()),
+        new_qty: Quantity::from_u64(15),
+        latency_us: 120,
+        timestamp: t4,
+    })
+    .await
+    .unwrap();
+
+    // 6. Cancellation
+    sink.record(&AuditEvent::Cancellation {
+        algo_id: "ALGO-SINK".to_string(),
+        client_id: "acct-sink".to_string(),
+        correlation_id: req.correlation_id(),
+        client_order_id: Some(cid),
+        order_id: "BRK-42".to_string(),
+        instrument: "NSE:INFY".to_string(),
+        reason: "user_requested".to_string(),
+        latency_us: 90,
+        timestamp: t5,
+    })
+    .await
+    .unwrap();
+
+    // 7. Fill & 8. EstimatedFill
+    let fill = FillReport {
+        product: tantra_core::Product::Delivery,
+        fill_id: "F-42".to_string(),
+        order_id: "BRK-42".to_string(),
+        client_order_id: req.client_order_id,
+        instrument: inst,
+        side: OrderSide::Buy,
+        price: Price::from_rupees("1505.00").unwrap(),
+        quantity: Quantity::from_u64(15),
+        algo_id: "ALGO-SINK".into(),
+        timestamp: t6,
+        correlation_id: Some(req.correlation_id()),
+        client_id: Some("acct-sink".to_string()),
+        account_id: None,
+        fee: Money::zero_inr(),
+        fee_breakdown: None,
+        trace_context: None,
+    };
+    sink.record(&AuditEvent::Fill(Box::new(fill.clone())))
+        .await
+        .unwrap();
+    sink.record(&AuditEvent::EstimatedFill(Box::new(fill)))
+        .await
+        .unwrap();
+
+    assert_eq!(ledger.verify_chain().await.unwrap(), 8);
+    let rows = ledger.query_all().await.unwrap();
+    assert_eq!(rows[0].timestamp_ms, t1.timestamp_millis());
+    assert_eq!(rows[1].timestamp_ms, t2.timestamp_millis());
+    assert_eq!(rows[4].event_type, "modification");
+    assert_eq!(rows[4].client_order_id, cid.to_string());
+    assert_eq!(rows[4].timestamp_ms, t4.timestamp_millis());
+    assert_eq!(rows[5].event_type, "cancellation");
+    assert_eq!(rows[5].client_order_id, cid.to_string());
+    assert_eq!(rows[5].timestamp_ms, t5.timestamp_millis());
+    assert_eq!(rows[7].event_type, "fill_estimated");
+
+    let mut csv_buf = Vec::new();
+    let exported = ledger.export_csv(&mut csv_buf).await.unwrap();
+    assert_eq!(exported, 8);
+    let csv_text = String::from_utf8(csv_buf).unwrap();
+    assert!(csv_text.starts_with(
+        "id,timestamp_ms,timestamp_utc,event_type,algo_id,client_id,correlation_id,\
+         client_order_id,broker_order_id,exchange_order_id,instrument,side,order_type,\
+         quantity,price,status,refusal_reason,latency_us,metadata_json,prev_hash,row_hash\n"
+    ));
+    assert!(csv_text.contains("\"note,with,\"\"quotes\"\"\""));
+    assert!(csv_text.contains("\"band, \"\"breach\"\"\nline2\""));
+}

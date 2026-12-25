@@ -39,6 +39,8 @@ pub use tantra_runtime_engine::runtime::{
     clock, library_client, market_feed, quant_adapters, ticks_file,
 };
 pub mod approvals;
+pub mod audit_cli;
+pub mod audit_maintenance;
 pub mod chat;
 pub mod chat_threads;
 mod derivatives_lab;
@@ -84,17 +86,19 @@ pub mod v2;
 mod v2_canonical;
 
 pub use auth::{
-    AuthConfig, AuthLayer, FileTokenStore, JwtClaims, JwtConfig, RouteScope, TokenInfo, scope_for,
-    unscoped_routes,
+    AuthAuditVerification, AuthAuditVerifyError, AuthConfig, AuthLayer,
+    DEFAULT_AUTH_AUDIT_MAX_BYTES, FileTokenStore, JwtClaims, JwtConfig, RouteScope, TokenInfo,
+    scope_for, unscoped_routes, verify_auth_audit_log,
 };
 pub use bar_pump::BarPumpReport;
 pub use bootstrap::{
-    ALLOW_INSECURE_BIND_ENV, PreparedServer, ServeAuthConfig, ServeConfig, ServeExtrasConfig,
-    ServeFillConfig, ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig,
-    ServeRunsConfig, StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
-    parse_allow_insecure_bind_flag, parse_fill_model, parse_trading_state,
-    parse_trading_state_command, prepare_server, prepare_server_with_database, run_server_blocking,
-    to_api_trading_state, validate_bind_security,
+    ALLOW_INSECURE_BIND_ENV, LiveExecutionHandle, PreparedServer, ServeAuditConfig,
+    ServeAuthConfig, ServeConfig, ServeExtrasConfig, ServeFillConfig, ServeIngestConfig,
+    ServeOrdersConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig, StartupError, TickSource,
+    allow_insecure_bind_from_env, load_risk_limits, parse_allow_insecure_bind_flag,
+    parse_fill_model, parse_trading_state, parse_trading_state_command, prepare_server,
+    prepare_server_with_database, run_server_blocking, to_api_trading_state,
+    validate_bind_security,
 };
 pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
@@ -282,6 +286,14 @@ pub(crate) fn build_router_with_store(
     config: &ApiConfig,
     store: Option<FileTokenStore>,
 ) -> Router {
+    build_router_with_store_and_auth(state, config, store).0
+}
+
+pub(crate) fn build_router_with_store_and_auth(
+    state: AppState,
+    config: &ApiConfig,
+    store: Option<FileTokenStore>,
+) -> (Router, Option<Arc<AuthLayer>>) {
     let clock = Arc::clone(&state.clock);
     let state = Arc::new(state);
     if let Some(chat) = state.chat.as_ref() {
@@ -315,13 +327,23 @@ pub(crate) fn build_router_with_store(
     // Add auth middleware if configured
     if config.auth.is_enabled() {
         let audit_log_path = config.auth.audit_log_path.clone();
+        let max_bytes = config
+            .auth
+            .audit_max_bytes
+            .unwrap_or(auth::DEFAULT_AUTH_AUDIT_MAX_BYTES);
         let auth_layer = Arc::new(
-            AuthLayer::from_parts(store, audit_log_path, config.auth.jwt_config.clone())
-                .with_clock(clock),
+            AuthLayer::from_parts_with_audit_options(
+                store,
+                audit_log_path,
+                config.auth.jwt_config.clone(),
+                auth::AUDIT_QUEUE,
+                max_bytes,
+            )
+            .with_clock(clock),
         );
-        router.with_auth(auth_layer)
+        (router.with_auth(Arc::clone(&auth_layer)), Some(auth_layer))
     } else {
-        router
+        (router, None)
     }
 }
 
@@ -490,48 +512,66 @@ pub async fn serve_with_config(
         std::io::Error::new(kind, e)
     })?;
     let drain_state = state.clone();
-    let router = api_router_with_config(state, config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let serve = std::future::IntoFuture::into_future(
-        axum::serve(listener, router).with_graceful_shutdown(async move {
-            let _ = stop_rx.await;
-        }),
-    );
-    tokio::pin!(serve);
-    let mut shutdown = Box::pin(shutdown);
-    tokio::select! {
-        served = &mut serve => return served,
-        () = &mut shutdown => {}
-    }
-    drain_state.begin_drain();
-    tracing::info!(
-        grace_ms = u64::try_from(config.limits.drain_grace.as_millis()).unwrap_or(u64::MAX),
-        timeout_ms = u64::try_from(config.limits.drain_timeout.as_millis()).unwrap_or(u64::MAX),
-        "draining: readiness now 503"
-    );
-    // Keep accepting while the load balancer notices `/readyz` flipping.
-    tokio::select! {
-        served = &mut serve => return served,
-        () = tokio::time::sleep(config.limits.drain_grace) => {}
-    }
-    let _ = stop_tx.send(());
-    match tokio::time::timeout(config.limits.drain_timeout, &mut serve).await {
-        Ok(served) => {
-            tracing::info!("drain finished");
-            served
+    let store = match config.auth.tokens_file.as_ref() {
+        Some(f) => Some(
+            FileTokenStore::new(f.clone())
+                .map_err(|e| StartupError::TokenFileLoad {
+                    path: f.clone(),
+                    reason: e.to_string(),
+                })
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?,
+        ),
+        None => None,
+    };
+    let (router, auth_layer) = build_router_with_store_and_auth(state, config, store);
+    let result = async {
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let serve = std::future::IntoFuture::into_future(
+            axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = stop_rx.await;
+            }),
+        );
+        tokio::pin!(serve);
+        let mut shutdown = Box::pin(shutdown);
+        tokio::select! {
+            served = &mut serve => return served,
+            () = &mut shutdown => {}
         }
-        Err(_) => {
-            tracing::error!("drain timed out; connections were still open");
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!(
-                    "drain did not finish within {}ms",
-                    config.limits.drain_timeout.as_millis()
-                ),
-            ))
+        drain_state.begin_drain();
+        tracing::info!(
+            grace_ms = u64::try_from(config.limits.drain_grace.as_millis()).unwrap_or(u64::MAX),
+            timeout_ms = u64::try_from(config.limits.drain_timeout.as_millis()).unwrap_or(u64::MAX),
+            "draining: readiness now 503"
+        );
+        // Keep accepting while the load balancer notices `/readyz` flipping.
+        tokio::select! {
+            served = &mut serve => return served,
+            () = tokio::time::sleep(config.limits.drain_grace) => {}
+        }
+        let _ = stop_tx.send(());
+        match tokio::time::timeout(config.limits.drain_timeout, &mut serve).await {
+            Ok(served) => {
+                tracing::info!("drain finished");
+                served
+            }
+            Err(_) => {
+                tracing::error!("drain timed out; connections were still open");
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "drain did not finish within {}ms",
+                        config.limits.drain_timeout.as_millis()
+                    ),
+                ))
+            }
         }
     }
+    .await;
+
+    if let Some(auth) = auth_layer {
+        auth.flush_audit().await;
+    }
+    result
 }
 
 /// Routes still answering 501 `not_implemented`.

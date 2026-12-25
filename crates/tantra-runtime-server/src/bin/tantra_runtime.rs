@@ -52,6 +52,9 @@ struct Cli {
     operator_journal: Option<PathBuf>,
     #[arg(long)]
     risk_config: Option<PathBuf>,
+    /// Directory for the hash-chained SEBI order-lifecycle audit journal.
+    #[arg(long)]
+    audit_journal_dir: Option<PathBuf>,
     #[arg(long)]
     max_in_flight: Option<usize>,
     #[arg(long)]
@@ -115,6 +118,7 @@ impl Cli {
             dossiers_dir: self.dossiers_dir.clone(),
             operator_journal: self.operator_journal.clone(),
             risk_config: self.risk_config.clone(),
+            audit_journal_dir: self.audit_journal_dir.clone(),
         }
     }
 }

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tantra_core::{InstrumentId, OrderRequest, OrderSide};
 use tantra_exec_core::BrokerError;
+use tantra_exec_core::audit::{AuditEvent, AuditSink};
 use tantra_risk::{GateRefusal, RiskRefusal, SharedRiskEngine};
-use tantra_runtime_persistence::SqliteAuditLedger;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant as TokioInstant;
 use tracing::{info, warn};
@@ -86,7 +86,7 @@ pub struct RiskActor {
     execution_tx: mpsc::Sender<ExecutionMsg>,
     status: ActorStatus,
     metrics: Option<Arc<MetricsCollector>>,
-    audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    audit_ledger: Option<Arc<dyn AuditSink>>,
 }
 
 impl RiskActor {
@@ -121,8 +121,8 @@ impl RiskActor {
         self
     }
 
-    /// Attach SEBI SQLite audit ledger.
-    pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
+    /// Attach SEBI regulatory audit sink.
+    pub fn with_audit_ledger(mut self, audit_ledger: Arc<dyn AuditSink>) -> Self {
         self.audit_ledger = Some(audit_ledger);
         self
     }
@@ -444,14 +444,15 @@ impl RiskActor {
                             m.record_actor_error("risk", "pre_trade_refusal");
                         }
 
-                        // Persist to SEBI audit ledger
+                        // Persist to SEBI audit sink
                         if let Some(ref audit) = self.audit_ledger {
                             let _ = audit
-                                .record_risk_refusal(
-                                    &request,
-                                    &refusal.to_string(),
+                                .record(&AuditEvent::RiskRefusal {
+                                    request: Box::new(request.clone()),
+                                    refusal_reason: refusal.to_string(),
                                     eval_duration_us,
-                                )
+                                    timestamp: now,
+                                })
                                 .await;
                         }
 
@@ -631,7 +632,9 @@ impl RiskActor {
                     }
 
                     if let Some(ref audit) = self.audit_ledger {
-                        let _ = audit.record_fill(&fill).await;
+                        let _ = audit
+                            .record(&AuditEvent::Fill(Box::new(fill.clone())))
+                            .await;
                     }
                 }
 

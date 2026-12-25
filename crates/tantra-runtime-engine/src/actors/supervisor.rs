@@ -28,8 +28,9 @@ use tracing::{error, info, warn};
 use tantra_core::Tick;
 use tantra_core::uuid::Uuid;
 use tantra_exec_core::BrokerExecutor;
+use tantra_exec_core::audit::AuditSink;
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_persistence::{Database, DayEndArchiveStore, SqliteAuditLedger, restore_oms};
+use tantra_runtime_persistence::{Database, DayEndArchiveStore, restore_oms};
 
 use crate::actors::account_router::LiveClock;
 use crate::actors::execution::ExecutionActor;
@@ -752,8 +753,8 @@ pub struct SupervisorConfig {
     pub sizing_portfolio: Option<tantra_ledger::sizing::Portfolio>,
     /// Metrics for every actor.
     pub metrics: Option<Arc<MetricsCollector>>,
-    /// Audit ledger for the risk and execution actors.
-    pub audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    /// Audit sink for the risk and execution actors.
+    pub audit_ledger: Option<Arc<dyn AuditSink>>,
     /// Restore the execution actor from the database on every (re)start.
     pub execution_restore: Option<ExecutionRestore>,
     /// Lets the risk actor pass an order that closes a held position after a
@@ -848,14 +849,14 @@ impl Supervisor {
         Self::spawn_once(strategy, risk_engine, broker, cfg)
     }
 
-    /// Spawn supervision tree equipped with Prometheus metrics and SEBI regulatory audit ledger.
+    /// Spawn supervision tree equipped with Prometheus metrics and SEBI regulatory audit sink.
     pub fn spawn_with_observability<S: Strategy + 'static>(
         strategy: S,
         risk_engine: SharedRiskEngine,
         broker: Arc<dyn BrokerExecutor>,
         channel_capacity: usize,
         metrics: Arc<MetricsCollector>,
-        audit_ledger: Arc<SqliteAuditLedger>,
+        audit_ledger: Arc<dyn AuditSink>,
     ) -> Self {
         let mut cfg = SupervisorConfig::new(channel_capacity, RestartStrategy::OneForOne);
         cfg.metrics = Some(metrics);

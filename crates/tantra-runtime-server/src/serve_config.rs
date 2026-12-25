@@ -124,6 +124,14 @@ pub struct RiskFile {
     pub risk_config: Option<PathBuf>,
 }
 
+/// `audit` keys of the `server` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditFile {
+    /// Directory for the hash-chained SEBI order-lifecycle audit journal.
+    pub journal_dir: Option<PathBuf>,
+}
+
 /// `limits` keys of the `server` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +174,8 @@ pub struct ServeFile {
     pub auth: Option<AuthFile>,
     /// Risk.
     pub risk: Option<RiskFile>,
+    /// Regulatory audit trail.
+    pub audit: Option<AuditFile>,
     /// Request limits.
     pub limits: Option<LimitsFile>,
     /// Directory of the originating file; relative paths were resolved against it.
@@ -222,6 +232,9 @@ impl ServeFile {
         if let Some(r) = &mut f.risk {
             abs(base_dir, &mut r.risk_config);
         }
+        if let Some(au) = &mut f.audit {
+            abs(base_dir, &mut au.journal_dir);
+        }
         f.base_dir = Some(base_dir.to_path_buf());
         Ok(f)
     }
@@ -240,6 +253,10 @@ impl ServeFile {
         let (k, lk) = (
             self.risk.unwrap_or_default(),
             lower.risk.unwrap_or_default(),
+        );
+        let (au, lau) = (
+            self.audit.unwrap_or_default(),
+            lower.audit.unwrap_or_default(),
         );
         let (l, ll) = (
             self.limits.unwrap_or_default(),
@@ -272,6 +289,9 @@ impl ServeFile {
             }),
             risk: Some(RiskFile {
                 risk_config: or(k.risk_config, lk.risk_config),
+            }),
+            audit: Some(AuditFile {
+                journal_dir: or(au.journal_dir, lau.journal_dir),
             }),
             limits: Some(LimitsFile {
                 max_in_flight: or(l.max_in_flight, ll.max_in_flight),
@@ -429,6 +449,8 @@ pub struct ServeOverrides {
     pub operator_journal: Option<PathBuf>,
     /// `--risk-config`.
     pub risk_config: Option<PathBuf>,
+    /// `--audit-journal-dir`.
+    pub audit_journal_dir: Option<PathBuf>,
 }
 
 fn read_json5(path: &Path) -> Result<serde_json::Value, ServeConfigError> {
@@ -593,6 +615,9 @@ pub fn resolve(
     if let Some(k) = file.risk {
         c.risk.risk_config = k.risk_config;
     }
+    if let Some(au) = file.audit {
+        c.audit.journal_dir = au.journal_dir;
+    }
     // Flag layer for the path settings that have no env name (flag > file).
     if let Some(v) = &flags.tokens_file {
         c.auth.tokens_file = Some(v.clone());
@@ -605,6 +630,9 @@ pub fn resolve(
     }
     if let Some(v) = &flags.risk_config {
         c.risk.risk_config = Some(v.clone());
+    }
+    if let Some(v) = &flags.audit_journal_dir {
+        c.audit.journal_dir = Some(v.clone());
     }
     c.extras = crate::bootstrap::ServeExtrasConfig {
         library_mcp_cmd: env.library_mcp_cmd.clone(),

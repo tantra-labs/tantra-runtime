@@ -9,6 +9,7 @@ use tantra_core::{
     Exchange, FillReport, InstrumentId, Money, OrderAck, OrderRequest, OrderSide, OrderStatus,
     OrderType, Price, PriceBand, Quantity, Tick,
 };
+use tantra_exec_core::audit::AuditSink;
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
 use tantra_runtime_engine::actors::{
     ExecutionMsg, MarketDataMsg, MetricsCollector, RiskMsg, Strategy, Supervisor,
@@ -198,13 +199,14 @@ async fn test_actor_runtime_with_observability_and_audit() {
     };
 
     // Spawn 4-actor supervision tree with observability & audit attached
+    let audit_sink: Arc<dyn AuditSink> = Arc::clone(&audit_ledger) as Arc<dyn AuditSink>;
     let supervisor = Supervisor::spawn_with_observability(
         strategy,
         risk_engine,
         mock_broker,
         64,
         Arc::clone(&metrics),
-        Arc::clone(&audit_ledger),
+        audit_sink,
     );
 
     // Send a market tick to trigger strategy order generation -> risk -> execution
@@ -358,6 +360,9 @@ async fn test_actor_runtime_with_observability_and_audit() {
         .await
         .unwrap();
     assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].client_id, "client-vip-1");
+    assert_eq!(cancels[0].instrument, "NSE:TCS");
+    assert_eq!(cancels[0].client_order_id, Uuid::from_u128(1).to_string());
 
     let fills = audit_ledger.query_by_event_type("fill").await.unwrap();
     assert_eq!(fills.len(), 1);

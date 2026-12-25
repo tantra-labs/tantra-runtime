@@ -314,7 +314,10 @@ fn opening_fill_at_zero_price_is_refused_without_a_position() {
     let err = a
         .process_fill(&fill(1, OrderSide::Buy, 10, "0"))
         .unwrap_err();
-    assert!(matches!(err, PortfolioError::ZeroPriceFill { .. }), "{err:?}");
+    assert!(
+        matches!(err, PortfolioError::ZeroPriceFill { .. }),
+        "{err:?}"
+    );
     assert_eq!(a.fills_retained(), 0);
     assert!(a.journal().transactions().is_empty());
 }

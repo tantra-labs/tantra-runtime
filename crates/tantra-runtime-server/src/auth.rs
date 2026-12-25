@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use axum::{
@@ -57,6 +58,9 @@ impl std::fmt::Display for AuthErrorCode {
     }
 }
 
+/// Default maximum byte size of the active authentication audit log before rotation (10 MiB).
+pub const DEFAULT_AUTH_AUDIT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Auth configuration
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfig {
@@ -66,6 +70,8 @@ pub struct AuthConfig {
     pub audit_log_path: Option<PathBuf>,
     /// JWT configuration; when Some, JWT bearer tokens are validated
     pub jwt_config: Option<JwtConfig>,
+    /// Maximum active audit log byte size before rotation (`None` uses [`DEFAULT_AUTH_AUDIT_MAX_BYTES`]).
+    pub audit_max_bytes: Option<u64>,
 }
 
 impl AuthConfig {
@@ -379,22 +385,327 @@ pub struct AuthLayer {
 }
 
 /// Capacity of the audit queue; a full queue drops the newest line and logs it.
-const AUDIT_QUEUE: usize = 4096;
+pub(crate) const AUDIT_QUEUE: usize = 4096;
 
-/// Hands audit lines to a single writer thread over a bounded queue (gap 0025), so the auth
-/// middleware never does file I/O. The thread appends, then fsyncs once per drained batch.
+#[derive(Debug, Clone)]
+struct AuthAuditPayload {
+    ts: String,
+    event: &'static str,
+    token_id: String,
+    route: String,
+    method: String,
+    decision: String,
+    reason: Option<String>,
+    required_scope: Option<String>,
+    token_scopes: Option<Vec<String>>,
+    client_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AuthAuditRecord {
+    seq: u64,
+    ts: String,
+    event: String,
+    token_id: String,
+    route: String,
+    method: String,
+    decision: String,
+    reason: Option<String>,
+    required_scope: Option<String>,
+    token_scopes: Option<Vec<String>>,
+    client_ip: Option<String>,
+    prev_hash: String,
+    hash: String,
+}
+
+fn encode_opt(value: Option<&str>) -> String {
+    match value {
+        Some(s) => format!("1:{s}"),
+        None => "0:".to_string(),
+    }
+}
+
+fn encode_opt_scopes(value: Option<&[String]>) -> String {
+    match value {
+        Some(v) => format!("1:{}", serde_json::to_string(v).unwrap_or_default()),
+        None => "0:".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_auth_record_hash(
+    prev_hash: &str,
+    seq: u64,
+    ts: &str,
+    event: &str,
+    token_id: &str,
+    route: &str,
+    method: &str,
+    decision: &str,
+    reason: Option<&str>,
+    required_scope: Option<&str>,
+    token_scopes: Option<&[String]>,
+    client_ip: Option<&str>,
+) -> String {
+    let seq_str = seq.to_string();
+    let reason_enc = encode_opt(reason);
+    let req_scope_enc = encode_opt(required_scope);
+    let scopes_enc = encode_opt_scopes(token_scopes);
+    let ip_enc = encode_opt(client_ip);
+    tantra_exec_audit::chain_hash_v2(
+        prev_hash,
+        &[
+            seq_str.as_str(),
+            ts,
+            event,
+            token_id,
+            route,
+            method,
+            decision,
+            reason_enc.as_str(),
+            req_scope_enc.as_str(),
+            scopes_enc.as_str(),
+            ip_enc.as_str(),
+        ],
+    )
+}
+
+fn rotated_auth_log_path(path: &Path, index: u64) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(format!(".{index}"));
+    PathBuf::from(os)
+}
+
+fn collect_rotated_auth_logs(path: &Path) -> std::io::Result<Vec<(u64, PathBuf)>> {
+    let Some(base_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(Vec::new());
+    };
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.exists() {
+        return Ok(Vec::new());
+    }
+    let mut rotated = Vec::new();
+    for entry in std::fs::read_dir(parent)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(suffix) = name
+            .strip_prefix(base_name)
+            .and_then(|r| r.strip_prefix('.'))
+        else {
+            continue;
+        };
+        if !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(idx) = suffix.parse::<u64>()
+            && idx >= 1
+        {
+            rotated.push((idx, entry.path()));
+        }
+    }
+    rotated.sort_by_key(|(idx, _)| *idx);
+    Ok(rotated)
+}
+
+fn ordered_auth_log_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = collect_rotated_auth_logs(path)?
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    if path.exists() {
+        files.push(path.to_path_buf());
+    }
+    Ok(files)
+}
+
+fn resume_auth_chain_state(path: &Path) -> (u64, String) {
+    let genesis = tantra_exec_audit::genesis();
+    let Ok(files) = ordered_auth_log_files(path) else {
+        return (0, genesis);
+    };
+    for file_path in files.iter().rev() {
+        let Ok(meta) = std::fs::metadata(file_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(file_path) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        let mut last_non_empty: Option<String> = None;
+        for line in reader.lines().map_while(Result::ok) {
+            if !line.trim().is_empty() {
+                last_non_empty = Some(line);
+            }
+        }
+        if let Some(raw) = last_non_empty {
+            if let Ok(rec) = serde_json::from_str::<AuthAuditRecord>(&raw) {
+                return (rec.seq, rec.hash);
+            }
+            tracing::error!(
+                path = %file_path.display(),
+                "cannot parse last auth audit record while resuming hash chain"
+            );
+            return (0, genesis);
+        }
+    }
+    (0, genesis)
+}
+
+/// Summary returned after verifying a hash-chained authentication audit log trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthAuditVerification {
+    /// Total hash-chained records verified across all files.
+    pub records: usize,
+    /// Number of audit log files verified (rotated segments plus active file).
+    pub files: usize,
+}
+
+/// Error returned when authentication audit log verification fails.
+#[derive(Debug, thiserror::Error)]
+pub enum AuthAuditVerifyError {
+    /// Underlying filesystem read error.
+    #[error("I/O error reading auth audit log: {0}")]
+    Io(#[from] std::io::Error),
+    /// Malformed JSON record at `file:line`.
+    #[error("failed to parse auth audit record at {}:{line}: {reason}", file.display())]
+    Parse {
+        /// Path of the file containing the malformed line.
+        file: PathBuf,
+        /// 1-based line number within `file`.
+        line: usize,
+        /// Parse error description.
+        reason: String,
+    },
+    /// Hash-chain or sequence discontinuity at `file:line`.
+    #[error("auth audit hash chain broken at {}:{line} (seq {seq}): {reason}", file.display())]
+    ChainBreak {
+        /// Path of the file containing the broken record.
+        file: PathBuf,
+        /// 1-based line number within `file`.
+        line: usize,
+        /// Sequence number observed on the failing record.
+        seq: u64,
+        /// Explanation of the chain break.
+        reason: String,
+    },
+}
+
+/// Verifies the unbroken hash chain and monotonic sequence numbers across rotated `<path>.1`,
+/// `<path>.2`, ... segments and the active `<path>` authentication audit log.
+pub fn verify_auth_audit_log(path: &Path) -> Result<AuthAuditVerification, AuthAuditVerifyError> {
+    let files = ordered_auth_log_files(path)?;
+    if files.is_empty() {
+        // Trigger standard NotFound I/O error when neither rotated segments nor active log exist.
+        let _ = std::fs::File::open(path)?;
+    }
+
+    let mut expected_seq: u64 = 1;
+    let mut expected_prev = tantra_exec_audit::genesis();
+    let mut records: usize = 0;
+
+    for file_path in &files {
+        let file = std::fs::File::open(file_path)?;
+        let reader = BufReader::new(file);
+        for (idx, line_res) in reader.lines().enumerate() {
+            let line_no = idx + 1;
+            let raw = line_res?;
+            let rec: AuthAuditRecord =
+                serde_json::from_str(&raw).map_err(|e| AuthAuditVerifyError::Parse {
+                    file: file_path.clone(),
+                    line: line_no,
+                    reason: e.to_string(),
+                })?;
+
+            if rec.seq != expected_seq {
+                return Err(AuthAuditVerifyError::ChainBreak {
+                    file: file_path.clone(),
+                    line: line_no,
+                    seq: rec.seq,
+                    reason: format!("expected seq {expected_seq}, got {}", rec.seq),
+                });
+            }
+            if rec.prev_hash != expected_prev {
+                return Err(AuthAuditVerifyError::ChainBreak {
+                    file: file_path.clone(),
+                    line: line_no,
+                    seq: rec.seq,
+                    reason: format!("expected prev_hash {expected_prev}, got {}", rec.prev_hash),
+                });
+            }
+            let expected_hash = compute_auth_record_hash(
+                &rec.prev_hash,
+                rec.seq,
+                &rec.ts,
+                &rec.event,
+                &rec.token_id,
+                &rec.route,
+                &rec.method,
+                &rec.decision,
+                rec.reason.as_deref(),
+                rec.required_scope.as_deref(),
+                rec.token_scopes.as_deref(),
+                rec.client_ip.as_deref(),
+            );
+            if rec.hash != expected_hash {
+                return Err(AuthAuditVerifyError::ChainBreak {
+                    file: file_path.clone(),
+                    line: line_no,
+                    seq: rec.seq,
+                    reason: format!("hash mismatch: expected {expected_hash}, got {}", rec.hash),
+                });
+            }
+
+            expected_prev = rec.hash;
+            expected_seq += 1;
+            records += 1;
+        }
+    }
+
+    Ok(AuthAuditVerification {
+        records,
+        files: files.len(),
+    })
+}
+
+enum AuditCmd {
+    Line(Box<AuthAuditPayload>),
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// Hands audit payloads to a single writer thread over a bounded queue (gap 0025), so the auth
+/// middleware never does file I/O. The thread hash-chains, rotates on `max_bytes`, appends, and
+/// fsyncs once per drained batch.
 #[derive(Clone)]
 struct AuditWriter {
-    tx: std::sync::mpsc::SyncSender<String>,
+    tx: tokio::sync::mpsc::Sender<AuditCmd>,
 }
 
 impl AuditWriter {
-    fn start_with_capacity(path: PathBuf, capacity: usize) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(capacity);
+    fn start_with_options(path: PathBuf, capacity: usize, max_bytes: u64) -> Option<Self> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<AuditCmd>(capacity.max(1));
         std::thread::Builder::new()
             .name("tantra-auth-audit".into())
             .spawn(move || {
-                use std::io::Write;
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    tracing::error!(
+                        path = %parent.display(),
+                        error = %e,
+                        "cannot create parent directory for auth audit log"
+                    );
+                    return;
+                }
+                let (mut seq, mut prev_hash) = resume_auth_chain_state(&path);
                 let Ok(mut file) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -403,18 +714,150 @@ impl AuditWriter {
                     tracing::error!(path = %path.display(), "cannot open the auth audit log");
                     return;
                 };
-                while let Ok(line) = rx.recv() {
-                    let mut batch = line;
-                    batch.push('\n');
+                let (mut is_regular_file, mut current_bytes) = match file.metadata() {
+                    Ok(m) => (m.is_file(), if m.is_file() { m.len() } else { 0 }),
+                    Err(_) => (false, 0),
+                };
+
+                while let Some(first_cmd) = rx.blocking_recv() {
+                    let mut cmds = vec![first_cmd];
                     while let Ok(more) = rx.try_recv() {
-                        batch.push_str(&more);
-                        batch.push('\n');
+                        cmds.push(more);
                     }
-                    if let Err(e) = file
-                        .write_all(batch.as_bytes())
-                        .and_then(|()| file.sync_data())
+
+                    let mut batch = String::new();
+                    let mut flush_waiters: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+
+                    for cmd in cmds {
+                        match cmd {
+                            AuditCmd::Line(payload) => {
+                                let next_seq = seq + 1;
+                                let hash = compute_auth_record_hash(
+                                    &prev_hash,
+                                    next_seq,
+                                    &payload.ts,
+                                    payload.event,
+                                    &payload.token_id,
+                                    &payload.route,
+                                    &payload.method,
+                                    &payload.decision,
+                                    payload.reason.as_deref(),
+                                    payload.required_scope.as_deref(),
+                                    payload.token_scopes.as_deref(),
+                                    payload.client_ip.as_deref(),
+                                );
+                                let record = AuthAuditRecord {
+                                    seq: next_seq,
+                                    ts: payload.ts,
+                                    event: payload.event.to_string(),
+                                    token_id: payload.token_id,
+                                    route: payload.route,
+                                    method: payload.method,
+                                    decision: payload.decision,
+                                    reason: payload.reason,
+                                    required_scope: payload.required_scope,
+                                    token_scopes: payload.token_scopes,
+                                    client_ip: payload.client_ip,
+                                    prev_hash: prev_hash.clone(),
+                                    hash: hash.clone(),
+                                };
+                                let Ok(mut serialized) = serde_json::to_string(&record) else {
+                                    tracing::error!("cannot serialize auth audit record");
+                                    continue;
+                                };
+                                serialized.push('\n');
+
+                                let buffered_bytes = current_bytes.saturating_add(batch.len() as u64);
+                                let projected_bytes =
+                                    buffered_bytes.saturating_add(serialized.len() as u64);
+                                if is_regular_file && buffered_bytes > 0 && projected_bytes > max_bytes {
+                                    if !batch.is_empty() {
+                                        if let Err(e) = file.write_all(batch.as_bytes()) {
+                                            tracing::error!(error = %e, "auth audit write failed");
+                                        }
+                                        batch.clear();
+                                    }
+                                    if let Err(e) = file.sync_data() {
+                                        tracing::error!(error = %e, "auth audit fsync failed before rotation");
+                                    }
+                                    drop(file);
+                                    let next_index = collect_rotated_auth_logs(&path)
+                                        .ok()
+                                        .and_then(|v| v.last().map(|(idx, _)| idx + 1))
+                                        .unwrap_or(1);
+                                    let rotated = rotated_auth_log_path(&path, next_index);
+                                    if let Err(e) = std::fs::rename(&path, &rotated) {
+                                        tracing::error!(
+                                            from = %path.display(),
+                                            to = %rotated.display(),
+                                            error = %e,
+                                            "auth audit log rotation rename failed"
+                                        );
+                                    }
+                                    match std::fs::OpenOptions::new()
+                                        .create(true)
+                                        .append(true)
+                                        .open(&path)
+                                    {
+                                        Ok(fresh) => {
+                                            file = fresh;
+                                            let (reg, len) = match file.metadata() {
+                                                Ok(m) => (
+                                                    m.is_file(),
+                                                    if m.is_file() { m.len() } else { 0 },
+                                                ),
+                                                Err(_) => (false, 0),
+                                            };
+                                            is_regular_file = reg;
+                                            current_bytes = len;
+                                        }
+                                        Err(e) => {
+                                            tracing::error!(
+                                                path = %path.display(),
+                                                error = %e,
+                                                "cannot reopen auth audit log after rotation"
+                                            );
+                                            for waiter in flush_waiters {
+                                                let _ = waiter.send(());
+                                            }
+                                            return;
+                                        }
+                                    }
+                                }
+
+                                seq = next_seq;
+                                prev_hash = hash;
+                                batch.push_str(&serialized);
+                            }
+                            AuditCmd::Flush(waiter) => {
+                                flush_waiters.push(waiter);
+                            }
+                        }
+                    }
+
+                    if !batch.is_empty() {
+                        let written = batch.len() as u64;
+                        let io_res = file.write_all(batch.as_bytes()).and_then(|()| {
+                            if is_regular_file {
+                                file.sync_data()
+                            } else {
+                                Ok(())
+                            }
+                        });
+                        if let Err(e) = io_res {
+                            tracing::error!(error = %e, "auth audit write failed");
+                        } else if is_regular_file {
+                            current_bytes = current_bytes.saturating_add(written);
+                        }
+                    } else if !flush_waiters.is_empty()
+                        && is_regular_file
+                        && let Err(e) = file.sync_data()
                     {
-                        tracing::error!(error = %e, "auth audit write failed");
+                        tracing::error!(error = %e, "auth audit flush failed");
+                    }
+
+                    for waiter in flush_waiters {
+                        let _ = waiter.send(());
                     }
                 }
             })
@@ -423,9 +866,16 @@ impl AuditWriter {
         Some(Self { tx })
     }
 
-    fn send(&self, line: String) {
-        if self.tx.try_send(line).is_err() {
+    fn send(&self, payload: AuthAuditPayload) {
+        if self.tx.try_send(AuditCmd::Line(Box::new(payload))).is_err() {
             tracing::error!("auth audit queue full or closed; line dropped");
+        }
+    }
+
+    async fn flush(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(AuditCmd::Flush(tx)).await.is_ok() {
+            let _ = rx.await;
         }
     }
 }
@@ -457,11 +907,37 @@ impl AuthLayer {
         jwt_config: Option<JwtConfig>,
         audit_capacity: usize,
     ) -> Self {
+        Self::from_parts_with_audit_options(
+            store,
+            audit_log_path,
+            jwt_config,
+            audit_capacity,
+            DEFAULT_AUTH_AUDIT_MAX_BYTES,
+        )
+    }
+
+    /// Like [`Self::from_parts_with_audit_capacity`], with an explicit active audit log rotation
+    /// size threshold `max_bytes`.
+    pub fn from_parts_with_audit_options(
+        store: Option<FileTokenStore>,
+        audit_log_path: Option<PathBuf>,
+        jwt_config: Option<JwtConfig>,
+        audit_capacity: usize,
+        max_bytes: u64,
+    ) -> Self {
         Self {
             store,
-            audit: audit_log_path.and_then(|p| AuditWriter::start_with_capacity(p, audit_capacity)),
+            audit: audit_log_path
+                .and_then(|p| AuditWriter::start_with_options(p, audit_capacity, max_bytes)),
             jwt_config,
             clock: Arc::new(SystemWallClock),
+        }
+    }
+
+    /// Flushes any queued authentication audit records to disk.
+    pub async fn flush_audit(&self) {
+        if let Some(writer) = &self.audit {
+            writer.flush().await;
         }
     }
 
@@ -499,20 +975,18 @@ struct AuditEntry<'a> {
 impl AuthLayer {
     fn audit(&self, entry: AuditEntry<'_>) {
         if let Some(writer) = &self.audit {
-            let json = serde_json::json!({
-                "ts": self.clock.now().to_rfc3339(),
-                "event": "auth.decision",
-                "token_id": entry.token_id.unwrap_or("unknown"),
-                "route": entry.route,
-                "method": entry.method,
-                "decision": entry.decision,
-                "reason": entry.reason,
-                "required_scope": entry.required_scope,
-                "token_scopes": entry.token_scopes,
-                "client_ip": entry.client_ip,
+            writer.send(AuthAuditPayload {
+                ts: self.clock.now().to_rfc3339(),
+                event: "auth.decision",
+                token_id: entry.token_id.unwrap_or("unknown").to_string(),
+                route: entry.route.to_string(),
+                method: entry.method.to_string(),
+                decision: entry.decision.to_string(),
+                reason: entry.reason.map(str::to_string),
+                required_scope: entry.required_scope.map(str::to_string),
+                token_scopes: entry.token_scopes.map(|s| s.to_vec()),
+                client_ip: entry.client_ip.map(str::to_string),
             });
-            let line = serde_json::to_string(&json).unwrap();
-            writer.send(line);
         }
     }
 

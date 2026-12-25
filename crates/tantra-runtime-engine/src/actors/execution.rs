@@ -5,15 +5,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 use tantra_core::ClientOrderId;
+use tantra_exec_core::audit::{AuditEvent, AuditSink};
 use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, RateLimitedBroker, RiskGatedExecutor,
     UnmatchedReason,
 };
 use tantra_ledger::oms::{FillOutcome, OrderEntry, OrderStateMachine, OrderStatus};
 use tantra_risk::SharedRiskEngine;
-use tantra_runtime_persistence::{
-    Database, FillStore, FillStoreError, KnownOrderSeed, OrderStore, SqliteAuditLedger,
-};
+use tantra_runtime_persistence::{Database, FillStore, FillStoreError, KnownOrderSeed, OrderStore};
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -55,57 +54,11 @@ enum FillStored {
     Dropped,
 }
 
-/// An audit write that failed after the order had already left (the order-attempt record is
-/// fail-closed and never queued), kept for retry in order.
-enum PendingAudit {
-    BrokerAck {
-        request: Box<tantra_core::OrderRequest>,
-        ack: Box<tantra_core::OrderAck>,
-        dispatch_us: u64,
-    },
-    Cancellation {
-        algo_id: String,
-        correlation_id: Uuid,
-        order_id: String,
-        latency_us: u64,
-    },
-    RiskBreach(tantra_runtime_persistence::RiskBreachEvent),
-    EstimatedFill(Box<tantra_core::FillReport>),
-}
-
-impl PendingAudit {
-    async fn write(
-        &self,
-        audit: &SqliteAuditLedger,
-    ) -> Result<i64, tantra_runtime_persistence::AuditError> {
-        match self {
-            Self::BrokerAck {
-                request,
-                ack,
-                dispatch_us,
-            } => audit.record_broker_ack(request, ack, *dispatch_us).await,
-            Self::Cancellation {
-                algo_id,
-                correlation_id,
-                order_id,
-                latency_us,
-            } => {
-                audit
-                    .record_cancellation(
-                        algo_id,
-                        "default",
-                        *correlation_id,
-                        order_id,
-                        "unknown",
-                        "user_requested",
-                        *latency_us,
-                    )
-                    .await
-            }
-            Self::RiskBreach(event) => audit.record_risk_breach_event(event).await,
-            Self::EstimatedFill(fill) => audit.record_estimated_fill(fill).await,
-        }
-    }
+/// Cached order attribution fields preserved for regulatory cancellation audit records.
+struct OrderAuditMeta {
+    client_order_id: ClientOrderId,
+    client_id: String,
+    instrument: String,
 }
 
 /// Execution actor interfacing with broker adapters.
@@ -117,15 +70,18 @@ pub struct ExecutionActor {
     strategy_tx: Option<mpsc::Sender<StrategyMsg>>,
     status: ActorStatus,
     metrics: Option<Arc<MetricsCollector>>,
-    audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    audit_ledger: Option<Arc<dyn AuditSink>>,
     /// Optional OMS for idempotency and fill reconciliation
     oms: Option<OrderStateMachine>,
     /// `(account, broker_order_id) -> ClientOrderId` index for broker events.
     broker_index: BrokerOrderIndex,
+    /// Bounded FIFO metadata cache `broker_order_id -> (client_order_id, client_id, instrument)`.
+    order_audit_meta: HashMap<String, OrderAuditMeta>,
+    order_audit_meta_order: VecDeque<String>,
     /// Optional durable order/fill write-through.
     orders_db: Option<(OrderStore, FillStore)>,
     /// Failed post-dispatch audit writes awaiting retry (bounded by [`AUDIT_RETRY_CAPACITY`]).
-    audit_retry: VecDeque<PendingAudit>,
+    audit_retry: VecDeque<AuditEvent>,
     /// Day-end archive for terminal orders (store, scope).
     order_archive: Option<(DayEndArchiveStore, String)>,
     /// Orders sent to the broker whose outcome is unknown, with their account.
@@ -163,6 +119,8 @@ impl ExecutionActor {
             audit_ledger: None,
             oms: None,
             broker_index: BrokerOrderIndex::new(DEFAULT_BROKER_INDEX_CAPACITY),
+            order_audit_meta: HashMap::new(),
+            order_audit_meta_order: VecDeque::new(),
             orders_db: None,
             audit_retry: VecDeque::new(),
             order_archive: None,
@@ -272,13 +230,59 @@ impl ExecutionActor {
         }
     }
 
+    fn remember_order_audit_meta(
+        &mut self,
+        broker_order_id: &str,
+        client_order_id: ClientOrderId,
+        client_id: &str,
+        instrument: &str,
+    ) {
+        if !self.order_audit_meta.contains_key(broker_order_id) {
+            while self.order_audit_meta_order.len() >= DEFAULT_BROKER_INDEX_CAPACITY {
+                let Some(oldest) = self.order_audit_meta_order.pop_front() else {
+                    break;
+                };
+                self.order_audit_meta.remove(&oldest);
+            }
+            self.order_audit_meta_order
+                .push_back(broker_order_id.to_string());
+        }
+        self.order_audit_meta.insert(
+            broker_order_id.to_string(),
+            OrderAuditMeta {
+                client_order_id,
+                client_id: client_id.to_string(),
+                instrument: instrument.to_string(),
+            },
+        );
+    }
+
+    fn lookup_order_audit_meta(&self, broker_order_id: &str) -> (Option<Uuid>, String, String) {
+        if let Some(meta) = self.order_audit_meta.get(broker_order_id) {
+            return (
+                Some(meta.client_order_id.as_uuid()),
+                meta.client_id.clone(),
+                meta.instrument.clone(),
+            );
+        }
+        if let Some((account, cid)) = self.broker_index.find_by_broker_order_id(broker_order_id) {
+            let _ = self.oms.as_ref().and_then(|oms| oms.entry(&cid));
+            return (
+                Some(cid.as_uuid()),
+                account.to_string(),
+                "unattributed".to_string(),
+            );
+        }
+        (None, "unattributed".to_string(), "unattributed".to_string())
+    }
+
     /// Write a non-gating audit record; on failure alarm (log + metric) and queue it for
     /// retry, dropping the oldest entry (counted) when the bounded queue is full.
-    async fn audit_or_queue(&mut self, entry: PendingAudit) {
+    async fn audit_or_queue(&mut self, entry: AuditEvent) {
         let Some(audit) = self.audit_ledger.clone() else {
             return;
         };
-        if let Err(e) = entry.write(&audit).await {
+        if let Err(e) = audit.record(&entry).await {
             error!(error = %e, "audit write failed; queued for retry");
             self.record_error("audit_write_failed");
             if self.audit_retry.len() >= AUDIT_RETRY_CAPACITY {
@@ -295,7 +299,7 @@ impl ExecutionActor {
             return;
         };
         while let Some(entry) = self.audit_retry.pop_front() {
-            if entry.write(&audit).await.is_err() {
+            if audit.record(&entry).await.is_err() {
                 self.audit_retry.push_front(entry);
                 return;
             }
@@ -409,7 +413,7 @@ impl ExecutionActor {
     }
 
     async fn audit_estimated_fill(&mut self, fill: &tantra_core::FillReport) {
-        self.audit_or_queue(PendingAudit::EstimatedFill(Box::new(fill.clone())))
+        self.audit_or_queue(AuditEvent::EstimatedFill(Box::new(fill.clone())))
             .await;
     }
 
@@ -742,8 +746,8 @@ impl ExecutionActor {
         self
     }
 
-    /// Attach SEBI SQLite audit ledger.
-    pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
+    /// Attach SEBI regulatory audit sink.
+    pub fn with_audit_ledger(mut self, audit_ledger: Arc<dyn AuditSink>) -> Self {
         self.audit_ledger = Some(audit_ledger);
         self
     }
@@ -883,7 +887,12 @@ impl ExecutionActor {
 
                 // 0a. SEBI audit of the attempt is order-blocking: no audit record, no order.
                 if let Some(audit) = self.audit_ledger.clone()
-                    && let Err(e) = audit.record_order_attempt(&request).await
+                    && let Err(e) = audit
+                        .record(&AuditEvent::OrderAttempt {
+                            request: Box::new(request.clone()),
+                            timestamp: Utc::now(),
+                        })
+                        .await
                 {
                     error!(error = %e, client_order_id = %request.client_order_id, "audit write failed for order_attempt; order blocked");
                     self.record_error("audit_write_failed");
@@ -954,10 +963,16 @@ impl ExecutionActor {
                             );
                         }
 
-                        self.audit_or_queue(PendingAudit::BrokerAck {
+                        self.remember_order_audit_meta(
+                            &ack.order_id,
+                            request.client_order_id,
+                            request.client_id_str(),
+                            &request.instrument.to_string(),
+                        );
+                        self.audit_or_queue(AuditEvent::BrokerAck {
                             request: Box::new(request.clone()),
                             ack: Box::new(ack.clone()),
-                            dispatch_us: dispatch_duration_us,
+                            dispatch_duration_us,
                         })
                         .await;
 
@@ -1027,22 +1042,29 @@ impl ExecutionActor {
                 let cancel_duration_us = cancel_start.elapsed().as_micros() as u64;
 
                 if res.is_ok() {
+                    let (client_order_id, client_id, instrument) =
+                        self.lookup_order_audit_meta(&order_id);
                     let correlation_id = Uuid::new_v4();
                     let cancel_span = span_cancelled(
                         &algo_id,
-                        "default",
+                        &client_id,
                         correlation_id,
                         &order_id,
-                        "unknown",
+                        &instrument,
                         cancel_duration_us,
                     );
                     let _enter = cancel_span.enter();
 
-                    self.audit_or_queue(PendingAudit::Cancellation {
+                    self.audit_or_queue(AuditEvent::Cancellation {
                         algo_id: algo_id.clone(),
+                        client_id,
                         correlation_id,
+                        client_order_id,
                         order_id: order_id.clone(),
+                        instrument,
+                        reason: "user_requested".to_string(),
                         latency_us: cancel_duration_us,
+                        timestamp: Utc::now(),
                     })
                     .await;
 
@@ -1066,18 +1088,7 @@ impl ExecutionActor {
             }
 
             ExecutionMsg::RiskBreachEvent(breach) => {
-                let pers_breach = tantra_runtime_persistence::RiskBreachEvent {
-                    ts: breach.ts,
-                    algo_id: breach.algo_id,
-                    instrument: breach.instrument,
-                    refusal_reason: breach.refusal_reason,
-                    rule_code: breach.rule_code,
-                    eval_duration_us: breach.eval_duration_us,
-                    requested_qty: breach.requested_qty,
-                    requested_price: breach.requested_price,
-                };
-                self.audit_or_queue(PendingAudit::RiskBreach(pers_breach))
-                    .await;
+                self.audit_or_queue(AuditEvent::RiskBreach(breach)).await;
             }
 
             ExecutionMsg::BrokerEvent {

@@ -8,7 +8,8 @@
 //! - Actor mailbox queue depths, turnaround latencies, backpressure drops, and error rates.
 
 use prometheus::{
-    CounterVec, Encoder, GaugeVec, HistogramOpts, HistogramVec, Opts, Registry, TextEncoder,
+    CounterVec, Encoder, GaugeVec, HistogramOpts, HistogramVec, IntGauge, Opts, Registry,
+    TextEncoder,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -32,6 +33,7 @@ pub struct MetricsCollector {
     actor_processing_latency: HistogramVec,
     actor_backpressure_drops: CounterVec,
     actor_errors: CounterVec,
+    audit_chain_ok: IntGauge,
 }
 
 impl MetricsCollector {
@@ -139,6 +141,15 @@ impl MetricsCollector {
         let actor_errors = CounterVec::new(errors_opts, &["actor", "error_kind"])?;
         registry.register(Box::new(actor_errors.clone()))?;
 
+        // 12. Audit hash-chain verification status gauge
+        let audit_chain_opts = Opts::new(
+            "tantra_audit_chain_ok",
+            "1 when the latest audit hash-chain verification succeeded, 0 on a chain break",
+        );
+        let audit_chain_ok = IntGauge::with_opts(audit_chain_opts)?;
+        audit_chain_ok.set(1);
+        registry.register(Box::new(audit_chain_ok.clone()))?;
+
         Ok(Self {
             registry,
             otr_gauge,
@@ -152,6 +163,7 @@ impl MetricsCollector {
             actor_processing_latency,
             actor_backpressure_drops,
             actor_errors,
+            audit_chain_ok,
         })
     }
 
@@ -264,6 +276,11 @@ impl MetricsCollector {
         self.otr_gauge
             .with_label_values(&[algo_id, symbol])
             .set(otr);
+    }
+
+    /// Update audit hash-chain verification gauge (`1` when intact, `0` on a chain break).
+    pub fn set_audit_chain_ok(&self, ok: bool) {
+        self.audit_chain_ok.set(i64::from(ok));
     }
 
     /// Export all collected metrics in Prometheus plain text format.

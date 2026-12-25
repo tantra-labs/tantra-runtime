@@ -19,6 +19,7 @@ use tantra_core::{
     AccountId, DEFAULT_EQUITY_HOLDING_THRESHOLD_DAYS, FillReport, InstrumentId, LotClassification,
     Money, OrderSide, Product,
 };
+use tantra_exec_core::audit::AuditSink;
 use tantra_ledger::journal::{AccountCode, DoubleEntryLedger, LedgerError, Transaction};
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, MatchedLot,
@@ -27,7 +28,7 @@ use tantra_ledger::portfolio::{
 use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
     ArchiveKind, DayEndArchiveStore, PortfolioEventError, PortfolioEventKind, PortfolioEventRow,
-    PortfolioEventStore, SqliteAuditLedger,
+    PortfolioEventStore,
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -728,8 +729,8 @@ pub struct PortfolioActor {
     last_event_id: i64,
     /// The in-memory book may differ from the log; rebuild before the next change.
     stale: bool,
-    /// Connected SEBI audit ledger
-    audit_ledger: Option<Arc<SqliteAuditLedger>>,
+    /// Connected SEBI regulatory audit sink
+    audit_ledger: Option<Arc<dyn AuditSink>>,
     /// Actor status
     status: ActorStatus,
     /// Actor receiver
@@ -756,8 +757,8 @@ impl PortfolioActor {
         }
     }
 
-    /// Attach SEBI SQLite audit ledger.
-    pub fn with_audit_ledger(mut self, audit_ledger: Arc<SqliteAuditLedger>) -> Self {
+    /// Attach SEBI regulatory audit sink.
+    pub fn with_audit_ledger(mut self, audit_ledger: Arc<dyn AuditSink>) -> Self {
         self.audit_ledger = Some(audit_ledger);
         self
     }

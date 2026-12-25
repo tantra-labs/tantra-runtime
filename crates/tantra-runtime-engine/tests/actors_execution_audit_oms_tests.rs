@@ -10,6 +10,7 @@ use tantra_core::{
     ClientOrderId, Exchange, InstrumentId, OrderAck, OrderRequest, OrderSide, OrderStatus,
     OrderType, Quantity,
 };
+use tantra_exec_core::audit::AuditSink;
 use tantra_exec_core::{BrokerError, BrokerExecutor, OrderSnapshot};
 use tantra_ledger::oms::OrderStateMachine;
 use tantra_runtime_engine::actors::{ExecutionActor, ExecutionMsg};
@@ -90,7 +91,7 @@ async fn harness(reject: bool) -> Harness {
         None,
     )
     .with_oms(OrderStateMachine::new())
-    .with_audit_ledger(ledger.clone());
+    .with_audit_ledger(Arc::clone(&ledger) as Arc<dyn AuditSink>);
     Harness {
         tx,
         placed,
