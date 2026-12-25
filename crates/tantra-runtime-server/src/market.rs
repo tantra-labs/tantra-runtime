@@ -939,7 +939,7 @@ pub(crate) async fn post_bars_download(
             ),
         );
     };
-    let today = Utc::now().date_naive();
+    let today = state.clock.now().date_naive();
     let clamped_end = if end_d > today { today } else { end_d };
     let earliest_allowed = clamped_end - ChronoDuration::days(max_days);
     let clamped_start = if start_d < earliest_allowed {

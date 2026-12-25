@@ -12,6 +12,7 @@ use axum::{
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tantra_runtime_api::{ApiResponse, ErrorCode, ErrorDetail, ResponseEnvelope};
+use tantra_runtime_engine::runtime::clock::{SystemWallClock, WallClock};
 use tracing::info;
 
 /// Hex-encoded SHA-256 digest of `s`.
@@ -99,10 +100,10 @@ impl TokenRecord {
         computed == expected
     }
 
-    fn is_expired(&self) -> bool {
+    fn is_expired(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         if let Some(expires_at) = &self.expires_at {
             if let Ok(expiry) = chrono::DateTime::parse_from_rfc3339(expires_at) {
-                return chrono::Utc::now() >= expiry;
+                return now >= expiry;
             }
             true
         } else {
@@ -173,11 +174,21 @@ impl std::fmt::Display for JwtError {
 impl std::error::Error for JwtError {}
 
 /// File-backed token store
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FileTokenStore {
     path: PathBuf,
     records: Arc<RwLock<Vec<TokenRecord>>>,
     last_mtime: Arc<RwLock<std::time::SystemTime>>,
+    /// Wall clock for token expiry (gap 0025).
+    clock: Arc<dyn WallClock>,
+}
+
+impl std::fmt::Debug for FileTokenStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTokenStore")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FileTokenStore {
@@ -187,10 +198,18 @@ impl FileTokenStore {
             path,
             records: Arc::new(RwLock::new(Vec::new())),
             last_mtime: Arc::new(RwLock::new(std::time::SystemTime::UNIX_EPOCH)),
+            clock: Arc::new(SystemWallClock),
         };
         store.reload()?;
         store.spawn_reloader();
         Ok(store)
+    }
+
+    /// Injects the wall clock token expiry reads (tests use a fixed clock).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// How often the background thread checks the token file for a change.
@@ -214,6 +233,7 @@ impl FileTokenStore {
                         path: path.clone(),
                         records,
                         last_mtime: Arc::clone(&last_mtime),
+                        clock: Arc::new(SystemWallClock),
                     };
                     if let Err(e) = store.reload() {
                         tracing::warn!(error = %e, "token file reload failed; keeping previous tokens");
@@ -259,7 +279,7 @@ impl FileTokenStore {
         let records = self.records.read().unwrap();
         for record in records.iter() {
             if record.matches_token(token) {
-                if record.is_expired() {
+                if record.is_expired(self.clock.now()) {
                     return Err(AuthErrorCode::Expired);
                 }
                 return Ok(TokenInfo {
@@ -355,6 +375,7 @@ pub struct AuthLayer {
     store: Option<FileTokenStore>,
     audit: Option<AuditWriter>,
     jwt_config: Option<JwtConfig>,
+    clock: Arc<dyn WallClock>,
 }
 
 /// Capacity of the audit queue; a full queue drops the newest line and logs it.
@@ -429,7 +450,16 @@ impl AuthLayer {
             store,
             audit: audit_log_path.and_then(AuditWriter::start),
             jwt_config,
+            clock: Arc::new(SystemWallClock),
         }
+    }
+
+    /// Injects the wall clock for audit timestamps and JWT checks (gap 0025).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.store = self.store.map(|s| s.with_clock(Arc::clone(&clock)));
+        self.clock = clock;
+        self
     }
 
     pub(crate) fn required_scope(method: &str, path: &str) -> Option<&'static str> {
@@ -459,7 +489,7 @@ impl AuthLayer {
     fn audit(&self, entry: AuditEntry<'_>) {
         if let Some(writer) = &self.audit {
             let json = serde_json::json!({
-                "ts": chrono::Utc::now().to_rfc3339(),
+                "ts": self.clock.now().to_rfc3339(),
                 "event": "auth.decision",
                 "token_id": entry.token_id.unwrap_or("unknown"),
                 "route": entry.route,
@@ -596,7 +626,7 @@ impl AuthLayer {
 
         // Fall back to JWT validation if file token failed and JWT config is available
         if let Some(config) = &self.jwt_config {
-            match validate_jwt(token, config) {
+            match validate_jwt(token, config, self.clock.now()) {
                 Ok(info) => {
                     if unscoped {
                         return Err(self.deny_unscoped(path, method, &info, client_ip));
@@ -754,8 +784,14 @@ impl<S: Clone + Send + Sync + 'static> AuthRouterExt for Router<S> {
 /// - `HS256` with an HMAC secret key
 /// - `RS256` with an RSA public key
 ///
+/// `now` is the injected wall clock's reading (gap 0025).
+///
 /// Returns `Ok(TokenInfo)` on success, or `JwtError` on failure.
-pub fn validate_jwt(token: &str, config: &JwtConfig) -> Result<TokenInfo, JwtError> {
+pub fn validate_jwt(
+    token: &str,
+    config: &JwtConfig,
+    now: chrono::DateTime<Utc>,
+) -> Result<TokenInfo, JwtError> {
     if token.is_empty() {
         return Err(JwtError::MissingToken);
     }
@@ -782,7 +818,7 @@ pub fn validate_jwt(token: &str, config: &JwtConfig) -> Result<TokenInfo, JwtErr
                 }
 
                 // Check expiration
-                let now = Utc::now().timestamp() as usize;
+                let now = now.timestamp() as usize;
                 if now < data.claims.iat || now > data.claims.exp {
                     return Err(JwtError::Expired);
                 }
@@ -820,7 +856,7 @@ pub fn validate_jwt(token: &str, config: &JwtConfig) -> Result<TokenInfo, JwtErr
                 }
 
                 // Check expiration
-                let now = Utc::now().timestamp() as usize;
+                let now = now.timestamp() as usize;
                 if now < data.claims.iat || now > data.claims.exp {
                     return Err(JwtError::Expired);
                 }

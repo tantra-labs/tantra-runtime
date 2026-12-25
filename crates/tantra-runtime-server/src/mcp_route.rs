@@ -17,6 +17,7 @@ use serde_json::json;
 use tantra_agent_core::SessionId;
 use tantra_agent_mcp::RpcMessage;
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
+use tantra_runtime_engine::runtime::clock::{SystemWallClock, WallClock};
 
 use crate::AppState;
 use crate::caller::Caller;
@@ -99,7 +100,16 @@ impl McpSessions {
         caller: &str,
         callers: &SessionCallers,
     ) -> Result<String, &'static str> {
-        let now = Utc::now();
+        self.open_at(caller, callers, SystemWallClock.now()).await
+    }
+
+    /// [`Self::open`] as of `now` (the injected clock, gap 0025).
+    pub async fn open_at(
+        &self,
+        caller: &str,
+        callers: &SessionCallers,
+        now: DateTime<Utc>,
+    ) -> Result<String, &'static str> {
         let sid = SessionId::new();
         let key = uuid::Uuid::new_v4().to_string();
         // Prune, check both caps and reserve the slot under one lock, so concurrent
@@ -139,9 +149,14 @@ impl McpSessions {
 
     /// Resolves `key` for `caller` only (no cross-caller lookup) and refreshes its idle clock.
     pub async fn touch(&self, key: &str, caller: &str) -> Option<SessionId> {
+        self.touch_at(key, caller, SystemWallClock.now()).await
+    }
+
+    /// [`Self::touch`] as of `now` (the injected clock, gap 0025).
+    pub async fn touch_at(&self, key: &str, caller: &str, now: DateTime<Utc>) -> Option<SessionId> {
         let mut map = self.inner.lock().await;
         let entry = map.get_mut(key).filter(|e| e.caller == caller)?;
-        entry.last_seen = Utc::now();
+        entry.last_seen = now;
         Some(entry.session)
     }
 
@@ -229,7 +244,7 @@ pub async fn post_mcp(
     };
     tools
         .mcp_sessions
-        .prune_idle(Utc::now(), &tools.session_callers())
+        .prune_idle(state.clock.now(), &tools.session_callers())
         .await;
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -247,7 +262,7 @@ pub async fn post_mcp(
     let (key, sid) = if is_init {
         let key = match tools
             .mcp_sessions
-            .open(&caller.0, &tools.session_callers())
+            .open_at(&caller.0, &tools.session_callers(), state.clock.now())
             .await
         {
             Ok(k) => k,
@@ -259,7 +274,11 @@ pub async fn post_mcp(
                 );
             }
         };
-        let Some(sid) = tools.mcp_sessions.touch(&key, &caller.0).await else {
+        let Some(sid) = tools
+            .mcp_sessions
+            .touch_at(&key, &caller.0, state.clock.now())
+            .await
+        else {
             return session_not_found();
         };
         (key, sid)
@@ -267,7 +286,11 @@ pub async fn post_mcp(
         let Some(key) = session_key(&headers) else {
             return missing_header();
         };
-        let Some(sid) = tools.mcp_sessions.touch(&key, &caller.0).await else {
+        let Some(sid) = tools
+            .mcp_sessions
+            .touch_at(&key, &caller.0, state.clock.now())
+            .await
+        else {
             return session_not_found();
         };
         (key, sid)
@@ -327,7 +350,7 @@ pub async fn delete_mcp(
     };
     tools
         .mcp_sessions
-        .prune_idle(Utc::now(), &tools.session_callers())
+        .prune_idle(state.clock.now(), &tools.session_callers())
         .await;
     let Some(key) = session_key(&headers) else {
         return missing_header();

@@ -280,6 +280,7 @@ pub(crate) fn build_router_with_store(
     config: &ApiConfig,
     store: Option<FileTokenStore>,
 ) -> Router {
+    let clock = Arc::clone(&state.clock);
     let state = Arc::new(state);
     if let Some(chat) = state.chat.as_ref() {
         chat.bind_state(&state);
@@ -312,11 +313,10 @@ pub(crate) fn build_router_with_store(
     // Add auth middleware if configured
     if config.auth.is_enabled() {
         let audit_log_path = config.auth.audit_log_path.clone();
-        let auth_layer = Arc::new(AuthLayer::from_parts(
-            store,
-            audit_log_path,
-            config.auth.jwt_config.clone(),
-        ));
+        let auth_layer = Arc::new(
+            AuthLayer::from_parts(store, audit_log_path, config.auth.jwt_config.clone())
+                .with_clock(clock),
+        );
         router.with_auth(auth_layer)
     } else {
         router

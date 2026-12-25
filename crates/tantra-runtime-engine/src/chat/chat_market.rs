@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::runtime::clock::{SystemWallClock, WallClock};
 use crate::runtime::market_feed::ports::{
     BarReader, BarRequest, ChainContract, ChainReader, DepthReader, DepthSnapshot,
     InstrumentMaster, QuoteReader, TradeReader,
@@ -79,9 +80,18 @@ pub struct FeedMarketReader {
     economic_calendar: Option<EconomicCalendarProjectionReader>,
     trades: Option<Arc<dyn TradeReader>>,
     depth: Option<Arc<dyn DepthReader>>,
+    /// Wall clock for `as_of` stamps and the open-interest window (gap 0025).
+    clock: Arc<dyn WallClock>,
 }
 
 impl FeedMarketReader {
+    /// Injects the wall clock the `as_of` stamps read (tests use a fixed clock).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Builds a [`FeedMarketReader`] over the given feed ports and shared risk engine.
     ///
     /// The options-chain reader is built from the same `instruments`/`quotes` ports the
@@ -111,6 +121,7 @@ impl FeedMarketReader {
             economic_calendar: None,
             trades: None,
             depth: None,
+            clock: Arc::new(SystemWallClock),
         }
     }
 
@@ -441,7 +452,7 @@ impl MarketReader for FeedMarketReader {
         Ok(MarketIndicators {
             instrument: instrument.clone(),
             values,
-            as_of: Utc::now(),
+            as_of: self.clock.now(),
         })
     }
 
@@ -559,7 +570,7 @@ impl MarketReader for FeedMarketReader {
             .collect();
         Ok(OptionsChain {
             underlying: underlying.clone(),
-            as_of: Utc::now(),
+            as_of: self.clock.now(),
             contracts,
         })
     }
@@ -740,7 +751,7 @@ impl MarketReader for FeedMarketReader {
                 "no open-interest store wired in the runtime chat adapters; see tantra-runtime/docs/gaps/0007 item 13",
             ));
         };
-        let (start, end) = oi_window(lookback_days);
+        let (start, end) = oi_window(lookback_days, self.clock.now());
         let signal = buildup
             .buildup(instrument, start, end)
             .await
@@ -863,8 +874,11 @@ impl MarketReader for FeedMarketReader {
 
 /// The `[start, end]` analysis window for a lookback of `lookback_days` trading days
 /// ending today (default 5), as `NaiveDate`s.
-fn oi_window(lookback_days: Option<u32>) -> (chrono::NaiveDate, chrono::NaiveDate) {
-    let end = chrono::Utc::now().date_naive();
+fn oi_window(
+    lookback_days: Option<u32>,
+    now: DateTime<Utc>,
+) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    let end = now.date_naive();
     let start = end - chrono::Days::new(u64::from(lookback_days.unwrap_or(5)));
     (start, end)
 }
@@ -1010,9 +1024,18 @@ pub struct FeedSnapshotSource {
     risk_engine: Option<SharedRiskEngine>,
     bars: Option<Arc<dyn BarReader>>,
     regime_instrument: Option<InstrumentId>,
+    /// Wall clock for the snapshot `as_of` stamp (gap 0025).
+    clock: Arc<dyn WallClock>,
 }
 
 impl FeedSnapshotSource {
+    /// Injects the wall clock the snapshot `as_of` reads (tests use a fixed clock).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Builds a [`FeedSnapshotSource`] over the given instrument catalog port.
     pub fn new(instruments: Arc<dyn InstrumentMaster>) -> Self {
         Self {
@@ -1020,6 +1043,7 @@ impl FeedSnapshotSource {
             risk_engine: None,
             bars: None,
             regime_instrument: None,
+            clock: Arc::new(SystemWallClock),
         }
     }
 
@@ -1109,7 +1133,7 @@ impl SnapshotSource for FeedSnapshotSource {
         };
 
         Ok(SnapshotData {
-            as_of: Utc::now(),
+            as_of: self.clock.now(),
             universe: if universe.is_empty() {
                 None
             } else {

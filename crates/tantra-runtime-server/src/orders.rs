@@ -56,7 +56,6 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tantra_core::rust_decimal::Decimal;
@@ -1102,7 +1101,7 @@ async fn gate_and_record(
                 quantity,
                 price,
                 TimeInForce::Day,
-                Utc::now(),
+                state.clock.now(),
             )
             .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))
             .with_status(OrderStatus::Submitted);
@@ -1149,7 +1148,7 @@ async fn gate_and_record(
                     quantity,
                     price,
                     TimeInForce::Day,
-                    Utc::now(),
+                    state.clock.now(),
                 )
                 .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))
             });

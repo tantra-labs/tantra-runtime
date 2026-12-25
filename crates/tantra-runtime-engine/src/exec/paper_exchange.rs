@@ -36,6 +36,7 @@ use crate::exec::order_ledger::OrderLedger;
 use crate::exec::order_ledger::{
     Order, OrderStatus, OrderType, REST_ALGO_ID, RejectReason, to_core_status,
 };
+use crate::runtime::clock::{SystemWallClock, WallClock};
 
 /// Maximum number of per-caller paper accounts held in memory (matching `MAX_JOURNAL_PARTITIONS`).
 pub const MAX_ACCOUNT_PARTITIONS: usize = 4096;
@@ -329,6 +330,8 @@ pub struct ExecGateway {
     events_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
     /// Random per gateway: keeps the fill ids mirrored into the shared ledger unique.
     fill_prefix: String,
+    /// Wall clock for portfolio snapshot timestamps (gap 0025); the system clock by default.
+    clock: Arc<dyn WallClock>,
 }
 
 impl ExecGateway {
@@ -342,7 +345,15 @@ impl ExecGateway {
             last_seen_events: Arc::default(),
             events_tx: tokio::sync::broadcast::channel(256).0,
             fill_prefix: uuid::Uuid::new_v4().simple().to_string(),
+            clock: Arc::new(SystemWallClock),
         }
+    }
+
+    /// Injects the wall clock snapshot timestamps read (tests use a fixed clock).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// A fresh exchange with a ₹10,00,000 account and the real NSE cash-equity delivery fee
@@ -698,7 +709,7 @@ impl ExecGateway {
 
         // The account book follows every drain: publish fresh snapshots so `/api/v2/stream` clients
         // can track positions and equity without polling (plan 0005 D3, T14.7).
-        let snapshot_ts = Utc::now();
+        let snapshot_ts = self.clock.now();
         self.publish(serde_json::json!({
             "type": "PositionSnapshot",
             "positions": exchange

@@ -49,6 +49,7 @@ use tantra_runtime_api::{
     StudyEventKind, SubCycleKind, VolatilityRegime, wire::InstrumentKind,
 };
 use tantra_runtime_engine::backtest::NseTradingCalendar;
+use tantra_runtime_engine::runtime::clock::{SystemWallClock, WallClock};
 
 use crate::market::{
     ApiQuery, error, failure, instrument_not_found, port_failure, success, unprocessable,
@@ -2826,9 +2827,22 @@ pub(crate) struct FeedStudyReader {
     bars: Arc<dyn BarReader>,
     quotes: Arc<dyn QuoteReader>,
     data_root: Option<PathBuf>,
+    /// Wall clock for the default study end date (gap 0025).
+    clock: Arc<dyn WallClock>,
 }
 
 impl FeedStudyReader {
+    /// Injects the wall clock the default study end date reads.
+    #[must_use]
+    #[expect(
+        dead_code,
+        reason = "gap 0025: ToolRuntime is built before an AppState clock exists"
+    )]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     pub(crate) fn new(
         instruments: Arc<dyn InstrumentMaster>,
         bars: Arc<dyn BarReader>,
@@ -2844,6 +2858,7 @@ impl FeedStudyReader {
             } else {
                 None
             },
+            clock: Arc::new(SystemWallClock),
         }
     }
 }
@@ -2912,7 +2927,7 @@ impl StudyReader for FeedStudyReader {
         start_date: Option<NaiveDate>,
         end_date: Option<NaiveDate>,
     ) -> Result<StudySummarySnapshot, PortError> {
-        let end = end_date.unwrap_or_else(|| Utc::now().date_naive());
+        let end = end_date.unwrap_or_else(|| self.clock.now().date_naive());
         let start = start_date.unwrap_or_else(|| end - Duration::days(365 * 3));
 
         let inst_match = match self.instruments.get_instrument(instrument).await {

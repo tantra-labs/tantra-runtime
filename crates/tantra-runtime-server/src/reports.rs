@@ -611,7 +611,7 @@ pub async fn get_concentration_risk(
     let marks = crate::portfolio::marks_for(&state, &document).await;
     let summary =
         tantra_runtime_engine::portfolio::portfolio_valuation::value_document(&document, &marks);
-    let today = chrono::Utc::now().date_naive();
+    let today = state.clock.now().date_naive();
     let (held, classes, snapshot) =
         match crate::portfolio::live_snapshot(&state, &summary, today).await {
             Ok(v) => v,

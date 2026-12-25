@@ -162,7 +162,7 @@ pub fn spawn_reference_refresher(state: AppState, interval: Duration) -> Referen
                 _ = ticker.tick() => {}
                 _ = stopped.changed() => break,
             }
-            let date = trade_date_ist(Utc::now());
+            let date = trade_date_ist(state.clock.now());
             match state.load_risk_reference(date).await {
                 Ok(Some(report)) => tracing::debug!(?report, "refreshed risk reference data"),
                 Ok(None) => {}

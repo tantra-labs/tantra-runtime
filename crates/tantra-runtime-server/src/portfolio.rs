@@ -316,7 +316,7 @@ pub(crate) async fn put_portfolio(
     };
     let expected = document.revision;
     match store
-        .put(&caller.0, &id, expected, document, chrono::Utc::now())
+        .put(&caller.0, &id, expected, document, state.clock.now())
         .await
     {
         Ok(stored) => success(stored),
@@ -449,7 +449,7 @@ pub(crate) async fn get_portfolio_risk(
             }
         },
     };
-    let today = chrono::Utc::now().date_naive();
+    let today = state.clock.now().date_naive();
     let (held, classes, snapshot) = match live_snapshot(&state, &summary, today).await {
         Ok(v) => v,
         Err(err) => return concentration_unavailable(&err),
@@ -749,7 +749,7 @@ pub(crate) async fn post_portfolio_impact(
             json!({"reason": "no_mark", "instruments": unmarked}),
         );
     }
-    let today = chrono::Utc::now().date_naive();
+    let today = state.clock.now().date_naive();
     let touched: BTreeSet<InstrumentId> = held
         .signed
         .keys()

@@ -443,6 +443,7 @@ impl AppState {
         engine.register_algo_by(
             &tantra_risk::OperatorId::service("rest-orders"),
             &tantra_core::AlgoId::new(crate::orders::REST_ALGO_ID),
+            // Gap 0025: runs before a clock can be injected, so this stays the system clock.
             chrono::Utc::now(),
         );
         let orders = OrderLedger::default();

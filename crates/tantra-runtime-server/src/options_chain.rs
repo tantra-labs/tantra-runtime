@@ -463,7 +463,9 @@ pub(crate) async fn get_options_chain(
         Ok(r) => r,
         Err(detail) => return unprocessable(detail),
     };
-    let as_of = resolved.as_of.unwrap_or_else(|| Utc::now().date_naive());
+    let as_of = resolved
+        .as_of
+        .unwrap_or_else(|| state.clock.now().date_naive());
 
     let underlying_meta =
         match resolve_underlying_instrument(&state, &resolved.instrument_id, &resolved.fno_root)

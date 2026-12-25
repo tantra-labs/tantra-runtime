@@ -413,7 +413,7 @@ pub(crate) async fn store_dossier(
     let stored = StoredDossier {
         dossier,
         check,
-        created_at: chrono::Utc::now(),
+        created_at: state.clock.now(),
     };
     store
         .insert(owner, &stored)

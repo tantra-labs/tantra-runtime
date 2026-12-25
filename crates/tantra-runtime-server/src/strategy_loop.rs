@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, NaiveDate};
 use serde_json::Value;
 use tantra_agent_core::strategy_loop::{
     StrategyHedgeRequest, StrategyLoopEvalRequest, StrategyLoopPort, StrategyLoopPortError,
@@ -965,7 +965,7 @@ pub(crate) async fn post_recommend_hedge(
         Err(detail) => return unprocessable(detail),
     };
 
-    let default_end = Utc::now().date_naive();
+    let default_end = state.clock.now().date_naive();
     let default_start = default_end - Duration::days(180);
     let end_str = req
         .end_date
