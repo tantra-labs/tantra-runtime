@@ -70,6 +70,7 @@ mod route_table;
 pub mod routes;
 mod runs;
 mod screener;
+pub mod serve_config;
 mod state;
 mod strategy_loop;
 mod stream;

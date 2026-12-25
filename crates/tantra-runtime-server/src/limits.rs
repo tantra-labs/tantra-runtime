@@ -23,7 +23,7 @@ use crate::market::error;
 use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
 
 /// Limits applied by [`request_limits`] and [`ComputePool`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestLimits {
     /// Requests in flight at once; excess requests are shed with 503.
     pub max_in_flight: usize,

@@ -415,6 +415,8 @@ pub struct ServeConfig {
     pub orders: ServeOrdersConfig,
     /// Backtest fill model and tick store settings.
     pub fill: ServeFillConfig,
+    /// Request admission, timeout, rate-limit and compute-slot limits.
+    pub limits: crate::limits::RequestLimits,
 }
 
 impl ServeConfig {
@@ -433,6 +435,7 @@ impl ServeConfig {
             risk: ServeRiskConfig::default(),
             orders: ServeOrdersConfig::default(),
             fill: ServeFillConfig::default(),
+            limits: crate::limits::RequestLimits::default(),
         }
     }
 }
@@ -506,16 +509,13 @@ pub struct PreparedServer {
 /// Validates `config` and loads market data, risk limits, ticks, and run stores before any
 /// network socket is bound. The database, if any, comes from `TANTRA_DATABASE_URL`.
 pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
-    let database = match std::env::var("TANTRA_DATABASE_URL") {
-        Ok(url) => Some(
-            tantra_runtime_persistence::Database::connect(&url)
+    let database = match crate::serve_config::ServeEnv::from_env()?.database_url {
+        Some(url) => Some(
+            tantra_runtime_persistence::Database::connect(url.expose_secret())
                 .await
                 .context("connecting to TANTRA_DATABASE_URL")?,
         ),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            bail!("TANTRA_DATABASE_URL is not valid Unicode")
-        }
+        None => None,
     };
     prepare_server_with_database(config, database).await
 }
@@ -547,6 +547,7 @@ pub async fn prepare_server_with_database(
         .map_err(|e| anyhow::anyhow!(e))
         .context("invalid --cors-origin (cors)")?;
     api_config.allow_insecure_bind = allow_insecure_bind;
+    api_config.limits = config.limits;
 
     let token_store = if let Some(tokens_file) = &config.auth.tokens_file {
         let store =
@@ -597,7 +598,8 @@ pub async fn prepare_server_with_database(
         .with_context(|| format!("loading data directory {}", config.data_dir.display()))?
         .with_trading_state(to_api_trading_state(config.trading_state.clone()))
         .with_risk_limits(risk_limits)
-        .with_execution(execution);
+        .with_execution(execution)
+        .with_compute_slots(config.limits.compute_slots);
 
     // Live reference data (tantra-runtime gap 0039): fill price bands and freeze limits, and
     // upgrade a defaulted gate to fail-closed when bands exist.
