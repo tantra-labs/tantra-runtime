@@ -88,30 +88,53 @@ impl Default for LibraryClientConfig {
 }
 
 impl LibraryClientConfig {
-    /// Build a config from the process environment (composition boundary).
+    /// Build a config from the process environment (composition boundary). A thin wrapper
+    /// over [`Self::from_settings`]; the server passes resolved settings instead.
     ///
     /// Reads `TANTRA_LIBRARY_MCP_CMD`, `TANTRA_LIBRARY_MCP_ARGS`
-    /// (whitespace-split) and passes `TANTRA_LIBRARY_LAKEHOUSE_ROOT`
-    /// (from `lakehouse_root`) and `TANTRA_LIBRARY_DATA_ROOT` (if set) to the child.
+    /// (whitespace-split) and `TANTRA_LIBRARY_DATA_ROOT`.
     #[must_use]
     pub fn from_env(lakehouse_root: Option<&Path>) -> Self {
+        Self::from_settings(
+            std::env::var("TANTRA_LIBRARY_MCP_CMD").ok(),
+            std::env::var("TANTRA_LIBRARY_MCP_ARGS")
+                .map(|a| a.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_default(),
+            std::env::var("TANTRA_LIBRARY_DATA_ROOT")
+                .ok()
+                .map(std::path::PathBuf::from),
+            lakehouse_root,
+        )
+    }
+
+    /// Build a config from already-resolved settings: the command (blank = default), its
+    /// arguments, the optional `TANTRA_LIBRARY_DATA_ROOT` and the lakehouse root
+    /// (`TANTRA_LIBRARY_LAKEHOUSE_ROOT`) passed to the child.
+    #[must_use]
+    pub fn from_settings(
+        cmd: Option<String>,
+        args: Vec<String>,
+        data_root: Option<std::path::PathBuf>,
+        lakehouse_root: Option<&Path>,
+    ) -> Self {
         let mut cfg = Self::default();
-        if let Ok(cmd) = std::env::var("TANTRA_LIBRARY_MCP_CMD")
+        if let Some(cmd) = cmd
             && !cmd.trim().is_empty()
         {
             cfg.command = cmd;
         }
-        if let Ok(args) = std::env::var("TANTRA_LIBRARY_MCP_ARGS") {
-            cfg.args = args.split_whitespace().map(str::to_string).collect();
-        }
+        cfg.args = args;
         if let Some(root) = lakehouse_root {
             cfg.env.push((
                 "TANTRA_LIBRARY_LAKEHOUSE_ROOT".to_string(),
                 root.to_string_lossy().into_owned(),
             ));
         }
-        if let Ok(v) = std::env::var("TANTRA_LIBRARY_DATA_ROOT") {
-            cfg.env.push(("TANTRA_LIBRARY_DATA_ROOT".to_string(), v));
+        if let Some(v) = data_root {
+            cfg.env.push((
+                "TANTRA_LIBRARY_DATA_ROOT".to_string(),
+                v.to_string_lossy().into_owned(),
+            ));
         }
         cfg
     }

@@ -89,9 +89,9 @@ pub use auth::{
 };
 pub use bar_pump::BarPumpReport;
 pub use bootstrap::{
-    ALLOW_INSECURE_BIND_ENV, PreparedServer, ServeAuthConfig, ServeConfig, ServeFillConfig,
-    ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig,
-    StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
+    ALLOW_INSECURE_BIND_ENV, PreparedServer, ServeAuthConfig, ServeConfig, ServeExtrasConfig,
+    ServeFillConfig, ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig,
+    ServeRunsConfig, StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
     parse_allow_insecure_bind_flag, parse_fill_model, parse_trading_state,
     parse_trading_state_command, prepare_server, prepare_server_with_database, run_server_blocking,
     to_api_trading_state, validate_bind_security,
@@ -161,7 +161,7 @@ pub use tantra_runtime_persistence::portfolios::{
     PortfolioAccountRecord, PortfolioDocument, PortfolioError, PortfolioHeldPosition,
     PortfolioRepository, SqlxPortfolioStore,
 };
-pub use tool_runtime::ToolRuntime;
+pub use tool_runtime::{ToolRuntime, ToolRuntimeSettings};
 pub use trading_state::{
     apply_pending_remote_trading_state, apply_remote_trading_state, init_trading_state_cursor,
 };

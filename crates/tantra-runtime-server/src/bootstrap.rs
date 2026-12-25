@@ -417,6 +417,25 @@ pub struct ServeConfig {
     pub fill: ServeFillConfig,
     /// Request admission, timeout, rate-limit and compute-slot limits.
     pub limits: crate::limits::RequestLimits,
+    /// Library MCP subprocess, jobs file and regime instrument settings.
+    pub extras: ServeExtrasConfig,
+}
+
+/// Registered optional settings that were once read straight from the environment:
+/// `TANTRA_LIBRARY_MCP_CMD`/`_ARGS`/`TANTRA_LIBRARY_DATA_ROOT`, `TANTRA_JOBS_PATH` and
+/// `TANTRA_REGIME_INSTRUMENT`. Filled by `serve_config::resolve`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeExtrasConfig {
+    /// Library MCP command; the subprocess is spawned only when set and non-blank.
+    pub library_mcp_cmd: Option<String>,
+    /// Library MCP arguments.
+    pub library_mcp_args: Vec<String>,
+    /// Library data root passed to the child.
+    pub library_data_root: Option<PathBuf>,
+    /// File job registry path (used when no database is configured).
+    pub jobs_path: Option<PathBuf>,
+    /// Instrument the chat snapshot tool derives its regime from.
+    pub regime_instrument: Option<String>,
 }
 
 impl ServeConfig {
@@ -436,6 +455,7 @@ impl ServeConfig {
             orders: ServeOrdersConfig::default(),
             fill: ServeFillConfig::default(),
             limits: crate::limits::RequestLimits::default(),
+            extras: ServeExtrasConfig::default(),
         }
     }
 }
@@ -509,7 +529,20 @@ pub struct PreparedServer {
 /// Validates `config` and loads market data, risk limits, ticks, and run stores before any
 /// network socket is bound. The database, if any, comes from `TANTRA_DATABASE_URL`.
 pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
-    let database = match crate::serve_config::ServeEnv::from_env()?.database_url {
+    let env = crate::serve_config::ServeEnv::from_env()?;
+    // A hand-built `ServeConfig::new` (tantra-ui) has not been through `resolve`; fold the
+    // environment in for the bind override. Removed once tantra-ui uses `resolve` (gap 0026).
+    let folded;
+    let config = if !config.allow_insecure_bind && env.allow_insecure_bind == Some(true) {
+        folded = ServeConfig {
+            allow_insecure_bind: true,
+            ..config.clone()
+        };
+        &folded
+    } else {
+        config
+    };
+    let database = match env.database_url {
         Some(url) => Some(
             tantra_runtime_persistence::Database::connect(url.expose_secret())
                 .await
@@ -525,8 +558,11 @@ pub async fn prepare_server_with_database(
     config: &ServeConfig,
     database: Option<tantra_runtime_persistence::Database>,
 ) -> Result<PreparedServer> {
-    let allow_insecure_bind = config.allow_insecure_bind || allow_insecure_bind_from_env()?;
-    validate_bind_security(config.addr, config.auth.is_enabled(), allow_insecure_bind)?;
+    validate_bind_security(
+        config.addr,
+        config.auth.is_enabled(),
+        config.allow_insecure_bind,
+    )?;
 
     config.runs.validate()?;
     config.ingest.validate()?;
@@ -546,7 +582,7 @@ pub async fn prepare_server_with_database(
         .with_cors_origins(&config.cors_origins)
         .map_err(|e| anyhow::anyhow!(e))
         .context("invalid --cors-origin (cors)")?;
-    api_config.allow_insecure_bind = allow_insecure_bind;
+    api_config.allow_insecure_bind = config.allow_insecure_bind;
     api_config.limits = config.limits;
 
     let token_store = if let Some(tokens_file) = &config.auth.tokens_file {
@@ -642,10 +678,19 @@ pub async fn prepare_server_with_database(
 
     // Opt-in: the library MCP subprocess is spawned only when TANTRA_LIBRARY_MCP_CMD is set,
     // sharing the state's lakehouse root with the strategy runner.
-    if std::env::var("TANTRA_LIBRARY_MCP_CMD").is_ok_and(|c| !c.trim().is_empty()) {
-        let cfg = tantra_runtime_engine::runtime::library_client::LibraryClientConfig::from_env(
-            state.lakehouse_root(),
-        );
+    if config
+        .extras
+        .library_mcp_cmd
+        .as_ref()
+        .is_some_and(|c| !c.trim().is_empty())
+    {
+        let cfg =
+            tantra_runtime_engine::runtime::library_client::LibraryClientConfig::from_settings(
+                config.extras.library_mcp_cmd.clone(),
+                config.extras.library_mcp_args.clone(),
+                config.extras.library_data_root.clone(),
+                state.lakehouse_root(),
+            );
         state = state.with_library_client(
             tantra_runtime_engine::runtime::library_client::LibraryMcpClient::spawn(cfg),
         );
@@ -838,6 +883,10 @@ pub async fn prepare_server_with_database(
             state.portfolios.clone(),
             state.database.as_deref(),
             Arc::clone(&state.clock),
+            crate::tool_runtime::ToolRuntimeSettings {
+                regime_instrument: config.extras.regime_instrument.clone(),
+                jobs_path: config.extras.jobs_path.clone(),
+            },
         )
         .context("configuring tool runtime")?,
     );
@@ -855,7 +904,7 @@ pub async fn prepare_server_with_database(
     Ok(PreparedServer {
         addr: config.addr,
         auth_enabled: config.auth.is_enabled(),
-        allow_insecure_bind,
+        allow_insecure_bind: config.allow_insecure_bind,
         bar_ingest: config.ingest.bar_ingest,
         bar_ingest_capacity: clamp_usize(config.ingest.bar_ingest_capacity),
         api_config,

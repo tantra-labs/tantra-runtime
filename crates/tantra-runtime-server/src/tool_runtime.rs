@@ -2,6 +2,16 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+/// Resolved start-up settings the tool runtime needs beyond the shared ports
+/// (`TANTRA_REGIME_INSTRUMENT`, `TANTRA_JOBS_PATH`), supplied by `serve_config::resolve`.
+#[derive(Debug, Clone, Default)]
+pub struct ToolRuntimeSettings {
+    /// Instrument the snapshot tool derives its regime from.
+    pub regime_instrument: Option<String>,
+    /// File job registry path (used when no database is configured).
+    pub jobs_path: Option<std::path::PathBuf>,
+}
+
 use tantra_agent_chat::ToolRegistry;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertWriter};
 use tantra_agent_chat_tools::ports::market::MarketReader;
@@ -158,6 +168,7 @@ impl ToolRuntime {
             portfolios,
             database,
             Arc::new(tantra_runtime_engine::runtime::clock::SystemWallClock),
+            ToolRuntimeSettings::default(),
         )
     }
 
@@ -176,6 +187,7 @@ impl ToolRuntime {
         portfolios: Option<Arc<dyn crate::PortfolioRepository>>,
         database: Option<&tantra_runtime_persistence::Database>,
         clock: Arc<dyn tantra_runtime_engine::runtime::clock::WallClock>,
+        settings: ToolRuntimeSettings,
     ) -> anyhow::Result<Self> {
         let mut registry = ToolRegistry::new();
         let session_callers = Arc::new(SessionCallers::new());
@@ -217,9 +229,10 @@ impl ToolRuntime {
         let mut snapshot = FeedSnapshotSource::new(instruments.clone())
             .with_risk_engine(risk_engine.clone())
             .with_clock(Arc::clone(&clock));
-        if let Some(regime_instrument) = std::env::var("TANTRA_REGIME_INSTRUMENT")
-            .ok()
-            .and_then(|raw| tantra_runtime_engine::chat::chat_market::parse_instrument(&raw))
+        if let Some(regime_instrument) = settings
+            .regime_instrument
+            .as_deref()
+            .and_then(tantra_runtime_engine::chat::chat_market::parse_instrument)
         {
             snapshot = snapshot.with_regime(bars.clone(), regime_instrument);
         }
@@ -309,7 +322,7 @@ impl ToolRuntime {
         let trade_sink: Arc<dyn tantra_agent_chat_tools::ports::trade_intent::TradeIntentSink> =
             Arc::new(
                 tantra_runtime_engine::chat::chat_trade::FeedTradeIntentSink::with_registry(
-                    jobs_registry(database),
+                    jobs_registry(database, settings.jobs_path.clone()),
                     Some(risk_engine.clone()),
                     crate::orders::REST_ALGO_ID,
                 ),

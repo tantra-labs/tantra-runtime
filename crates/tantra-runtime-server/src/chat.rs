@@ -171,26 +171,24 @@ impl LlmProviderRegistry {
 /// Builds the runtime [`tantra_runtime_engine::jobs::JobRegistry`] for the chat trade-intent sink
 /// (docs/gaps/0007 item 17, gap 0032): uses [`tantra_runtime_engine::jobs::SqlxJobRegistry`]
 /// when a database is configured (multi-process safe), otherwise wraps the file registry
-/// (`TANTRA_JOBS_PATH` or `~/.tantra/jobs.json`) in [`tantra_runtime_engine::jobs::AsyncFileJobRegistry`]
+/// (the configured `TANTRA_JOBS_PATH` or `~/.tantra/jobs.json`) in [`tantra_runtime_engine::jobs::AsyncFileJobRegistry`]
 /// so file I/O stays off Tokio worker threads.
 pub(crate) fn jobs_registry(
     database: Option<&tantra_runtime_persistence::Database>,
+    jobs_path: Option<std::path::PathBuf>,
 ) -> Option<Arc<dyn tantra_runtime_engine::jobs::JobRegistry>> {
     if let Some(db) = database {
         return Some(Arc::new(tantra_runtime_engine::jobs::SqlxJobRegistry::new(
             db,
         )));
     }
-    let path = std::env::var("TANTRA_JOBS_PATH")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME").ok().map(|home| {
-                std::path::PathBuf::from(home)
-                    .join(".tantra")
-                    .join("jobs.json")
-            })
-        })?;
+    let path = jobs_path.or_else(|| {
+        std::env::var("HOME").ok().map(|home| {
+            std::path::PathBuf::from(home)
+                .join(".tantra")
+                .join("jobs.json")
+        })
+    })?;
     match tantra_runtime_engine::jobs::FileJobRegistry::load_or_create(path) {
         Ok(registry) => Some(Arc::new(
             tantra_runtime_engine::jobs::AsyncFileJobRegistry::from_shared(Arc::new(

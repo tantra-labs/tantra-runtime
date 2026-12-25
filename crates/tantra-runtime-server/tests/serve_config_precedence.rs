@@ -166,3 +166,75 @@ fn empty_jwt_secret_file_is_an_error_not_an_empty_key() {
     let c = resolve(Some(f), &ServeEnv::default(), &ServeOverrides::default()).unwrap();
     assert_eq!(c.auth.jwt_secret.as_deref(), Some("s3cret"));
 }
+
+#[test]
+fn extras_env_fields_parse_and_flow_into_the_config() {
+    let env = env_of(&[
+        ("TANTRA_LIBRARY_MCP_CMD", "lib-mcp"),
+        ("TANTRA_LIBRARY_MCP_ARGS", "  --a   b "),
+        ("TANTRA_LIBRARY_DATA_ROOT", "/lib"),
+        ("TANTRA_JOBS_PATH", "/j.json"),
+        ("TANTRA_REGIME_INSTRUMENT", "NSE:NIFTY"),
+    ])
+    .unwrap();
+    assert_eq!(env.library_mcp_args, vec!["--a", "b"]);
+    let c = resolve(None, &env, &ServeOverrides::default()).unwrap();
+    assert_eq!(c.extras.library_mcp_cmd.as_deref(), Some("lib-mcp"));
+    assert_eq!(c.extras.library_mcp_args, vec!["--a", "b"]);
+    assert_eq!(c.extras.library_data_root, Some(PathBuf::from("/lib")));
+    assert_eq!(c.extras.jobs_path, Some(PathBuf::from("/j.json")));
+    assert_eq!(c.extras.regime_instrument.as_deref(), Some("NSE:NIFTY"));
+
+    let empty = env_of(&[
+        ("TANTRA_LIBRARY_MCP_CMD", " "),
+        ("TANTRA_LIBRARY_MCP_ARGS", ""),
+        ("TANTRA_JOBS_PATH", ""),
+        ("TANTRA_REGIME_INSTRUMENT", ""),
+    ])
+    .unwrap();
+    assert!(empty.library_mcp_cmd.is_none());
+    assert!(empty.library_mcp_args.is_empty());
+    assert!(empty.jobs_path.is_none() && empty.regime_instrument.is_none());
+}
+
+#[test]
+fn new_flag_fields_beat_file_values() {
+    let dir = Path::new("/etc/t");
+    let f = file(
+        r#"{"runs":{"journals_dir":"fj","profiles_dir":"fp","portfolios_dir":"fo",
+        "dossiers_dir":"fd","operator_journal":"fop"},
+        "auth":{"tokens_file":"ft","audit_log_file":"fa","jwt_rsa_key":"fk"},
+        "risk":{"risk_config":"fr"}}"#,
+        dir,
+    );
+    let p = |s: &str| Some(PathBuf::from(s));
+    let flags = ServeOverrides {
+        tokens_file: p("/c/t"),
+        audit_log_file: p("/c/a"),
+        jwt_rsa_key: p("/c/k"),
+        journals_dir: p("/c/j"),
+        profiles_dir: p("/c/p"),
+        portfolios_dir: p("/c/o"),
+        dossiers_dir: p("/c/d"),
+        operator_journal: p("/c/op"),
+        risk_config: p("/c/r"),
+        ..ServeOverrides::default()
+    };
+    let c = resolve(Some(f), &ServeEnv::default(), &flags).unwrap();
+    assert_eq!(c.auth.tokens_file, p("/c/t"));
+    assert_eq!(c.auth.audit_log_file, p("/c/a"));
+    assert_eq!(c.auth.jwt_rsa_key, p("/c/k"));
+    assert_eq!(c.runs.journals_dir, PathBuf::from("/c/j"));
+    assert_eq!(c.runs.profiles_dir, PathBuf::from("/c/p"));
+    assert_eq!(c.runs.portfolios_dir, PathBuf::from("/c/o"));
+    assert_eq!(c.runs.dossiers_dir, PathBuf::from("/c/d"));
+    assert_eq!(c.runs.operator_journal, p("/c/op"));
+    assert_eq!(c.risk.risk_config, p("/c/r"));
+
+    // Without flags the file values apply, and flags apply even with no file at all.
+    let f2 = file(r#"{"runs":{"journals_dir":"fj"}}"#, dir);
+    let c = resolve(Some(f2), &ServeEnv::default(), &ServeOverrides::default()).unwrap();
+    assert_eq!(c.runs.journals_dir, PathBuf::from("/etc/t/fj"));
+    let c = resolve(None, &ServeEnv::default(), &flags).unwrap();
+    assert_eq!(c.runs.journals_dir, PathBuf::from("/c/j"));
+}

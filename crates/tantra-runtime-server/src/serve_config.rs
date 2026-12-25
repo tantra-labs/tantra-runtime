@@ -22,6 +22,16 @@ pub const CORS_ORIGIN_ENV: &str = "TANTRA_CORS_ORIGIN";
 pub const DATA_DIR_ENV: &str = "TANTRA_DATA_DIR";
 /// Environment variable holding the database URL (secret).
 pub const DATABASE_URL_ENV: &str = "TANTRA_DATABASE_URL";
+/// Environment variable naming the library MCP command.
+pub const LIBRARY_MCP_CMD_ENV: &str = "TANTRA_LIBRARY_MCP_CMD";
+/// Environment variable holding the library MCP arguments (whitespace-split).
+pub const LIBRARY_MCP_ARGS_ENV: &str = "TANTRA_LIBRARY_MCP_ARGS";
+/// Environment variable naming the library data root.
+pub const LIBRARY_DATA_ROOT_ENV: &str = "TANTRA_LIBRARY_DATA_ROOT";
+/// Environment variable naming the file job registry.
+pub const JOBS_PATH_ENV: &str = "TANTRA_JOBS_PATH";
+/// Environment variable naming the regime instrument.
+pub const REGIME_INSTRUMENT_ENV: &str = "TANTRA_REGIME_INSTRUMENT";
 
 /// Failure while loading or resolving the server configuration.
 #[derive(Debug, thiserror::Error)]
@@ -285,6 +295,16 @@ pub struct ServeEnv {
     pub allow_insecure_bind: Option<bool>,
     /// `TANTRA_DATABASE_URL` (secret).
     pub database_url: Option<SecretString>,
+    /// `TANTRA_LIBRARY_MCP_CMD`.
+    pub library_mcp_cmd: Option<String>,
+    /// `TANTRA_LIBRARY_MCP_ARGS`, whitespace-split.
+    pub library_mcp_args: Vec<String>,
+    /// `TANTRA_LIBRARY_DATA_ROOT`.
+    pub library_data_root: Option<PathBuf>,
+    /// `TANTRA_JOBS_PATH`.
+    pub jobs_path: Option<PathBuf>,
+    /// `TANTRA_REGIME_INSTRUMENT`.
+    pub regime_instrument: Option<String>,
 }
 
 impl std::fmt::Debug for ServeEnv {
@@ -298,6 +318,11 @@ impl std::fmt::Debug for ServeEnv {
                 "database_url",
                 &self.database_url.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("library_mcp_cmd", &self.library_mcp_cmd)
+            .field("library_mcp_args", &self.library_mcp_args)
+            .field("library_data_root", &self.library_data_root)
+            .field("jobs_path", &self.jobs_path)
+            .field("regime_instrument", &self.regime_instrument)
             .finish()
     }
 }
@@ -332,6 +357,13 @@ impl ServeEnv {
             data_dir: get(DATA_DIR_ENV).map(PathBuf::from),
             allow_insecure_bind,
             database_url: get(DATABASE_URL_ENV).map(SecretString::from),
+            library_mcp_cmd: get(LIBRARY_MCP_CMD_ENV),
+            library_mcp_args: get(LIBRARY_MCP_ARGS_ENV)
+                .map(|v| v.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_default(),
+            library_data_root: get(LIBRARY_DATA_ROOT_ENV).map(PathBuf::from),
+            jobs_path: get(JOBS_PATH_ENV).map(PathBuf::from),
+            regime_instrument: get(REGIME_INSTRUMENT_ENV),
         })
     }
 
@@ -364,6 +396,24 @@ pub struct ServeOverrides {
     pub refill_per_sec: Option<u32>,
     /// CPU-heavy handler slots.
     pub compute_slots: Option<usize>,
+    /// `--tokens-file`.
+    pub tokens_file: Option<PathBuf>,
+    /// `--audit-log-file`.
+    pub audit_log_file: Option<PathBuf>,
+    /// `--jwt-rsa-key`.
+    pub jwt_rsa_key: Option<PathBuf>,
+    /// `--journals-dir`.
+    pub journals_dir: Option<PathBuf>,
+    /// `--profiles-dir`.
+    pub profiles_dir: Option<PathBuf>,
+    /// `--portfolios-dir`.
+    pub portfolios_dir: Option<PathBuf>,
+    /// `--dossiers-dir`.
+    pub dossiers_dir: Option<PathBuf>,
+    /// `--operator-journal`.
+    pub operator_journal: Option<PathBuf>,
+    /// `--risk-config`.
+    pub risk_config: Option<PathBuf>,
 }
 
 fn read_json5(path: &Path) -> Result<serde_json::Value, ServeConfigError> {
@@ -432,21 +482,26 @@ pub fn resolve(
     {
         c.allow_insecure_bind = b;
     }
-    if let Some(r) = file.runs {
+    {
+        let r = file.runs.unwrap_or_default();
         let d = &mut c.runs;
-        if let Some(v) = r.journals_dir {
+        if let Some(v) = flags.journals_dir.clone().or(r.journals_dir) {
             d.journals_dir = v;
         }
-        if let Some(v) = r.profiles_dir {
+        if let Some(v) = flags.profiles_dir.clone().or(r.profiles_dir) {
             d.profiles_dir = v;
         }
-        if let Some(v) = r.portfolios_dir {
+        if let Some(v) = flags.portfolios_dir.clone().or(r.portfolios_dir) {
             d.portfolios_dir = v;
         }
-        if let Some(v) = r.dossiers_dir {
+        if let Some(v) = flags.dossiers_dir.clone().or(r.dossiers_dir) {
             d.dossiers_dir = v;
         }
-        d.operator_journal = r.operator_journal.or(d.operator_journal.take());
+        d.operator_journal = flags
+            .operator_journal
+            .clone()
+            .or(r.operator_journal)
+            .or(d.operator_journal.take());
         d.max_concurrent_runs = r.max_concurrent_runs.or(d.max_concurrent_runs);
         if let Some(v) = r.max_queued_runs {
             d.max_queued_runs = v;
@@ -492,6 +547,26 @@ pub fn resolve(
     if let Some(k) = file.risk {
         c.risk.risk_config = k.risk_config;
     }
+    // Flag layer for the path settings that have no env name (flag > file).
+    if let Some(v) = &flags.tokens_file {
+        c.auth.tokens_file = Some(v.clone());
+    }
+    if let Some(v) = &flags.audit_log_file {
+        c.auth.audit_log_file = Some(v.clone());
+    }
+    if let Some(v) = &flags.jwt_rsa_key {
+        c.auth.jwt_rsa_key = Some(v.clone());
+    }
+    if let Some(v) = &flags.risk_config {
+        c.risk.risk_config = Some(v.clone());
+    }
+    c.extras = crate::bootstrap::ServeExtrasConfig {
+        library_mcp_cmd: env.library_mcp_cmd.clone(),
+        library_mcp_args: env.library_mcp_args.clone(),
+        library_data_root: env.library_data_root.clone(),
+        jobs_path: env.jobs_path.clone(),
+        regime_instrument: env.regime_instrument.clone(),
+    };
     let fl = file.limits.unwrap_or_default();
     let lim = &mut c.limits;
     if let Some(v) = flags.max_in_flight.or(fl.max_in_flight) {
