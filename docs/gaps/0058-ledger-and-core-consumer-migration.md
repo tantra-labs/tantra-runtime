@@ -1,6 +1,6 @@
 # 0058 — Runtime has not fully migrated to the new ledger/core provider APIs
 
-**Status**: partially closed (a, b, c, e 2026-12-09; most of d 2026-12-21); open items below (2026-12-08 filed).
+**Status**: partially closed (a, b, c, e 2026-12-09; most of d 2026-12-21; trade-journal leftovers and allotments 2026-12-25); live adapter fees left (2026-12-08 filed).
 **Area**: `runtime-actors`, `runtime-backtest`, `runtime-api-rest` · **Severity**: medium
 **Plan**: root plan 0026 (Wave 1 follow-up) · **Providers**: `tantra-ledger` 0016/0018/0021/0022, `tantra-core` 0006/0009
 
@@ -22,20 +22,12 @@
 
 - (d, product on stored fills and product-aware lots, 2026-12-25, root plan 0027 step 15) Migration 027 adds a nullable `fills.product`; a fill stored before it reads as delivery, an unknown token is `Corrupt`. The portfolio actor matches lots by the fill's product (ledger gap 0029) and builds the tax summary from the matched lots over the IST days of the period.
 
+- (d, trade-journal leftovers and allotments, 2026-12-25, root plan 0027 step 15; operator decisions) `ClosedTrade` records its journal account (ledger `71d6ff7`) and `compare` splits by it (`e3a5d16`); `SharedLedger` models paper short sales (`c3c3511`); every paper fill is saved (`paper_fills`, migration 028, `ba6d184`) and replayed at start-up before the sinks attach (`d3b0680`); `CorporateAction::Allotment` opens a zero-cost lot in one account with no journal transaction, and a buy at price zero is `ZeroPriceFill` (ledger `d9f1d59`, `359aac2`). Paper lots opened before migration 028 cannot be recovered. Follow-ups: gap 0072.
+
 ## What's stubbed or hardcoded
 
-- (d) remainder:
-  - Trade journal, what is left after plan 0016: `GET /trade-journal/compare?accountA&accountB` compares the caller's whole history with itself (`ClosedTrade` has no journal account); open paper lots are memory-only, so a position opened before a restart never closes into the journal; `SharedLedger` does not model paper short sales, so they produce no closed trades.
-  - Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them. The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
-  - An opening fill at price zero (free allotment) has no legs to post and is refused; it needs a corporate-action path.
-  - The Postgres side of migrations 017 and 019 (`DayEndArchiveStore`, `SqlxTradeJournalStore`) has not been run against a real server: gap 0060.
-
-## Decisions (operator, 2026-12-25)
-
-- Open paper lots across a restart: paper fills were never stored one by one (only live fills reach `fills`, which is tied to the `orders` table; settled order-ledger rows keep no prices). Decided 2026-12-25: a bounded async writer saves each paper fill to its own table, and start-up replays them into `SharedLedger` before the journal sink is attached. Lots opened before that cannot be recovered.
-- Paper short sales: model them. A sell-to-open opens a short lot, a buy-to-cover closes it into the journal (reuse the signed lots of ledger 0029).
-- Trade-journal compare: `ClosedTrade` records the account it was booked to (from the fill), inside the stored trade payload (no migration needed); `compare` filters on it. Trades stored without it read as the caller's paper account.
-- Zero-price opening fill (free allotment): a new `tantra_ledger::CorporateAction::Allotment { instrument, quantity, ex_date }`; the portfolio actor opens a zero-cost lot and position and records a corporate-action event with no journal transaction (the gain is taxed at sale). A fill at price zero stays refused, with an error that points to this path.
+- Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them (root plan 0027 step 25). The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
+- The Postgres side of migrations 017, 019 and 028 (`DayEndArchiveStore`, `SqlxTradeJournalStore`, `SqlxPaperFillStore`) has not been run against a real server: gap 0060.
 
 ## How to close it
 
