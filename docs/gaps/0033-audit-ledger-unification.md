@@ -16,6 +16,8 @@
 - No implementation over the `tantra-exec` hash-chained WAL, so the runtime table and the exec WAL remain two trails.
 - No backup/retention/export job and no operator chain-verification command (`AuditLedger::verify_chain` and `export_ndjson` exist as library calls only).
 
+- The auth audit file (`auth.rs` `AuditWriter`) is not hash-chained or rotated; route it through this sink (moved from gap 0025, 2026-12-25).
+
 ## How to close it
 
 1. Define an `AuditSink` port in `tantra-exec-core` (provider repo `tantra-exec`); switch the Supervisor/actors to `Arc<dyn AuditSink>`.
