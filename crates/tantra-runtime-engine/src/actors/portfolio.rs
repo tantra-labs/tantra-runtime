@@ -30,7 +30,7 @@ use tantra_runtime_persistence::{
     PortfolioEventStore, SqliteAuditLedger,
 };
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::actors::loss_reporter::LossReporter;
 use crate::actors::messages::{
@@ -446,6 +446,34 @@ impl Book {
         actions.sort_by_key(CorporateAction::ex_date);
         let names: Vec<String> = self.portfolio.accounts.keys().cloned().collect();
         for action in &actions {
+            if let CorporateAction::Allotment {
+                account: target,
+                instrument,
+                quantity,
+                ..
+            } = action
+            {
+                // A free allotment opens a zero-cost lot in one account; no journal entry.
+                match self.portfolio.accounts.get_mut(&target.0) {
+                    Some(account) => {
+                        if account.apply_allotment(action, as_of) {
+                            info!(
+                                action_id = %action.action_id(),
+                                account = %target.0,
+                                instrument = %instrument,
+                                quantity = %quantity.value(),
+                                "free allotment applied"
+                            );
+                        }
+                    }
+                    None => warn!(
+                        action_id = %action.action_id(),
+                        account = %target.0,
+                        "free allotment skipped: no such account"
+                    ),
+                }
+                continue;
+            }
             for name in &names {
                 let Some(account) = self.portfolio.accounts.get_mut(name) else {
                     continue;
@@ -508,6 +536,11 @@ impl Book {
         fill: &FillReport,
         realized: Decimal,
     ) -> Result<(Transaction, Decimal), PortfolioError> {
+        if fill.side == OrderSide::Buy && fill.price.value().is_zero() {
+            return Err(PortfolioError::ZeroPriceFill {
+                fill_id: fill.fill_id.clone(),
+            });
+        }
         // Holdings are booked per the fill's product (core plan 0009).
         let holdings = AccountCode::holdings_for_product(fill.product);
         let cash = AccountCode::new(AccountCode::CASH_AT_BROKER);

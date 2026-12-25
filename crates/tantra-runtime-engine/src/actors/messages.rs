@@ -296,6 +296,10 @@ pub enum PortfolioError {
     InsufficientPosition(String),
     #[error("Ledger error: {0}")]
     LedgerError(String),
+    #[error(
+        "fill {fill_id} is a buy at price zero; book a free allotment as a CorporateAction::Allotment"
+    )]
+    ZeroPriceFill { fill_id: String },
     #[error("Tax calculation error: {0}")]
     TaxError(String),
     #[error("Internal error: {0}")]
