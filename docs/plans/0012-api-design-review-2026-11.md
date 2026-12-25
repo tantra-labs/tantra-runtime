@@ -19,7 +19,7 @@ Engine-side items (actors, backtest, jobs, audit) are in sibling plan [0013](001
 | [0019](../gaps/0019-bounded-compute-and-request-limits.md) | CPU work on Tokio workers; no timeouts/concurrency limits | design-flaw | high |
 | ~~0020~~ *(closed 2026-11-25)* | Fail-closed non-loopback bind, `Result`-returning `api_router_with_config`, CORS `AUTHORIZATION` | design-flaw | high |
 | 0021 (closed 2026-12-22, plan 0018) | Order/approval/halt/job state in memory only | design-flaw | high |
-| [0022](../gaps/0022-observability-health-readiness.md) | No readiness/metrics/request-id; broker metrics invisible | deployment | medium |
+| [0022](../gaps/README.md#closed-gaps) | No readiness/metrics/request-id; broker metrics invisible | deployment | medium |
 | [0023](../gaps/0023-single-route-inventory.md) | Three route inventories; stale capability manifest | duplication | medium |
 | [0024](../gaps/0024-decimal-to-f64-on-wire.md) | Decimal money cast to f64 on wire and glue | design-flaw | medium |
 | [0025](../gaps/0025-async-purity-auth-sse.md) | Sync I/O and wall clock in async request paths | design-flaw | medium |
