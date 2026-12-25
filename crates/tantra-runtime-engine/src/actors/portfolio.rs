@@ -826,7 +826,6 @@ impl PortfolioActor {
         }
     }
 
-    /// The journal of the current period.
     /// Tax classification of lot `lot_id` in `account`, if the lot is open (ledger gap 0020).
     pub fn lot_classification(
         &self,
@@ -840,6 +839,7 @@ impl PortfolioActor {
             .and_then(|a| a.lot_classification(lot_id))
     }
 
+    /// The journal of the current period.
     pub fn journal(&self) -> &DoubleEntryLedger {
         &self.book.journal
     }

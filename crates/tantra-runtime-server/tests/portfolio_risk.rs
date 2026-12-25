@@ -283,10 +283,22 @@ async fn impact_on_shorts() {
         post(json!([{"instrument": id("AAA"), "side": "SELL", "quantity": "100"}])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Flip: 15 of 10 held leaves AAA short 5.
+    // Flip: 15 of 10 held at the 110 mark leaves AAA short 5 (-550) beside BBB short (-200),
+    // so the gross book is 750; the sale proceeds keep total equity unchanged.
     let (status, body) =
         post(json!([{"instrument": id("AAA"), "side": "SELL", "quantity": "15"}])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let delta = &data(&body)["delta"];
+    let before = &delta["instrument_weights_before"];
+    let after = &delta["instrument_weights_after"];
+    assert_eq!(weight(before, "AAA"), dec!(1100) / dec!(1300), "{delta}");
+    assert_eq!(weight(after, "AAA"), dec!(550) / dec!(750), "{delta}");
+    assert_eq!(weight(after, "BBB"), dec!(200) / dec!(750), "{delta}");
+    assert_eq!(
+        serde_json::to_string(&delta["total_equity_before"]).unwrap(),
+        serde_json::to_string(&delta["total_equity_after"]).unwrap(),
+        "{delta}"
+    );
 }
 
 #[tokio::test]
