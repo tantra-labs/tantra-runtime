@@ -213,6 +213,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/026_order_ledger_submitted.up.sql"),
         down: include_str!("../migrations/postgres/026_order_ledger_submitted.down.sql"),
     },
+    EmbeddedMigration {
+        version: 27,
+        name: "027_fills_product",
+        up: include_str!("../migrations/postgres/027_fills_product.up.sql"),
+        down: include_str!("../migrations/postgres/027_fills_product.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -373,6 +379,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "026_order_ledger_submitted",
         up: include_str!("../migrations/sqlite/026_order_ledger_submitted.up.sql"),
         down: include_str!("../migrations/sqlite/026_order_ledger_submitted.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 27,
+        name: "027_fills_product",
+        up: include_str!("../migrations/sqlite/027_fills_product.up.sql"),
+        down: include_str!("../migrations/sqlite/027_fills_product.down.sql"),
     },
 ];
 

@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal_macros::dec;
 use tantra_core::{
     Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderStatus, OrderType, Price,
-    Quantity, TimeInForce,
+    Product, Quantity, TimeInForce,
 };
 use tantra_runtime_persistence::{
     Database, FillStore, FillStoreError, OrderStore, PortfolioEventKind, PortfolioEventStore,
@@ -18,7 +18,7 @@ use tantra_runtime_persistence::{
 async fn setup() -> Database {
     let db = support::test_db().await;
     let applied = migrate(&db).await.expect("migrate");
-    assert_eq!(applied, (1..=24).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=27).collect::<Vec<i64>>());
     db
 }
 
@@ -620,4 +620,52 @@ async fn fill_source_round_trips_and_defaults_to_stream() {
         1
     );
     assert_eq!(fills.count_by_source(EventSource::Stream).await.unwrap(), 1);
+}
+
+async fn raw(db: &Database, sql: &str) {
+    match db {
+        Database::Sqlite(p) => sqlx::query(sql).execute(p).await.map(|_| ()),
+        Database::Postgres(p) => sqlx::query(sql).execute(p).await.map(|_| ()),
+    }
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_fills_product_survives_a_reload() {
+    let db = setup().await;
+    let orders = OrderStore::new(&db);
+    let fills = FillStore::new(&db);
+    let req = sample_request("algo-p");
+    orders.upsert(&req, ts(1000)).await.unwrap();
+    let id = req.client_order_id.as_uuid();
+    let f = fill_report("P-1", id, 10, "100", "algo-p").with_product(Product::Intraday);
+    fills.insert(&f, "{}", ts(3000)).await.unwrap();
+
+    let got = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(got[0].1.product, Product::Intraday);
+
+    // A fill stored before migration 027 (NULL product) reads as delivery.
+    raw(&db, "UPDATE fills SET product = NULL").await;
+    let got = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(got[0].1.product, Product::Delivery);
+
+    // An unknown token is corrupt, not silently delivery.
+    raw(&db, "UPDATE fills SET product = 'bogus'").await;
+    let err = fills
+        .missing_from_portfolio_log("client-retail-01", "scope", 0, 10)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FillStoreError::Corrupt {
+            field: "product",
+            ..
+        }
+    ));
 }

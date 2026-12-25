@@ -20,12 +20,13 @@
 
 - (d, product and corporate actions, 2026-12-24, `98144c5`, ledger `0825e33`; core plan 0009 Phase 4) Orders and fills carry `product`; `PortfolioActor` books holdings to `AccountCode::holdings_for_product(fill.product)`. The actor mirrors fills into the FIFO tax-lot book and applies corporate actions (split, bonus, demerger, dividend) to the lots once, when the list is set, on replay and at each `RolloverJournal`; `as_of` is the IST day of the actor's clock (the latest fill's IST day without one). A dividend adds to the account cash and posts `ca:{action_id}:{account}` (cash / `Income:Dividends`). No cash-in-lieu: lots keep exact fractions.
 
+- (d, product on stored fills and product-aware lots, 2026-12-25, root plan 0027 step 15) Migration 027 adds a nullable `fills.product`; a fill stored before it reads as delivery, an unknown token is `Corrupt`. The portfolio actor matches lots by the fill's product (ledger gap 0029) and builds the tax summary from the matched lots over the IST days of the period.
+
 ## What's stubbed or hardcoded
 
 - (d) remainder:
   - Trade journal, what is left after plan 0016: `GET /trade-journal/compare?accountA&accountB` compares the caller's whole history with itself (`ClosedTrade` has no journal account); open paper lots are memory-only, so a position opened before a restart never closes into the journal; `SharedLedger` does not model paper short sales, so they produce no closed trades.
   - Fees are journaled as the fill reports them, but every live broker adapter in `tantra-exec` (`zerodha`, `angelone`, `upstox`, `core::reconcile`) reports zero, so live journals show none until an adapter supplies them. The actor's `cash` figure follows neither notionals nor fees; the journal's cash account does.
-  - Persisted fill rows have no product column yet, so a fill reloaded from the store reads as Delivery (core plan 0009 closed 2026-12-25; the column needs a nullable migration with delivery as the default).
   - An opening fill at price zero (free allotment) has no legs to post and is refused; it needs a corporate-action path.
   - The Postgres side of migrations 017 and 019 (`DayEndArchiveStore`, `SqlxTradeJournalStore`) has not been run against a real server: gap 0060.
 

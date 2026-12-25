@@ -17,12 +17,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{
     AccountId, DEFAULT_EQUITY_HOLDING_THRESHOLD_DAYS, FillReport, InstrumentId, LotClassification,
-    Money, OrderSide, Price, Product,
+    Money, OrderSide, Product,
 };
 use tantra_ledger::journal::{AccountCode, DoubleEntryLedger, LedgerError, Transaction};
 use tantra_ledger::portfolio::{
-    AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, PortfolioState,
-    PositionSide as PortfolioPositionSide, TaxLot, TaxSummary,
+    AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, MatchedLot,
+    PortfolioState, PositionSide as PortfolioPositionSide, TaxLot, TaxSummary,
 };
 use tantra_risk::RiskEngine;
 use tantra_runtime_persistence::{
@@ -54,19 +54,15 @@ fn new_journal(capacity: usize, currency: tantra_core::Currency) -> DoubleEntryL
     DoubleEntryLedger::with_max_transactions(capacity).with_currency(currency)
 }
 
-/// One retained fill-history entry (the traded instrument's position as of that fill).
-type HistoryEntry = (
-    Option<HeldPosition>,
-    InstrumentId,
-    PortfolioPositionSide,
-    u64,
-    Price,
-    chrono::NaiveDate,
-);
+/// One retained fill-history entry: the fill's IST date and the lots it matched.
+struct HistoryEntry {
+    fill_date: chrono::NaiveDate,
+    matched: Vec<MatchedLot>,
+}
 
 /// Tax classification of a lot opened by a fill of `product` (ledger gap 0020): delivery and
 /// MTF lots turn long-term after the equity threshold; intraday, cover, bracket and F&O carry
-/// lots never do. Matching stays product-blind until ledger gap 0029 is closed.
+/// lots never do. Matching is product-aware (ledger gap 0029): a fill only matches lots of its own product side.
 fn lot_classification(lot_id: tantra_core::LotId, product: Product) -> LotClassification {
     let holding_threshold_days = match product {
         Product::Delivery | Product::Mtf => Some(DEFAULT_EQUITY_HOLDING_THRESHOLD_DAYS),
@@ -83,19 +79,22 @@ fn lot_classification(lot_id: tantra_core::LotId, product: Product) -> LotClassi
 /// position-level book (`apply_position_fill`) stays the source of the fill's position and
 /// PnL: the lot match's own change to the position is undone, and exhausted lots are dropped
 /// so they never resurrect a closed position.
-fn track_lots(account: &mut AccountState, fill: &FillReport) {
+fn track_lots(account: &mut AccountState, fill: &FillReport) -> Vec<MatchedLot> {
     let held = account
         .positions
         .iter()
         .find(|p| p.instrument == fill.instrument)
         .cloned();
-    let matched = account.match_lots_with_remainder(&LotFill {
-        instrument: fill.instrument.clone(),
-        side: fill.side,
-        price: fill.price,
-        quantity: fill.quantity,
-        timestamp: fill.timestamp,
-    });
+    let matched = account.match_lots_for_product(
+        &LotFill {
+            instrument: fill.instrument.clone(),
+            side: fill.side,
+            price: fill.price,
+            quantity: fill.quantity,
+            timestamp: fill.timestamp,
+        },
+        fill.product,
+    );
     if let Some(held) = held {
         if let Some(slot) = account
             .positions
@@ -131,6 +130,7 @@ fn track_lots(account: &mut AccountState, fill: &FillReport) {
             cost_basis: Money::notional(fill.price, opened, account.cash.currency()),
         });
     }
+    matched.matched
 }
 
 /// What a replayed fill contributes to today's losses.
@@ -147,8 +147,6 @@ struct FillPlan {
     tx_id: String,
     realized_pnl: Money,
     new_realized_total: Money,
-    qty: u64,
-    side: PortfolioPositionSide,
     fill_date: chrono::NaiveDate,
     fee: Money,
 }
@@ -227,12 +225,12 @@ impl Book {
     /// must not make the log unreadable (the next change rolls the journal over).
     fn plan_fill(&self, fill: &FillReport, replay: bool) -> Result<FillPlan, PortfolioError> {
         let instrument = fill.instrument.clone();
-        let side = match fill.side {
-            OrderSide::Buy => PortfolioPositionSide::Long,
-            OrderSide::Sell => PortfolioPositionSide::Short,
-        };
-        let qty = whole_share_count(fill.quantity.value())?;
-        let fill_date = fill.timestamp.date_naive();
+        whole_share_count(fill.quantity.value())?;
+        // The IST day of the fill: tax periods and the corporate-action day are exchange-local.
+        let fill_date = fill
+            .timestamp
+            .with_timezone(&chrono::FixedOffset::east_opt(IST_OFFSET_SECS).expect("ist"))
+            .date_naive();
 
         // Realized PnL on a scratch account holding only this instrument's position.
         let held: Vec<HeldPosition> = self
@@ -274,8 +272,6 @@ impl Book {
             tx_id,
             realized_pnl,
             new_realized_total,
-            qty,
-            side,
             fill_date,
             fee: Money::new(fee, self.base_currency),
         })
@@ -294,8 +290,6 @@ impl Book {
             tx_id,
             realized_pnl,
             new_realized_total,
-            qty,
-            side,
             fill_date,
             fee,
         } = plan;
@@ -323,26 +317,17 @@ impl Book {
         account
             .apply_position_fill(&instrument, fill.side, fill.quantity, price, fill.timestamp)
             .map_err(|e| PortfolioError::Internal(e.to_string()))?;
-        track_lots(account, fill);
-        let position_after = account
-            .positions
-            .iter()
-            .find(|p| p.instrument == instrument)
-            .cloned();
+        let matched_lots = track_lots(account, fill);
         self.realized_total = new_realized_total;
 
         if self.fills_history.len() >= self.history_capacity {
             self.fills_history.pop_front();
             self.evicted_fills += 1;
         }
-        self.fills_history.push_back((
-            position_after,
-            instrument.clone(),
-            side,
-            qty,
-            price,
+        self.fills_history.push_back(HistoryEntry {
             fill_date,
-        ));
+            matched: matched_lots,
+        });
 
         // Update marks for MTM
         self.marks.marks.insert(instrument, price);
@@ -435,7 +420,7 @@ impl Book {
 
     /// The IST date of the latest fill the book holds, when it holds any.
     fn latest_fill_date(&self) -> Option<NaiveDate> {
-        self.fills_history.back().map(|(_, _, _, _, _, date)| *date)
+        self.fills_history.back().map(|entry| entry.fill_date)
     }
 
     /// Apply the stored corporate actions to every account's lots as of `as_of` (core
@@ -626,34 +611,20 @@ impl Book {
                 evicted_fills: self.evicted_fills,
             });
         }
-        // `TaxSummary::from_fills` reads positions through an `AccountState`;
-        // wrap each stored single position (built at summary time, not per fill).
-        let accounts: Vec<AccountState> = self
+        // Realized PnL and its term come from the matched lots themselves (each lot's own
+        // classification); corporate actions are already applied to the lots. With fills of
+        // several products in one instrument this total can differ from `realized_total`,
+        // which follows the product-blind position book (ledger gap 0029).
+        let lots: Vec<MatchedLot> = self
             .fills_history
             .iter()
-            .map(|(pos, ..)| AccountState::new(self.base_currency, pos.iter().cloned().collect()))
+            .filter(|e| e.fill_date >= period_start && e.fill_date <= period_end)
+            .flat_map(|e| e.matched.iter().cloned())
             .collect();
-        let fills_refs: Vec<(
-            &AccountState,
-            InstrumentId,
-            PortfolioPositionSide,
-            u64,
-            Price,
-            chrono::NaiveDate,
-        )> = self
-            .fills_history
-            .iter()
-            .zip(accounts.iter())
-            .map(|((_, inst, side, qty, price, date), acc)| {
-                (acc, inst.clone(), *side, *qty, *price, *date)
-            })
-            .collect();
-
-        Ok(TaxSummary::from_fills(
-            &fills_refs,
+        Ok(TaxSummary::from_matched_lots(
+            &lots,
             period_start,
             period_end,
-            &self.corporate_actions,
         ))
     }
 }
@@ -837,6 +808,15 @@ impl PortfolioActor {
             .accounts
             .get(account)
             .and_then(|a| a.lot_classification(lot_id))
+    }
+
+    /// Tax summary over the retained fill history, from the lots each fill matched.
+    pub fn tax_summary_for(
+        &self,
+        period_start: NaiveDate,
+        period_end: NaiveDate,
+    ) -> Result<TaxSummary, PortfolioError> {
+        self.book.tax_summary(period_start, period_end)
     }
 
     /// The journal of the current period.

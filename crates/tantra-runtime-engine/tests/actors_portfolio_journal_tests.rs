@@ -727,8 +727,101 @@ fn each_opened_lot_records_its_product_and_threshold() {
     assert_eq!(i.holding_threshold_days, None);
 
     // Selling the whole intraday lot drops the lot and its classification.
-    a.process_fill(&fill_for("F3", 3, "TCS", OrderSide::Sell, 5, "11.00"))
-        .unwrap();
+    a.process_fill(
+        &fill_for("F3", 3, "TCS", OrderSide::Sell, 5, "11.00")
+            .with_product(tantra_core::Product::Intraday),
+    )
+    .unwrap();
     assert!(a.lot_classification("default", &lot(&intraday)).is_none());
     assert!(a.lot_classification("default", &lot(&delivery)).is_some());
+}
+
+fn lot_id_of(f: &FillReport) -> tantra_core::LotId {
+    tantra_core::LotId::from(format!("{}:{}", f.client_order_id, f.fill_id))
+}
+
+fn ist_date(t: DateTime<Utc>) -> chrono::NaiveDate {
+    t.with_timezone(&chrono::FixedOffset::east_opt(19_800).unwrap())
+        .date_naive()
+}
+
+#[test]
+fn an_intraday_sell_leaves_the_delivery_lot_untouched() {
+    let mut a = actor();
+    let delivery = fill(1, OrderSide::Buy, 10, "100.00");
+    a.process_fill(&delivery).unwrap();
+    let sell = product_fill(2, OrderSide::Sell, 4, "101.00", Product::Intraday);
+    a.process_fill(&sell).unwrap();
+
+    let dl = a
+        .lot_classification("default", &lot_id_of(&delivery))
+        .unwrap();
+    assert_eq!(dl.product, Product::Delivery);
+    let il = a.lot_classification("default", &lot_id_of(&sell)).unwrap();
+    assert_eq!(il.product, Product::Intraday);
+
+    let cover = product_fill(3, OrderSide::Buy, 4, "100.50", Product::Intraday);
+    a.process_fill(&cover).unwrap();
+    assert!(a.lot_classification("default", &lot_id_of(&sell)).is_none());
+    assert!(
+        a.lot_classification("default", &lot_id_of(&delivery))
+            .is_some()
+    );
+}
+
+#[test]
+fn tax_summary_uses_each_lots_classification() {
+    let mut a = actor();
+    let buy = fill(1, OrderSide::Buy, 10, "100.00");
+    let mut sell = fill(2, OrderSide::Sell, 10, "150.00");
+    sell.timestamp = ts(400 * 86_400);
+    a.process_fill(&buy).unwrap();
+    a.process_fill(&sell).unwrap();
+    let ib = fill_for("T1", 3, "TCS", OrderSide::Buy, 5, "10.00").with_product(Product::Intraday);
+    let is = fill_for("T2", 4, "TCS", OrderSide::Sell, 5, "12.00").with_product(Product::Intraday);
+    a.process_fill(&ib).unwrap();
+    a.process_fill(&is).unwrap();
+
+    let s = a
+        .tax_summary_for(ist_date(buy.timestamp), ist_date(sell.timestamp))
+        .unwrap();
+    assert_eq!(s.long_term_pnl.amount(), d("500"));
+    assert_eq!(s.short_term_pnl.amount(), d("10"));
+}
+
+#[test]
+fn tax_summary_counts_only_fills_in_the_period() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    a.process_fill(&fill(2, OrderSide::Sell, 10, "110.00"))
+        .unwrap();
+    let mut b = fill(3, OrderSide::Buy, 10, "100.00");
+    let mut s = fill(4, OrderSide::Sell, 10, "120.00");
+    b.timestamp = ts(5 * 86_400);
+    s.timestamp = ts(5 * 86_400 + 1);
+    a.process_fill(&b).unwrap();
+    a.process_fill(&s).unwrap();
+    let day = ist_date(s.timestamp);
+    let sum = a.tax_summary_for(day, day).unwrap();
+    assert_eq!(sum.short_term_pnl.amount(), d("200"));
+    assert_eq!(sum.long_term_pnl.amount(), Decimal::ZERO);
+}
+
+/// A sale just after IST midnight belongs to the next IST day, though its UTC date is the
+/// previous one.
+#[test]
+fn tax_summary_periods_follow_the_ist_day() {
+    let mut a = actor();
+    // ts(0) is 2027-01-15 08:00 UTC (13:30 IST); ts(11 h) is 19:00 UTC, 00:30 IST on the 16th.
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    let mut s = fill(2, OrderSide::Sell, 10, "105.00");
+    s.timestamp = ts(11 * 3_600);
+    a.process_fill(&s).unwrap();
+    let jan = |day| chrono::NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+    let on_16th = a.tax_summary_for(jan(16), jan(16)).unwrap();
+    assert_eq!(on_16th.short_term_pnl.amount(), d("50"));
+    let on_15th = a.tax_summary_for(jan(15), jan(15)).unwrap();
+    assert_eq!(on_15th.total_realized_pnl.amount(), Decimal::ZERO);
 }

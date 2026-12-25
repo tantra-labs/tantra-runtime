@@ -8,7 +8,9 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::Row;
 use std::str::FromStr;
-use tantra_core::{Exchange, FeeBreakdown, FillReport, InstrumentId, OrderSide, Price, Quantity};
+use tantra_core::{
+    Exchange, FeeBreakdown, FillReport, InstrumentId, OrderSide, Price, Product, Quantity,
+};
 use thiserror::Error;
 
 /// Fill store errors.
@@ -46,7 +48,7 @@ const SELECT_FILLS: &str = "SELECT id, trade_id, client_order_id, broker_order_i
      instrument, side, \
      CAST(quantity AS TEXT) AS quantity, \
      CAST(price AS TEXT) AS price, \
-     fee_breakdown_json, algo_id, client_id, executed_at, created_at, source \
+     fee_breakdown_json, algo_id, client_id, executed_at, created_at, source, product \
      FROM fills";
 
 /// Persisted fill row with typed accessors.
@@ -80,6 +82,8 @@ pub struct PersistedFill {
     pub created_at: DateTime<Utc>,
     /// Provenance: `stream`, `reconciled` or `reconciled_estimate`.
     pub source: String,
+    /// Product storage token; `None` for fills stored before migration 027, read as delivery.
+    pub product: Option<String>,
 }
 
 /// Stable storage string for an event source.
@@ -89,6 +93,30 @@ pub fn fill_source_str(s: tantra_exec_core::EventSource) -> &'static str {
         tantra_exec_core::EventSource::Reconciled => "reconciled",
         tantra_exec_core::EventSource::ReconciledEstimate => "reconciled_estimate",
     }
+}
+
+/// Stable storage string for a product.
+pub fn fill_product_str(p: Product) -> &'static str {
+    match p {
+        Product::Delivery => "delivery",
+        Product::Intraday => "intraday",
+        Product::Normal => "normal",
+        Product::Mtf => "mtf",
+        Product::CoverOrder => "cover_order",
+        Product::BracketOrder => "bracket_order",
+    }
+}
+
+fn parse_product(s: &str) -> Option<Product> {
+    Some(match s {
+        "delivery" => Product::Delivery,
+        "intraday" => Product::Intraday,
+        "normal" => Product::Normal,
+        "mtf" => Product::Mtf,
+        "cover_order" => Product::CoverOrder,
+        "bracket_order" => Product::BracketOrder,
+        _ => return None,
+    })
 }
 
 impl PersistedFill {
@@ -117,6 +145,7 @@ impl PersistedFill {
             executed_at: row.try_get("executed_at")?,
             created_at: row.try_get("created_at")?,
             source: row.try_get("source")?,
+            product: row.try_get("product")?,
         })
     }
 
@@ -234,8 +263,8 @@ impl FillStore {
                 "INSERT INTO fills (
                      trade_id, client_order_id, broker_order_id, instrument, side,
                      quantity, price, fee_breakdown_json, algo_id, client_id,
-                     executed_at, created_at, source
-                 ) VALUES ($1, $2, $3, $4, $5, {qty_param}, {price_param}, $8, $9, $10, $11, $12, $13)
+                     executed_at, created_at, source, product
+                 ) VALUES ($1, $2, $3, $4, $5, {qty_param}, {price_param}, $8, $9, $10, $11, $12, $13, $14)
                  ON CONFLICT (trade_id) DO NOTHING"
             );
             sqlx::query(&insert_sql)
@@ -252,6 +281,7 @@ impl FillStore {
                 .bind(fill.timestamp)
                 .bind(ts)
                 .bind(fill_source_str(source))
+                .bind(fill_product_str(fill.product))
                 .execute(&mut *tx)
                 .await?;
 
@@ -340,7 +370,7 @@ impl FillStore {
              f.broker_order_id AS broker_order_id, f.instrument AS instrument, f.side AS side, \
              CAST(f.quantity AS TEXT) AS quantity, CAST(f.price AS TEXT) AS price, \
              f.fee_breakdown_json AS fee_breakdown_json, f.algo_id AS algo_id, \
-             f.client_id AS client_id, f.executed_at AS executed_at, f.created_at AS created_at, f.source AS source \
+             f.client_id AS client_id, f.executed_at AS executed_at, f.created_at AS created_at, f.source AS source, f.product AS product \
              FROM fills f JOIN orders o ON o.client_order_id = f.client_order_id \
              WHERE o.client_id = $1 AND f.id > $2 AND NOT EXISTS (\
                SELECT 1 FROM portfolio_events e \
@@ -441,8 +471,11 @@ fn to_fill_report(row: PersistedFill, account: &str) -> Result<FillReport, FillS
         account,
     );
     report.client_id = Some(account.to_string());
-    // The fills table has no product column, so a reloaded fill keeps the
-    // `FillReport::new` default (Delivery); core plan 0009 (product persistence is a follow-up).
+    // A NULL product is a fill stored before migration 027: it reads as delivery.
+    report.product = match row.product.as_deref() {
+        None => Product::Delivery,
+        Some(token) => parse_product(token).ok_or_else(|| corrupt("product"))?,
+    };
     if let Ok(b) = serde_json::from_str::<FeeBreakdown>(&row.fee_breakdown_json) {
         if let Ok(total) = b.total() {
             report.fee = total;
