@@ -354,6 +354,8 @@ pub struct AppState {
     /// Saves closed paper trades to `journal`; shut it down after the last fill so queued trades
     /// are written ([`AppState::with_trade_journal_writer`]).
     pub trade_journal_writer: Option<Arc<crate::trade_journal_writer::TradeJournalWriter>>,
+    /// Saves every paper fill so open paper lots survive a restart (runtime gap 0058).
+    pub paper_fill_writer: Option<Arc<crate::paper_fill_writer::PaperFillWriter>>,
     /// The write ledger every risk-approved placement lands in (E11-S7, ADR 0019
     /// decision 3). `GET /orders` reads it; a restart empties it.
     pub orders: OrderLedger,
@@ -502,6 +504,7 @@ impl AppState {
             order_ledger_retention: crate::order_persistence::ORDER_LEDGER_RETENTION,
             journal: None,
             trade_journal_writer: None,
+            paper_fill_writer: None,
             orders: orders.clone(),
             exec: exec.clone(),
             paper_accounts,
@@ -783,6 +786,39 @@ impl AppState {
     ) -> Self {
         self.journal = Some(repo);
         self
+    }
+
+    /// Saves every paper fill through `writer` (runtime gap 0058); replay saved fills first with
+    /// [`AppState::replay_paper_fills`].
+    pub fn with_paper_fill_writer(
+        mut self,
+        writer: Arc<crate::paper_fill_writer::PaperFillWriter>,
+    ) -> Self {
+        let ledger = self.shared_ledger.as_ref().clone();
+        self.shared_ledger = Arc::new(ledger.with_fill_sink(writer.clone()));
+        self.paper_fill_writer = Some(writer);
+        self
+    }
+
+    /// Replays saved paper fills into the shared ledger, oldest first, so open paper lots survive a
+    /// restart (runtime gap 0058). Call before any sink is attached. Returns how many fills were replayed.
+    pub async fn replay_paper_fills(
+        &self,
+        repo: &dyn tantra_runtime_persistence::PaperFillRepository,
+    ) -> Result<usize, tantra_runtime_persistence::PaperFillStoreError> {
+        let mut after = 0_i64;
+        let mut replayed = 0_usize;
+        loop {
+            let page = repo.load_page(after, 10_000).await?;
+            let Some((last, _)) = page.last() else {
+                return Ok(replayed);
+            };
+            after = *last;
+            for (_, fill) in &page {
+                self.shared_ledger.record_fill(fill);
+                replayed += 1;
+            }
+        }
     }
 
     /// Reports every paper lot closed from now on to `writer`. Call before cloning

@@ -70,6 +70,13 @@ fn long_side() -> PositionSide {
     PositionSide::Long
 }
 
+/// Receives every fill [`SharedLedger::record_fill`] books.
+pub trait FillSink: Send + Sync {
+    /// Called once per fill `record_fill` books (one with an account), after the ledger's locks
+    /// are released; must not block.
+    fn fill_recorded(&self, fill: &FillReport);
+}
+
 /// Receives closed lots as [`SharedLedger::record_fill`] matches them.
 ///
 /// Called on the order path, after the ledger's own locks are released but possibly under the
@@ -127,6 +134,7 @@ pub struct SharedLedger {
     /// Per open lot, keyed by account and lot id; dropped when the lot is fully closed.
     openings: Arc<Mutex<HashMap<(AccountId, String), LotOpening>>>,
     closed_lot_sink: Option<Arc<dyn ClosedLotSink>>,
+    fill_sink: Option<Arc<dyn FillSink>>,
 }
 
 impl Default for SharedLedger {
@@ -148,6 +156,7 @@ impl SharedLedger {
             closed_lots: Arc::new(Mutex::new(HashMap::new())),
             openings: Arc::new(Mutex::new(HashMap::new())),
             closed_lot_sink: None,
+            fill_sink: None,
         }
     }
 
@@ -156,6 +165,14 @@ impl SharedLedger {
     #[must_use]
     pub fn with_closed_lot_sink(mut self, sink: Arc<dyn ClosedLotSink>) -> Self {
         self.closed_lot_sink = Some(sink);
+        self
+    }
+
+    /// The same ledger, reporting every booked fill to `sink`. Handles cloned earlier share the
+    /// data but do not report.
+    #[must_use]
+    pub fn with_fill_sink(mut self, sink: Arc<dyn FillSink>) -> Self {
+        self.fill_sink = Some(sink);
         self
     }
 
@@ -299,6 +316,9 @@ impl SharedLedger {
             && !newly_closed.is_empty()
         {
             sink.lots_closed(&account_id, &newly_closed);
+        }
+        if let Some(sink) = &self.fill_sink {
+            sink.fill_recorded(fill);
         }
     }
 

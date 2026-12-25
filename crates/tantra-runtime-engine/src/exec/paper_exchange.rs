@@ -327,6 +327,8 @@ pub struct ExecGateway {
     /// snapshots as wire JSON, fanned out to `/api/v2/stream` clients (plan 0005 D3, T14.7). A full
     /// channel drops the oldest payload for lagged receivers; `send` never blocks.
     events_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Random per gateway: keeps the fill ids mirrored into the shared ledger unique.
+    fill_prefix: String,
 }
 
 impl ExecGateway {
@@ -339,6 +341,7 @@ impl ExecGateway {
             last_seen_fills: Arc::default(),
             last_seen_events: Arc::default(),
             events_tx: tokio::sync::broadcast::channel(256).0,
+            fill_prefix: uuid::Uuid::new_v4().simple().to_string(),
         }
     }
 
@@ -676,6 +679,10 @@ impl ExecGateway {
             // row).
             let mut mirrored = fill.clone();
             mirrored.order_id = ledger_id.clone();
+            // The exchange's fill ids restart with every exchange, and a ledger id is a caller's
+            // idempotency key, so the mirrored fill id (also its lot id) is made unique across
+            // callers, restarts and reused keys by a per-gateway random prefix (runtime gap 0058).
+            mirrored.fill_id = format!("{ledger_id}:{}:{}", self.fill_prefix, fill.fill_id);
             mirrored.account_id = Some(account_id.to_string());
             mirrored.algo_id = REST_ALGO_ID.into();
             shared.record_fill(&mirrored);

@@ -8,7 +8,7 @@ use rust_decimal_macros::dec;
 use tantra_core::{
     AccountId, Exchange, FillReport, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity,
 };
-use tantra_runtime_api::{ClosedLotEntry, ClosedLotSink, SharedLedger};
+use tantra_runtime_api::{ClosedLotEntry, ClosedLotSink, FillSink, SharedLedger};
 
 fn at(minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 3, 10, 5, minute, 0).unwrap()
@@ -184,4 +184,31 @@ fn the_sink_receives_short_entries() {
     let calls = recorder.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1[0].side, PositionSide::Short);
+}
+
+struct FillRecorder(Mutex<Vec<String>>);
+
+impl FillSink for FillRecorder {
+    fn fill_recorded(&self, fill: &FillReport) {
+        self.0.lock().unwrap().push(fill.fill_id.clone());
+    }
+}
+
+#[test]
+fn a_fill_sink_receives_each_recorded_fill_once() {
+    let recorder = Arc::new(FillRecorder(Mutex::new(Vec::new())));
+    let ledger = SharedLedger::new().with_fill_sink(recorder.clone());
+    ledger.record_fill(&fill("F1", OrderSide::Buy, 100, 10, Decimal::ZERO, 0));
+    ledger.record_fill(&fill("F2", OrderSide::Sell, 110, 10, Decimal::ZERO, 1));
+    assert_eq!(*recorder.0.lock().unwrap(), vec!["F1", "F2"]);
+}
+
+#[test]
+fn a_fill_without_an_account_is_not_reported_to_the_fill_sink() {
+    let recorder = Arc::new(FillRecorder(Mutex::new(Vec::new())));
+    let ledger = SharedLedger::new().with_fill_sink(recorder.clone());
+    let mut orphan = fill("F1", OrderSide::Buy, 100, 10, Decimal::ZERO, 0);
+    orphan.account_id = None;
+    ledger.record_fill(&orphan);
+    assert!(recorder.0.lock().unwrap().is_empty());
 }

@@ -116,7 +116,7 @@ pub use screener::{
     DEFAULT_SCREENER_TIMEFRAME, MAX_SCREENER_BARS, MAX_SCREENER_ROWS, MAX_SCREENER_UNIVERSE,
     ResolvedScreenerQuery, check_scan_budget,
 };
-pub use shared_ledger::{ClosedLotEntry, ClosedLotSink, SharedLedger};
+pub use shared_ledger::{ClosedLotEntry, ClosedLotSink, FillSink, SharedLedger};
 pub use strategies::{
     MAX_COMPILED_STRATEGIES, StrategyCatalog, compile_strategy, list_strategies,
     parse_compile_request,

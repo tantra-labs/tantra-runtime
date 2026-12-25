@@ -749,8 +749,18 @@ pub async fn prepare_server_with_database(
         }
         let journal: Arc<dyn tantra_runtime_persistence::TradeJournalRepository> =
             Arc::new(tantra_runtime_persistence::SqlxTradeJournalStore::new(&db));
+        let paper_fills: Arc<dyn tantra_runtime_persistence::PaperFillRepository> =
+            Arc::new(tantra_runtime_persistence::SqlxPaperFillStore::new(&db));
+        let replayed = state
+            .replay_paper_fills(paper_fills.as_ref())
+            .await
+            .context("replaying saved paper fills")?;
+        tracing::info!(replayed, "paper fills replayed into the shared ledger");
         state = state
             .with_journal_repository(Arc::clone(&journal))
+            .with_paper_fill_writer(crate::paper_fill_writer::PaperFillWriter::spawn(
+                paper_fills,
+            ))
             .with_trade_journal_writer(crate::trade_journal_writer::TradeJournalWriter::spawn(
                 journal,
             ))
@@ -1002,6 +1012,9 @@ impl PreparedServer {
         };
         // After the bar pump, whose bars can still fill paper orders, and even if it panicked.
         if let Some(writer) = &state.trade_journal_writer {
+            writer.shutdown(TRADE_JOURNAL_SHUTDOWN_TIMEOUT).await;
+        }
+        if let Some(writer) = &state.paper_fill_writer {
             writer.shutdown(TRADE_JOURNAL_SHUTDOWN_TIMEOUT).await;
         }
         // Last, so its final pass also saves the fills the bar pump applied while draining.
