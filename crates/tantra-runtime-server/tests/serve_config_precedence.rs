@@ -238,3 +238,23 @@ fn new_flag_fields_beat_file_values() {
     let c = resolve(None, &ServeEnv::default(), &flags).unwrap();
     assert_eq!(c.runs.journals_dir, PathBuf::from("/c/j"));
 }
+
+#[test]
+fn tantra_home_defaults_the_state_dirs_and_flag_or_file_still_wins() {
+    let env = env_of(&[("TANTRA_HOME", "/h")]).unwrap();
+    let c = resolve(None, &env, &ServeOverrides::default()).unwrap();
+    assert_eq!(c.runs.journals_dir, PathBuf::from("/h/state/journals"));
+    assert_eq!(c.runs.profiles_dir, PathBuf::from("/h/state/profiles"));
+    assert_eq!(c.runs.portfolios_dir, PathBuf::from("/h/state/portfolios"));
+    assert_eq!(c.runs.dossiers_dir, PathBuf::from("/h/state/dossiers"));
+
+    let f = file(r#"{"runs":{"profiles_dir":"/f/p"}}"#, Path::new("/etc/t"));
+    let flags = ServeOverrides {
+        journals_dir: Some(PathBuf::from("/flag/j")),
+        ..ServeOverrides::default()
+    };
+    let c = resolve(Some(f), &env, &flags).unwrap();
+    assert_eq!(c.runs.journals_dir, PathBuf::from("/flag/j"));
+    assert_eq!(c.runs.profiles_dir, PathBuf::from("/f/p"));
+    assert_eq!(c.runs.portfolios_dir, PathBuf::from("/h/state/portfolios"));
+}

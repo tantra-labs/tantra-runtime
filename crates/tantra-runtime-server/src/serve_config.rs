@@ -305,6 +305,9 @@ pub struct ServeEnv {
     pub jobs_path: Option<PathBuf>,
     /// `TANTRA_REGIME_INSTRUMENT`.
     pub regime_instrument: Option<String>,
+    /// `TANTRA_HOME`: when set, the run-state dirs default to `<home>/state/<name>`
+    /// (a relative home is made absolute against the current dir at resolve time).
+    pub home: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServeEnv {
@@ -323,6 +326,7 @@ impl std::fmt::Debug for ServeEnv {
             .field("library_data_root", &self.library_data_root)
             .field("jobs_path", &self.jobs_path)
             .field("regime_instrument", &self.regime_instrument)
+            .field("home", &self.home)
             .finish()
     }
 }
@@ -364,6 +368,7 @@ impl ServeEnv {
             library_data_root: get(LIBRARY_DATA_ROOT_ENV).map(PathBuf::from),
             jobs_path: get(JOBS_PATH_ENV).map(PathBuf::from),
             regime_instrument: get(REGIME_INSTRUMENT_ENV),
+            home: get("TANTRA_HOME").map(PathBuf::from),
         })
     }
 
@@ -496,6 +501,26 @@ pub fn resolve(
     {
         let r = file.runs.unwrap_or_default();
         let d = &mut c.runs;
+        if let Some(home) = env.home.as_ref() {
+            let home = if home.is_absolute() {
+                home.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(home))
+                    .map_err(|e| {
+                        invalid(
+                            "TANTRA_HOME",
+                            &home.display().to_string(),
+                            format!("relative path and the current directory is unreadable: {e}"),
+                        )
+                    })?
+            };
+            let state = home.join("state");
+            d.journals_dir = state.join("journals");
+            d.profiles_dir = state.join("profiles");
+            d.portfolios_dir = state.join("portfolios");
+            d.dossiers_dir = state.join("dossiers");
+        }
         if let Some(v) = flags.journals_dir.clone().or(r.journals_dir) {
             d.journals_dir = v;
         }
