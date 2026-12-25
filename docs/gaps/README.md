@@ -9,6 +9,8 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0071](0071-oms-restore-pending-cancel-and-replace.md) | OMS restart restore cannot carry pending cancel or replace requests (nothing sets them yet) | `tantra-runtime-persistence`, `tantra-runtime-engine` | Open (2026-12-25); root plan 0027 step 8 |
+| [0070](0070-overlay-scene-dto-pine-visual-parity.md) | `OverlaySceneDto` & OpenAPI v2 parity for Pine-equivalent visual primitives (`bar_colors`, `bg_spans`, `fills`, plot styles, shapes, `tables`) | `tantra-runtime-api`, `tantra-runtime-server` | Open (2026-12-24) |
 | [0069](0069-composable-signal-sizing-and-sweep-shield-wiring.md) | Composable `PositionIntent` → `PositionSizingActor` wiring & `Sweep-Shield` runner support | `tantra-runtime-{engine,api,server}` | Open (2026-12-24) |
 | [0067](0067-bars-download-yfinance-stopgap.md) | On-demand bars download runs yfinance in a subprocess | `tantra-runtime-server` (`market.rs`, `state.rs`); provider `tantra-data` plan 0013 | Open (2026-12-24) |
 | [0064](0064-daily-loss-limit-across-replicas.md) | Daily-loss and order-to-trade limits are counted per replica; limit halts do not reach other replicas; replicas overwrite one risk snapshot row | `tantra-runtime-server` (`risk_persistence.rs`), `tantra-runtime-persistence`, provider `tantra-risk` | Open (2026-12-22) |
