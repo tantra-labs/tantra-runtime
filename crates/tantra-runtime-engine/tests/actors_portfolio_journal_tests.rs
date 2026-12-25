@@ -707,3 +707,28 @@ async fn a_dividend_in_another_currency_is_refused_before_anything_changes() {
     let paid = a.process_fill(&later_fill(4)).unwrap().cash;
     assert_eq!(paid.amount() - before.amount(), d("30"));
 }
+
+#[test]
+fn each_opened_lot_records_its_product_and_threshold() {
+    let mut a = actor();
+    let delivery = fill(1, OrderSide::Buy, 10, "100.00");
+    let intraday = fill_for("F2", 2, "TCS", OrderSide::Buy, 5, "10.00")
+        .with_product(tantra_core::Product::Intraday);
+    a.process_fill(&delivery).unwrap();
+    a.process_fill(&intraday).unwrap();
+    let lot =
+        |f: &FillReport| tantra_core::LotId::from(format!("{}:{}", f.client_order_id, f.fill_id));
+
+    let d = a.lot_classification("default", &lot(&delivery)).unwrap();
+    assert_eq!(d.product, tantra_core::Product::Delivery);
+    assert_eq!(d.holding_threshold_days, Some(365));
+    let i = a.lot_classification("default", &lot(&intraday)).unwrap();
+    assert_eq!(i.product, tantra_core::Product::Intraday);
+    assert_eq!(i.holding_threshold_days, None);
+
+    // Selling the whole intraday lot drops the lot and its classification.
+    a.process_fill(&fill_for("F3", 3, "TCS", OrderSide::Sell, 5, "11.00"))
+        .unwrap();
+    assert!(a.lot_classification("default", &lot(&intraday)).is_none());
+    assert!(a.lot_classification("default", &lot(&delivery)).is_some());
+}

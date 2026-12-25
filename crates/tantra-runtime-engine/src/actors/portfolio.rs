@@ -15,7 +15,10 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
-use tantra_core::{AccountId, FillReport, InstrumentId, Money, OrderSide, Price};
+use tantra_core::{
+    AccountId, DEFAULT_EQUITY_HOLDING_THRESHOLD_DAYS, FillReport, InstrumentId, LotClassification,
+    Money, OrderSide, Price, Product,
+};
 use tantra_ledger::journal::{AccountCode, DoubleEntryLedger, LedgerError, Transaction};
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, PortfolioState,
@@ -61,6 +64,21 @@ type HistoryEntry = (
     chrono::NaiveDate,
 );
 
+/// Tax classification of a lot opened by a fill of `product` (ledger gap 0020): delivery and
+/// MTF lots turn long-term after the equity threshold; intraday, cover, bracket and F&O carry
+/// lots never do. Matching stays product-blind until ledger gap 0029 is closed.
+fn lot_classification(lot_id: tantra_core::LotId, product: Product) -> LotClassification {
+    let holding_threshold_days = match product {
+        Product::Delivery | Product::Mtf => Some(DEFAULT_EQUITY_HOLDING_THRESHOLD_DAYS),
+        Product::Intraday | Product::CoverOrder | Product::BracketOrder | Product::Normal => None,
+    };
+    LotClassification {
+        lot_id,
+        product,
+        holding_threshold_days,
+    }
+}
+
 /// Mirror a fill into the account's FIFO tax-lot book, which corporate actions adjust. The
 /// position-level book (`apply_position_fill`) stays the source of the fill's position and
 /// PnL: the lot match's own change to the position is undone, and exhausted lots are dropped
@@ -87,11 +105,15 @@ fn track_lots(account: &mut AccountState, fill: &FillReport) {
             *slot = held;
         }
     }
-    account.lots.retain(|l| !l.is_exhausted());
+    // Drops exhausted lots and their classifications together.
+    account.compact_exhausted_lots();
     let opened = matched.unmatched_quantity;
     if opened.value() > Decimal::ZERO {
+        let lot_id: tantra_core::LotId =
+            format!("{}:{}", fill.client_order_id, fill.fill_id).into();
+        account.set_lot_classification(lot_classification(lot_id.clone(), fill.product));
         account.lots.push(TaxLot {
-            lot_id: format!("{}:{}", fill.client_order_id, fill.fill_id).into(),
+            lot_id,
             account_id: AccountId::new("default"),
             instrument: fill.instrument.clone(),
             side: match fill.side {
@@ -805,6 +827,19 @@ impl PortfolioActor {
     }
 
     /// The journal of the current period.
+    /// Tax classification of lot `lot_id` in `account`, if the lot is open (ledger gap 0020).
+    pub fn lot_classification(
+        &self,
+        account: &str,
+        lot_id: &tantra_core::LotId,
+    ) -> Option<&LotClassification> {
+        self.book
+            .portfolio
+            .accounts
+            .get(account)
+            .and_then(|a| a.lot_classification(lot_id))
+    }
+
     pub fn journal(&self) -> &DoubleEntryLedger {
         &self.book.journal
     }
