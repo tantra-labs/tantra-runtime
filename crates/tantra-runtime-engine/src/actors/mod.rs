@@ -33,7 +33,9 @@ pub mod strategy;
 pub mod supervisor;
 pub mod tracing_spans;
 
-pub use account_router::{AccountRouter, LiveClock, RoutedAccount};
+pub use account_router::{
+    AccountRoute, AccountRouter, LiveClock, RehydrateOutcome, RouteBuilder, RoutedAccount,
+};
 pub use broker_events::{
     BoxedStream, BrokerEventOutcome, BrokerOrderIndex, DEFAULT_BROKER_INDEX_CAPACITY, pump_events,
     seed_stream, spawn_execution_pump,

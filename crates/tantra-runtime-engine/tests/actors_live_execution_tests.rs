@@ -20,6 +20,8 @@ use tantra_exec_core::{
     ExecutionStream, OrderSnapshot, Product,
 };
 use tantra_exec_router::BrokerCostModel;
+#[path = "support/live_routing.rs"]
+mod live_routing;
 use tantra_risk::{GlobalState, RiskEngine, SharedRiskEngine};
 use tantra_runtime_engine::actors::{
     LiveAccount, LiveExecution, LiveExecutionConfig, LiveStartError, Metering, PortfolioMsg,
@@ -237,7 +239,7 @@ fn account(name: &str, broker: &Arc<Broker>, hub: &Arc<Hub>) -> LiveAccount {
         account: name.to_string(),
         executor: broker.clone(),
         stream: factory(hub),
-        cost: BrokerCostModel::FlatFee { fee: 10.into() },
+        route: live_routing::resilient_route_builder(BrokerCostModel::FlatFee { fee: 10.into() }),
         product: Product::Delivery,
         opening_cash: Money::inr(Decimal::from(10_000_000)),
         metering: Metering::AlreadyApplied,

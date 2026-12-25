@@ -23,7 +23,6 @@ use tantra_exec_core::{
     BrokerError, BrokerExecutor, ExecutionStream, OrderCorrelationStore, Product,
     RateLimitedBroker, ReconcilingStream,
 };
-use tantra_exec_router::BrokerCostModel;
 use tantra_risk::SharedRiskEngine;
 use tantra_runtime_persistence::{
     CorrelationStoreError, DEFAULT_MAX_RESTORED_ORDERS, Database, FillStore, OmsRestoreError,
@@ -36,7 +35,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
-use crate::actors::account_router::{AccountRouter, LiveClock, RoutedAccount};
+use crate::actors::account_router::{AccountRouter, LiveClock, RouteBuilder, RoutedAccount};
 use crate::actors::broker_events::{BoxedStream, pump_events, seed_stream};
 use crate::actors::day_end::DayEndRolloverJob;
 use crate::actors::halt::halt_until_operator;
@@ -86,8 +85,8 @@ pub struct LiveAccount {
     pub executor: Arc<dyn BrokerExecutor>,
     /// Opens the account's broker order stream.
     pub stream: StreamFactory,
-    /// Cost model used by the router.
-    pub cost: BrokerCostModel,
+    /// Builds the account's order route.
+    pub route: RouteBuilder,
     /// Product for orders of this account.
     pub product: Product,
     /// Cash the account's portfolio starts with.
@@ -971,7 +970,7 @@ impl LiveExecution {
             routed.push(RoutedAccount {
                 account: a.account.clone(),
                 executor,
-                cost: a.cost,
+                route: a.route,
                 product: a.product,
             });
             plans.push((a.account, a.stream, a.opening_cash));

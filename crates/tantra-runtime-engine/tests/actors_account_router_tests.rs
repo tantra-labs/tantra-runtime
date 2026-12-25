@@ -14,6 +14,8 @@ use tantra_exec_core::{
     PositionSide, Product,
 };
 use tantra_exec_router::BrokerCostModel;
+#[path = "support/live_routing.rs"]
+mod live_routing;
 use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_engine::actors::{AccountRouter, RoutedAccount};
 use uuid::Uuid;
@@ -153,7 +155,7 @@ fn acct(name: &str, b: &Arc<Scripted>) -> RoutedAccount {
     RoutedAccount {
         account: name.to_string(),
         executor: b.clone(),
-        cost: BrokerCostModel::FlatFee { fee: 10.into() },
+        route: live_routing::resilient_route_builder(BrokerCostModel::FlatFee { fee: 10.into() }),
         product: Product::Delivery,
     }
 }

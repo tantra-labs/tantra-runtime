@@ -16,7 +16,6 @@ use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, OrderCorrelationStore, OrderSnapshot,
     PositionSide, Product,
 };
-use tantra_exec_router::{BrokerCostModel, ResilientRouter, SorConfig};
 use tantra_risk::{GlobalState, HaltCause, SharedRiskEngine};
 
 use crate::actors::exit_check::ExitCheck;
@@ -25,20 +24,72 @@ use uuid::Uuid;
 /// Injected clock for live routing.
 pub type LiveClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
+/// What a built route reports after reading its broker's order book.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RehydrateOutcome {
+    /// Open orders now owned.
+    pub owned: usize,
+    /// `(account, error text)` for accounts whose order book fetch failed.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Port to one account's order router (built at the composition root).
+///
+/// The engine never names a concrete router: the server supplies an
+/// implementation (for example over `ResilientRouter`) through a [`RouteBuilder`].
+#[async_trait]
+pub trait AccountRoute: Send + Sync {
+    /// Place an order and return the broker acknowledgement.
+    async fn route_order(
+        &self,
+        req: OrderRequest,
+        product: Product,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, BrokerError>;
+    /// Cancel an order this route owns.
+    async fn route_cancel(&self, order_id: &str, now: DateTime<Utc>) -> Result<(), BrokerError>;
+    /// Modify an order this route owns.
+    async fn route_modify(
+        &self,
+        order_id: &str,
+        new_price: Option<Price>,
+        new_quantity: Option<Quantity>,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, BrokerError>;
+    /// Whether this route owns `order_id`.
+    fn owns_order(&self, order_id: &str) -> bool;
+    /// Rebuild ownership from the broker's order book.
+    async fn rehydrate(&self) -> RehydrateOutcome;
+    /// Feed a broker execution event.
+    fn observe_event(&self, event: &BrokerExecutionEvent);
+}
+
+/// Builds an account's route from its (metered) executor and the shared
+/// correlation store; `account` is the account name.
+pub type RouteBuilder = Arc<
+    dyn Fn(
+            &str,
+            Arc<dyn BrokerExecutor>,
+            Arc<dyn OrderCorrelationStore>,
+        ) -> Result<Arc<dyn AccountRoute>, BrokerError>
+        + Send
+        + Sync,
+>;
+
 /// One broker account to route to.
 pub struct RoutedAccount {
     /// Account name; matches `OrderRequest::client_id`.
     pub account: String,
     /// The account's own executor.
     pub executor: Arc<dyn BrokerExecutor>,
-    /// Cost model used by the router.
-    pub cost: BrokerCostModel,
+    /// Builds the account's order route.
+    pub route: RouteBuilder,
     /// Product for orders routed to this account.
     pub product: Product,
 }
 
 struct AccountEntry {
-    router: ResilientRouter,
+    router: Arc<dyn AccountRoute>,
     executor: Arc<dyn BrokerExecutor>,
     product: Product,
 }
@@ -88,12 +139,11 @@ impl AccountRouter {
                     a.account
                 )));
             }
-            let router = ResilientRouter::new(SorConfig {
-                max_failover_hops: 0,
-                ..SorConfig::default()
-            })
-            .with_correlation_store(Arc::clone(&correlation));
-            router.register(a.account.clone(), Arc::clone(&a.executor), a.cost)?;
+            let router = (a.route)(
+                &a.account,
+                Arc::clone(&a.executor),
+                Arc::clone(&correlation),
+            )?;
             map.insert(
                 a.account,
                 AccountEntry {
@@ -251,11 +301,10 @@ impl BrokerExecutor for AccountRouter {
                 return Err(BrokerError::InvalidRequest("trading is halted".into()));
             }
         }
-        let routed = entry
+        entry
             .router
             .route_order(req, entry.product, (self.clock)())
-            .await?;
-        Ok(routed.ack)
+            .await
     }
 
     async fn cancel_order(&self, order_id: &str) -> Result<(), BrokerError> {

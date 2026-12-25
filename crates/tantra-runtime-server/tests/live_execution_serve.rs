@@ -84,7 +84,9 @@ fn live_config(db: Database, broker: Arc<Broker>, stream: StreamFactory) -> Live
         account: "acct-a".into(),
         executor: broker,
         stream,
-        cost: BrokerCostModel::FlatFee { fee: 10.into() },
+        route: tantra_runtime_server::live_routing::resilient_route_builder(
+            BrokerCostModel::FlatFee { fee: 10.into() },
+        ),
         product: Product::Delivery,
         opening_cash: Money::inr(1_000_000.into()),
         metering: Metering::AlreadyApplied,

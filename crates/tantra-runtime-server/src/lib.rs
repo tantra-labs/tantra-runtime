@@ -49,6 +49,7 @@ mod experimental_analysis;
 mod ingest;
 mod library_routes;
 pub mod limits;
+pub mod live_routing;
 mod market;
 mod mcp_ports;
 mod mcp_route;

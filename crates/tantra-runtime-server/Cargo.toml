@@ -14,6 +14,8 @@ name = "tantra_runtime_server"
 tantra-core.workspace = true
 tantra-research.workspace = true
 tantra-exec-paper.workspace = true
+tantra-exec-core.workspace = true
+tantra-exec-router.workspace = true
 tantra-risk.workspace = true
 tantra-runtime-api.workspace = true
 tantra-market-store.workspace = true
@@ -61,8 +63,6 @@ uuid.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
-tantra-exec-core.workspace = true
-tantra-exec-router.workspace = true
 tantra-runtime-api = { workspace = true, features = ["client"] }
 arrow.workspace = true
 tantra-exec-paper.workspace = true
