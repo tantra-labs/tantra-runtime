@@ -13,6 +13,8 @@
 - `crates/tantra-runtime-server/src/bootstrap.rs` prints with `println!`/`eprintln!` (the `non_loopback_warning` free helper/re-export was removed in closed gap `0020`).
 - Env config is read at scattered sites instead of `tantra-runtime-engine::strategy::config`: `TANTRA_LIBRARY_MCP_CMD` (`bootstrap.rs:433`, `state.rs:235`), `TANTRA_DATABASE_URL` (`bootstrap.rs:459-478,580`), `TANTRA_JOBS_PATH` (`chat.rs:176`), `TANTRA_REGIME_INSTRUMENT` (`chat.rs:406`).
 
+- Request limits (`RequestLimits`: compute slots, in-flight cap, deadlines, per-caller rate) are fixed by `RequestLimits::default()`; no CLI, env or config surface (moved from gap 0019, 2026-12-25).
+
 ## Why
 
 JWT-only auth (the fail-closed rule in `.agents/rules/security-and-secrets.md` §1) is impossible via `tantra serve`; operators must run an unshipped binary, and the L5 binary owning the server entry makes the UI repo a runtime release gate. Auth gating, warnings and shutdown order diverge between daemons, and config cannot be validated or dumped in one place.
