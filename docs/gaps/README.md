@@ -9,6 +9,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0073](0073-engine-links-exec-router.md) | `tantra-runtime-engine` links the concrete `tantra-exec-router` (dependency guard fails) | `tantra-runtime-engine` | Open (2026-12-25), medium; root plan 0027 step 17 |
 | [0072](0072-corporate-actions-after-restart-and-full-journal.md) | Future-dated corporate actions wait for a rollover after a restart; a full journal holds back allotments | `tantra-runtime-engine` | Open (2026-12-25), medium; root plan 0027 step 25 |
 | [0071](0071-oms-restore-pending-cancel-and-replace.md) | OMS restart restore cannot carry pending cancel or replace requests (nothing sets them yet) | `tantra-runtime-persistence`, `tantra-runtime-engine` | Open (2026-12-25); root plan 0027 step 8 |
 | [0070](0070-overlay-scene-dto-pine-visual-parity.md) | `OverlaySceneDto` & OpenAPI v2 parity for Pine-equivalent visual primitives (`bar_colors`, `bg_spans`, `fills`, plot styles, shapes, `tables`) | `tantra-runtime-api`, `tantra-runtime-server` | Open (2026-12-24) |
