@@ -21,6 +21,7 @@ pub mod monitor;
 pub mod oms_restore;
 pub mod order_ledger;
 pub mod orders;
+pub mod paper_fills;
 pub mod portfolio_events;
 pub mod portfolios;
 pub mod positions;
@@ -60,6 +61,9 @@ pub use order_ledger::{
     SettleSkipReason, SettledRow, SqlxOrderLedgerStore, StoredLedgerPosition, StoredLedgerRow,
 };
 pub use orders::{OrderStore, OrderStoreError, PersistedOrder};
+pub use paper_fills::{
+    PAPER_FILL_SCHEMA_VERSION, PaperFillRepository, PaperFillStoreError, SqlxPaperFillStore,
+};
 pub use portfolio_events::{
     PortfolioEventError, PortfolioEventKind, PortfolioEventRow, PortfolioEventStore,
 };

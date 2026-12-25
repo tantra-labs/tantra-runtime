@@ -219,6 +219,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/027_fills_product.up.sql"),
         down: include_str!("../migrations/postgres/027_fills_product.down.sql"),
     },
+    EmbeddedMigration {
+        version: 28,
+        name: "028_paper_fills",
+        up: include_str!("../migrations/postgres/028_paper_fills.up.sql"),
+        down: include_str!("../migrations/postgres/028_paper_fills.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -385,6 +391,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "027_fills_product",
         up: include_str!("../migrations/sqlite/027_fills_product.up.sql"),
         down: include_str!("../migrations/sqlite/027_fills_product.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 28,
+        name: "028_paper_fills",
+        up: include_str!("../migrations/sqlite/028_paper_fills.up.sql"),
+        down: include_str!("../migrations/sqlite/028_paper_fills.down.sql"),
     },
 ];
 
