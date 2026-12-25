@@ -79,8 +79,8 @@ fn served_routes_length_follows_registry() {
     let reg = route_registry();
     let root = reg.iter().filter(|e| e.root).count();
     assert_eq!(
-        root, 4,
-        "expected the two documentation and two probe routes"
+        root, 5,
+        "expected the two documentation, two probe and metrics routes"
     );
     assert_eq!(served_routes().len(), reg.len());
 }

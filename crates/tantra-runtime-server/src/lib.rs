@@ -332,6 +332,11 @@ fn root_table() -> route_table::RouteTable {
         .get("/swagger-ui", openapi::get_swagger_ui, RouteScope::Public)
         .get("/livez", probes::get_livez, RouteScope::Public)
         .get("/readyz", probes::get_readyz, RouteScope::Public)
+        .get(
+            "/metrics",
+            probes::get_metrics,
+            RouteScope::Required("admin"),
+        )
 }
 
 /// The `/api/v2` route entries and the root documentation entries, each as registered.
@@ -463,6 +468,12 @@ pub async fn serve_with_config(
     config: &ApiConfig,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    if config.limits.drain_timeout.is_zero() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "drain_timeout must be greater than zero",
+        ));
+    }
     let local_addr = listener.local_addr()?;
     bootstrap::check_bind_security(
         local_addr,
@@ -478,11 +489,49 @@ pub async fn serve_with_config(
         };
         std::io::Error::new(kind, e)
     })?;
+    let drain_state = state.clone();
     let router = api_router_with_config(state, config)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serve = std::future::IntoFuture::into_future(
+        axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = stop_rx.await;
+        }),
+    );
+    tokio::pin!(serve);
+    let mut shutdown = Box::pin(shutdown);
+    tokio::select! {
+        served = &mut serve => return served,
+        () = &mut shutdown => {}
+    }
+    drain_state.begin_drain();
+    tracing::info!(
+        grace_ms = u64::try_from(config.limits.drain_grace.as_millis()).unwrap_or(u64::MAX),
+        timeout_ms = u64::try_from(config.limits.drain_timeout.as_millis()).unwrap_or(u64::MAX),
+        "draining: readiness now 503"
+    );
+    // Keep accepting while the load balancer notices `/readyz` flipping.
+    tokio::select! {
+        served = &mut serve => return served,
+        () = tokio::time::sleep(config.limits.drain_grace) => {}
+    }
+    let _ = stop_tx.send(());
+    match tokio::time::timeout(config.limits.drain_timeout, &mut serve).await {
+        Ok(served) => {
+            tracing::info!("drain finished");
+            served
+        }
+        Err(_) => {
+            tracing::error!("drain timed out; connections were still open");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "drain did not finish within {}ms",
+                    config.limits.drain_timeout.as_millis()
+                ),
+            ))
+        }
+    }
 }
 
 /// Routes still answering 501 `not_implemented`.
@@ -509,32 +558,4 @@ pub(crate) fn capability_manifest() -> tantra_runtime_api::CapabilityManifest {
         adapters: vec![],
         features: std::collections::BTreeMap::new(),
     }
-}
-
-/// Axum router serving `GET /metrics` in Prometheus format for `collector` (the HTTP surface of
-/// the engine's `MetricsCollector`, kept out of the engine so it stays free of axum).
-pub fn metrics_router(
-    collector: Arc<tantra_runtime_engine::actors::metrics::MetricsCollector>,
-) -> Router {
-    Router::new().route(
-        "/metrics",
-        axum::routing::get(move || {
-            let collector = Arc::clone(&collector);
-            async move {
-                match collector.export_metrics() {
-                    Ok(text) => (
-                        StatusCode::OK,
-                        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-                        text,
-                    )
-                        .into_response(),
-                    Err(e) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Metrics export failed: {e}"),
-                    )
-                        .into_response(),
-                }
-            }
-        }),
-    )
 }

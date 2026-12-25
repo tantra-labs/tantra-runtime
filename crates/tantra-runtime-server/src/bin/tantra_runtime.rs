@@ -64,6 +64,31 @@ struct Cli {
     default_timeout_ms: Option<u64>,
     #[arg(long)]
     study_timeout_ms: Option<u64>,
+    /// Milliseconds to keep serving with `/readyz` at 503 after SIGTERM (default 0).
+    #[arg(long)]
+    drain_grace_ms: Option<u64>,
+    /// Milliseconds in-flight requests get to finish on shutdown (default 30000).
+    #[arg(long)]
+    drain_timeout_ms: Option<u64>,
+    /// Log output format; the filter comes from `RUST_LOG` (default `info`).
+    #[arg(long, value_enum, default_value = "text")]
+    log_format: LogFormat,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum LogFormat {
+    Text,
+    Json,
+}
+
+fn init_logging(format: LogFormat) {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let _ = match format {
+        LogFormat::Text => builder.try_init(),
+        LogFormat::Json => builder.json().try_init(),
+    };
 }
 
 impl Cli {
@@ -76,6 +101,8 @@ impl Cli {
             max_in_flight: self.max_in_flight,
             default_timeout: self.default_timeout_ms.map(Duration::from_millis),
             study_timeout: self.study_timeout_ms.map(Duration::from_millis),
+            drain_grace: self.drain_grace_ms.map(Duration::from_millis),
+            drain_timeout: self.drain_timeout_ms.map(Duration::from_millis),
             burst: self.burst,
             refill_per_sec: self.refill_per_sec,
             compute_slots: self.compute_slots,
@@ -105,6 +132,7 @@ fn main() -> ExitCode {
         println!("{config:#?}");
         return ExitCode::SUCCESS;
     }
+    init_logging(cli.log_format);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

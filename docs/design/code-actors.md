@@ -135,12 +135,12 @@ StrategyError }`.
 
 ### Metrics (`MetricsCollector`, Prometheus)
 - `actor_mailbox_queue_depth`, `actor_processing_latency_seconds`,
-  `actor_backpressure_drops_total`, `actor_errors_total` (Phase-8 families) plus legacy-prefixed
-  families: `honba_otr_ratio`, `honba_risk_evaluation_duration_seconds`,
-  `honba_order_dispatch_duration_seconds`, `honba_notional_turnover_inr_total`,
-  `honba_daily_pnl_inr`, `honba_risk_refusals_total`, `honba_order_operations_total`
-  (historical `honba_*` prefix retained).
-- Axum `/metrics` router exposed by the collector.
+  `actor_backpressure_drops_total`, `actor_errors_total` (Phase-8 families) plus
+  `tantra_otr_ratio`, `tantra_risk_evaluation_duration_seconds`,
+  `tantra_order_dispatch_duration_seconds`, `tantra_notional_turnover_inr_total`,
+  `tantra_daily_pnl_inr`, `tantra_risk_refusals_total`, `tantra_order_operations_total`.
+- Served at `GET /metrics` (admin scope) by `tantra-runtime-server`, merged with the broker
+  series of `tantra-exec-core` (gap 0022, closed).
 
 ### Tracing (`tracing_spans.rs`)
 Lifecycle spans as `tracing::info_span!` with W3C `traceparent` fields carried in
@@ -190,7 +190,6 @@ actual-vs-threshold.
   swappable; recovery is caller-driven.
 - **`PortfolioActor` is standalone** (not part of the `Supervisor` trees) and `SettleTrades`
   is a stub.
-- Metric names retain the legacy `honba_*` prefix alongside the `actor_*` families.
 
 ## Related
 

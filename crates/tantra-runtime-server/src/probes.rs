@@ -44,6 +44,12 @@ pub(crate) async fn get_readyz(State(state): State<Arc<AppState>>) -> Response {
         ready &= ok;
         checks.insert("lakehouse".into(), status(ok));
     }
+    let draining = state.is_draining();
+    checks.insert(
+        "draining".into(),
+        json!(if draining { "draining" } else { "ok" }),
+    );
+    ready &= !draining;
     let code = if ready {
         StatusCode::OK
     } else {
@@ -52,11 +58,38 @@ pub(crate) async fn get_readyz(State(state): State<Arc<AppState>>) -> Response {
     (
         code,
         Json(json!({
-            "status": if ready { "ready" } else { "not_ready" },
+            "status": if draining { "draining" } else if ready { "ready" } else { "not_ready" },
             "checks": Value::Object(checks),
         })),
     )
         .into_response()
+}
+
+/// `GET /metrics`: actor series from the state's collector plus the broker series of the
+/// default prometheus registry, in the text exposition format.
+pub(crate) async fn get_metrics(State(state): State<Arc<AppState>>) -> Response {
+    use prometheus::Encoder;
+    once_cell_force_broker();
+    let mut families = state.metrics().registry().gather();
+    families.extend(prometheus::gather());
+    let mut buf = Vec::new();
+    match prometheus::TextEncoder::new().encode(&families, &mut buf) {
+        Ok(()) => (
+            StatusCode::OK,
+            [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+            buf,
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("metrics export failed: {e}"),
+        )
+            .into_response(),
+    }
+}
+
+fn once_cell_force_broker() {
+    let _ = &*tantra_exec_core::telemetry::BROKER_METRICS;
 }
 
 fn status(ok: bool) -> Value {

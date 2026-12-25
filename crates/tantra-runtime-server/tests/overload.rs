@@ -21,6 +21,7 @@ fn limits() -> RequestLimits {
         burst: 1000,
         refill_per_sec: 1000,
         compute_slots: 2,
+        ..RequestLimits::default()
     }
 }
 

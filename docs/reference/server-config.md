@@ -31,6 +31,7 @@ an error. Relative paths in a file resolve against that file's directory. `tantr
 | `auth.jwt_issuer`, `auth.jwt_audience` | | | `honba` (legacy, see root gap 0028), `tantra-api` |
 | `auth.audit_log_file` | | `--audit-log-file` | none |
 | `risk.risk_config` (TOML with a `[risk]` table) | | `--risk-config` | built-in limits |
+| `limits.drain_grace_ms`, `limits.drain_timeout_ms` | | `--drain-grace-ms`, `--drain-timeout-ms` | 0, 30000 (timeout must be > 0) |
 | `limits.max_in_flight`, `limits.default_timeout_ms`, `limits.study_timeout_ms`, `limits.burst`, `limits.refill_per_sec`, `limits.compute_slots` | | `--max-in-flight`, `--default-timeout-ms`, `--study-timeout-ms`, `--burst`, `--refill-per-sec`, `--compute-slots` | 512, 10000, 120000, 200, 100, available parallelism |
 | | `TANTRA_DATABASE_URL` (secret) | | SQLite/JSON files under the data dir |
 | | `TANTRA_LIBRARY_MCP_CMD`, `TANTRA_LIBRARY_MCP_ARGS`, `TANTRA_LIBRARY_DATA_ROOT`, `TANTRA_JOBS_PATH`, `TANTRA_REGIME_INSTRUMENT` | | unset |
@@ -44,9 +45,24 @@ is refused before any start-up work, unless `allow_insecure_bind` is explicitly 
 `tantra-runtime` exits 2 for a refused bind or any configuration error and 1 for other start-up
 failures.
 
+## Probes, metrics and shutdown
+
+- `GET /livez`: the process answers; no dependency is touched.
+- `GET /readyz`: 200 only when every configured dependency answers. `checks` lists `database`
+  and `lakehouse` when configured, and always `draining` (`ok` or `draining`). Once shutdown
+  begins it returns 503 with `"status":"draining"`.
+- `GET /metrics` (scope `admin`): Prometheus text format with the live actor series (`tantra_*`,
+  `actor_*`) and the broker series (`broker_*`).
+- On SIGTERM or SIGINT the server marks itself draining, keeps serving for `drain_grace_ms` so a
+  load balancer sees `/readyz` fail, stops accepting, and gives in-flight requests
+  `drain_timeout_ms` to finish. If connections remain it logs an error and exits non-zero.
+- Logs go to stderr. `RUST_LOG` sets the filter (default `info`); `--log-format text|json`
+  picks the format (default `text`).
+- TLS is terminated in front of the server (reverse proxy or ingress); the server speaks plain
+  HTTP.
+
 ## Not configurable yet
 
-Tracing goes to stderr through `RUST_LOG`; there is no OTLP exporter or endpoint setting
-(metrics, readiness and SIGTERM draining are runtime gap 0022, root plan 0027 step 18).
+There is no OTLP exporter or endpoint setting.
 `trading_state`, bar ingest, order approval and fill settings have no `server` keys yet;
 `tantra serve` sets the order approval settings from its own flags.

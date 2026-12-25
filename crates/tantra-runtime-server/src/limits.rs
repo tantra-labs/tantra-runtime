@@ -37,6 +37,11 @@ pub struct RequestLimits {
     pub refill_per_sec: u32,
     /// CPU-heavy handlers running at once.
     pub compute_slots: usize,
+    /// After shutdown begins, how long the server keeps serving with `/readyz` at 503 before
+    /// it stops accepting (lets a load balancer drop it).
+    pub drain_grace: Duration,
+    /// How long in-flight requests get to finish once accepting stops.
+    pub drain_timeout: Duration,
 }
 
 impl Default for RequestLimits {
@@ -48,6 +53,8 @@ impl Default for RequestLimits {
             burst: 200,
             refill_per_sec: 100,
             compute_slots: std::thread::available_parallelism().map_or(2, usize::from),
+            drain_grace: Duration::ZERO,
+            drain_timeout: Duration::from_secs(30),
         }
     }
 }

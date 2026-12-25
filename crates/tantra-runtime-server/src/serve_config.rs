@@ -140,6 +140,10 @@ pub struct LimitsFile {
     pub refill_per_sec: Option<u32>,
     /// CPU-heavy handler slots.
     pub compute_slots: Option<usize>,
+    /// Readiness-503 grace before accepting stops, in milliseconds.
+    pub drain_grace_ms: Option<u64>,
+    /// In-flight drain deadline in milliseconds.
+    pub drain_timeout_ms: Option<u64>,
 }
 
 /// The operator-settable parts of the `server` block of `tantra.jsonc`.
@@ -276,6 +280,8 @@ impl ServeFile {
                 burst: or(l.burst, ll.burst),
                 refill_per_sec: or(l.refill_per_sec, ll.refill_per_sec),
                 compute_slots: or(l.compute_slots, ll.compute_slots),
+                drain_grace_ms: or(l.drain_grace_ms, ll.drain_grace_ms),
+                drain_timeout_ms: or(l.drain_timeout_ms, ll.drain_timeout_ms),
             }),
             base_dir: or(self.base_dir, lower.base_dir),
         }
@@ -401,6 +407,10 @@ pub struct ServeOverrides {
     pub refill_per_sec: Option<u32>,
     /// CPU-heavy handler slots.
     pub compute_slots: Option<usize>,
+    /// Readiness-503 grace before accepting stops.
+    pub drain_grace: Option<Duration>,
+    /// In-flight drain deadline.
+    pub drain_timeout: Option<Duration>,
     /// `--tokens-file`.
     pub tokens_file: Option<PathBuf>,
     /// `--audit-log-file`.
@@ -628,6 +638,21 @@ pub fn resolve(
     }
     if let Some(v) = flags.compute_slots.or(fl.compute_slots) {
         lim.compute_slots = v;
+    }
+    if let Some(v) = flags
+        .drain_grace
+        .or(fl.drain_grace_ms.map(Duration::from_millis))
+    {
+        lim.drain_grace = v;
+    }
+    if let Some(v) = flags
+        .drain_timeout
+        .or(fl.drain_timeout_ms.map(Duration::from_millis))
+    {
+        lim.drain_timeout = v;
+    }
+    if lim.drain_timeout.is_zero() {
+        return Err(invalid("limits", "drain_timeout=0", "must be > 0"));
     }
     if lim.compute_slots == 0 || lim.max_in_flight == 0 {
         return Err(invalid(

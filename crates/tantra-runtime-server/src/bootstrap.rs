@@ -996,7 +996,10 @@ impl PreparedServer {
                  fail-closed --risk-config"
             );
         }
-        let config = configure(db);
+        let mut config = configure(db);
+        if config.metrics.is_none() {
+            config.metrics = Some(Arc::clone(self.state.metrics()));
+        }
         self.live = Some(LiveServe {
             start: Box::new(move |risk| LiveExecution::start(strategy_factory, risk, config)),
             shutdown_timeout,

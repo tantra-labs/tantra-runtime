@@ -409,6 +409,10 @@ pub struct AppState {
     /// Supervised client for the Python library MCP server (opt-in via
     /// `TANTRA_LIBRARY_MCP_CMD`); `None` makes `/studies/library/*` answer 503.
     library: Option<Arc<tantra_runtime_engine::runtime::library_client::LibraryMcpClient>>,
+    /// Prometheus collector for the live actors, served by `GET /metrics` (gap 0022).
+    metrics: Arc<tantra_runtime_engine::actors::metrics::MetricsCollector>,
+    /// Set when shutdown begins; `/readyz` then answers 503 `draining` (gap 0022).
+    draining: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A daily-loss or order-to-trade limit halt blocks a request to `active` or `reducing`.
@@ -522,7 +526,32 @@ impl AppState {
             lakehouse_root: None,
             data_commit: None,
             library: None,
+            // A fresh private registry holds a fixed, distinct set of names: registration
+            // cannot collide, so this is infallible in practice.
+            #[allow(clippy::expect_used)]
+            metrics: Arc::new(
+                tantra_runtime_engine::actors::metrics::MetricsCollector::new()
+                    .expect("fresh prometheus registry accepts the fixed metric set"),
+            ),
+            draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// The metrics collector `GET /metrics` serves.
+    pub fn metrics(&self) -> &Arc<tantra_runtime_engine::actors::metrics::MetricsCollector> {
+        &self.metrics
+    }
+
+    /// Marks the server as draining: `/readyz` turns 503. Open SSE streams do not end yet and
+    /// hold the drain until `drain_timeout` (gap 0074).
+    pub fn begin_drain(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether shutdown has begun.
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Attach the live market data broadcast channel from MarketDataActor / Supervisor.

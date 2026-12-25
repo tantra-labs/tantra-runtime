@@ -152,16 +152,16 @@ async fn test_observability_tracing_and_prometheus_export() {
 
     // 2. Validate Prometheus text exposition
     let exported = metrics.export_metrics().unwrap();
-    assert!(exported.contains("honba_otr_ratio{algo_id=\"algo-obs-999\",symbol=\"TCS\"} 12.5"));
+    assert!(exported.contains("tantra_otr_ratio{algo_id=\"algo-obs-999\",symbol=\"TCS\"} 12.5"));
     assert!(exported.contains(
-        "honba_notional_turnover_inr_total{algo_id=\"algo-obs-999\",symbol=\"TCS\"} 190000"
+        "tantra_notional_turnover_inr_total{algo_id=\"algo-obs-999\",symbol=\"TCS\"} 190000"
     ));
-    assert!(exported.contains("honba_daily_pnl_inr{algo_id=\"algo-obs-999\"} 15250.75"));
+    assert!(exported.contains("tantra_daily_pnl_inr{algo_id=\"algo-obs-999\"} 15250.75"));
     assert!(exported.contains(
-        "honba_risk_refusals_total{algo_id=\"algo-obs-999\",rule=\"price_band_violation\"} 1"
+        "tantra_risk_refusals_total{algo_id=\"algo-obs-999\",rule=\"price_band_violation\"} 1"
     ));
-    assert!(exported.contains("honba_risk_evaluation_duration_seconds"));
-    assert!(exported.contains("honba_order_dispatch_duration_seconds"));
+    assert!(exported.contains("tantra_risk_evaluation_duration_seconds"));
+    assert!(exported.contains("tantra_order_dispatch_duration_seconds"));
 }
 
 #[tokio::test]
@@ -365,10 +365,10 @@ async fn test_actor_runtime_with_observability_and_audit() {
     // Verify Prometheus Metrics
     let metrics_text = metrics.export_metrics().unwrap();
     assert!(metrics_text.contains(
-        "honba_risk_refusals_total{algo_id=\"algo-obs-runtime\",rule=\"price_band_violation\"} 1"
+        "tantra_risk_refusals_total{algo_id=\"algo-obs-runtime\",rule=\"price_band_violation\"} 1"
     ));
     assert!(metrics_text.contains(
-        "honba_notional_turnover_inr_total{algo_id=\"algo-obs-runtime\",symbol=\"TCS\"} 187500"
+        "tantra_notional_turnover_inr_total{algo_id=\"algo-obs-runtime\",symbol=\"TCS\"} 187500"
     ));
 
     // Gracefully shutdown

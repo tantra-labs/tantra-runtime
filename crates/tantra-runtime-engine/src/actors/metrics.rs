@@ -41,7 +41,7 @@ impl MetricsCollector {
 
         // 1. Real-time OTR gauge per algo_id and per scrip symbol
         let otr_opts = Opts::new(
-            "honba_otr_ratio",
+            "tantra_otr_ratio",
             "Real-time Order-to-Trade Ratio per algo_id and per scrip",
         );
         let otr_gauge = GaugeVec::new(otr_opts, &["algo_id", "symbol"])?;
@@ -49,7 +49,7 @@ impl MetricsCollector {
 
         // 2. Risk gate evaluation latency histogram (microseconds to milliseconds)
         let eval_opts = HistogramOpts::new(
-            "honba_risk_evaluation_duration_seconds",
+            "tantra_risk_evaluation_duration_seconds",
             "Synchronous risk gate evaluation latency in seconds",
         )
         .buckets(vec![
@@ -61,7 +61,7 @@ impl MetricsCollector {
 
         // 3. End-to-end broker dispatch latency histogram
         let dispatch_opts = HistogramOpts::new(
-            "honba_order_dispatch_duration_seconds",
+            "tantra_order_dispatch_duration_seconds",
             "End-to-end broker order placement dispatch latency in seconds",
         )
         .buckets(vec![
@@ -73,7 +73,7 @@ impl MetricsCollector {
 
         // 4. Cumulative notional turnover in INR
         let turnover_opts = Opts::new(
-            "honba_notional_turnover_inr_total",
+            "tantra_notional_turnover_inr_total",
             "Cumulative notional trading turnover in INR",
         );
         let turnover_counter = CounterVec::new(turnover_opts, &["algo_id", "symbol"])?;
@@ -81,7 +81,7 @@ impl MetricsCollector {
 
         // 5. Cumulative daily realized PnL in INR
         let pnl_opts = Opts::new(
-            "honba_daily_pnl_inr",
+            "tantra_daily_pnl_inr",
             "Cumulative daily realized profit and loss in INR",
         );
         let daily_pnl_gauge = GaugeVec::new(pnl_opts, &["algo_id"])?;
@@ -89,7 +89,7 @@ impl MetricsCollector {
 
         // 6. Risk refusal counts by algo and rule
         let refusal_opts = Opts::new(
-            "honba_risk_refusals_total",
+            "tantra_risk_refusals_total",
             "Total pre-trade risk gate refusals categorized by algo_id and regulatory rule",
         );
         let refusal_counter = CounterVec::new(refusal_opts, &["algo_id", "rule"])?;
@@ -97,7 +97,7 @@ impl MetricsCollector {
 
         // 7. Order operations counter
         let ops_opts = Opts::new(
-            "honba_order_operations_total",
+            "tantra_order_operations_total",
             "Total order operations by algo, symbol, and operation type (generation, placement, cancellation)",
         );
         let order_ops_counter = CounterVec::new(ops_opts, &["algo_id", "symbol", "operation"])?;
