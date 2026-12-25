@@ -1067,7 +1067,7 @@ pub struct PortfolioRiskResponse {
     pub unmarked_instruments: Vec<InstrumentId>,
     /// Account ids not in the base currency, left out.
     pub excluded_accounts: Vec<String>,
-    /// True when negative cash was clamped to zero for the weights.
+    /// Always false since runtime gap 0061 (cash is no longer clamped); kept for wire compatibility.
     pub cash_clamped: bool,
     /// Time-series risk block; present only when `?range=` was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1154,7 +1154,7 @@ pub struct PortfolioImpactResponse {
     pub gate_skipped: Option<String>,
     /// Touched instruments with no sector classification.
     pub unclassified_instruments: Vec<InstrumentId>,
-    /// True when negative cash was clamped to zero for the weights.
+    /// Always false since runtime gap 0061 (cash is no longer clamped); kept for wire compatibility.
     pub cash_clamped: bool,
 }
 

@@ -62,16 +62,15 @@ pub fn held_book(summary: &PortfolioSummaryResponse) -> HeldBook {
     }
 }
 
-/// The gross view the ledger concentration math accepts: `|market value|` per instrument and
-/// cash clamped at zero. Workaround for the ledger's long-only `BookValuation`; see
-/// `tantra-ledger/docs/gaps/0025-concentration-signed-books.md`.
-pub fn gross_book(book: &HeldBook) -> BookValuation {
+/// The signed view the ledger's signed concentration math accepts: signed market value per
+/// instrument and the actual (possibly negative) cash.
+pub fn signed_book(book: &HeldBook) -> BookValuation {
     BookValuation {
         positions: book
             .signed
             .iter()
-            .map(|(k, v)| (k.clone(), Money::new(v.abs(), book.currency)))
+            .map(|(k, v)| (k.clone(), Money::new(*v, book.currency)))
             .collect(),
-        cash: Money::new(book.cash.max(Decimal::ZERO), book.currency),
+        cash: Money::new(book.cash, book.currency),
     }
 }

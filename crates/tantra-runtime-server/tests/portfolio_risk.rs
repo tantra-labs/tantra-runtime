@@ -14,7 +14,7 @@ use tantra_ledger::portfolio::Product;
 use tantra_runtime_server::market_feed::wire::{QuoteTick, UnixNanos};
 use tantra_runtime_server::{
     AppState, FilePortfolioStore, PortfolioAccountRecord, PortfolioDocument, PortfolioHeldPosition,
-    PortfolioRepository, api_router_with, gross_book, held_book, value_document,
+    PortfolioRepository, api_router_with, held_book, signed_book, value_document,
 };
 use tower::util::ServiceExt;
 
@@ -102,7 +102,7 @@ fn marks(aaa: Decimal, bbb: Decimal) -> std::collections::BTreeMap<InstrumentId,
 }
 
 #[test]
-fn held_book_is_signed_and_gross_book_is_absolute() {
+fn held_book_is_signed_and_signed_book_keeps_signs() {
     let summary = value_document(&doc(dec!(1000)), &marks(dec!(110), dec!(40)));
     let book = held_book(&summary);
     assert_eq!(book.signed[&id("AAA")], dec!(1100));
@@ -112,18 +112,18 @@ fn held_book_is_signed_and_gross_book_is_absolute() {
     assert!(!book.shorts.contains(&id("AAA")));
     assert_eq!(book.equity, dec!(1900));
 
-    let gross = gross_book(&book);
-    assert_eq!(gross.positions[&id("BBB")].amount(), dec!(200));
-    assert_eq!(gross.positions[&id("AAA")].amount(), dec!(1100));
-    assert_eq!(gross.cash.amount(), dec!(1000));
+    let signed = signed_book(&book);
+    assert_eq!(signed.positions[&id("BBB")].amount(), dec!(-200));
+    assert_eq!(signed.positions[&id("AAA")].amount(), dec!(1100));
+    assert_eq!(signed.cash.amount(), dec!(1000));
 }
 
 #[test]
-fn negative_cash_is_clamped_in_gross_book() {
+fn negative_cash_is_kept_in_signed_book() {
     let summary = value_document(&doc(dec!(-300)), &marks(dec!(110), dec!(40)));
     let book = held_book(&summary);
     assert_eq!(book.cash, dec!(-300));
-    assert_eq!(gross_book(&book).cash.amount(), Decimal::ZERO);
+    assert_eq!(signed_book(&book).cash.amount(), dec!(-300));
 }
 
 async fn call(
@@ -237,6 +237,86 @@ async fn impact_reports_delta_and_gate() {
 }
 
 #[tokio::test]
+async fn impact_on_shorts() {
+    let (app, _dir) = app_with_core((dec!(109), dec!(111))).await;
+    let post = |trades: Value| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/v2/portfolios/core/impact",
+                Some(json!({ "trades": trades })),
+            )
+            .await
+        }
+    };
+    let weight = |list: &Value, sym: &str| -> Decimal {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["instrument"] == json!(id(sym)))
+            .map(|w| dec_of(&w["weight"]))
+            .unwrap_or_default()
+    };
+
+    // Covering part of the short BBB reduces its weight; weights stay over gross exposure.
+    let (status, body) =
+        post(json!([{"instrument": id("BBB"), "side": "BUY", "quantity": "1"}])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let delta = &data(&body)["delta"];
+    let after = &delta["instrument_weights_after"];
+    let sum: Decimal = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| dec_of(&w["weight"]))
+        .sum();
+    assert!((sum - Decimal::ONE).abs() < dec!(0.000000001), "{sum}");
+    assert!(
+        weight(after, "BBB") < weight(&delta["instrument_weights_before"], "BBB"),
+        "{delta}"
+    );
+
+    // Selling past the long position (100 of 10 held) opens a short.
+    let (status, body) =
+        post(json!([{"instrument": id("AAA"), "side": "SELL", "quantity": "100"}])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Flip: 15 of 10 held leaves AAA short 5.
+    let (status, body) =
+        post(json!([{"instrument": id("AAA"), "side": "SELL", "quantity": "15"}])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn risk_long_only_book_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = doc(dec!(1000));
+    d.accounts.retain(|a| a.id == "main");
+    d.accounts[0]
+        .positions
+        .retain(|p| p.position.instrument == id("AAA"));
+    FilePortfolioStore::new(dir.path())
+        .put("default", "core", 0, d, chrono::Utc::now())
+        .await
+        .unwrap();
+    let state = AppState::default().with_portfolios_dir(dir.path());
+    quote(&state, "AAA", dec!(109), dec!(111));
+    let app = api_router_with(state);
+    let (status, body) = call(&app, "GET", "/api/v2/portfolios/core/risk", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = data(&body);
+    assert_eq!(dec_of(&d["gross_exposure"]), dec!(1100));
+    assert_eq!(dec_of(&d["gross_equity"]), dec!(2100));
+    assert_eq!(dec_of(&d["equity"]), dec!(2100));
+    assert_eq!(dec_of(&d["hhi"]), Decimal::ONE);
+    assert_eq!(dec_of(&d["weights"][0]["weight"]), Decimal::ONE);
+    assert_eq!(d["short_instruments"], json!([]));
+    assert_eq!(d["cash_clamped"], false);
+}
+
+#[tokio::test]
 async fn impact_refusals() {
     let (app, _dir) = app_with_core((dec!(109), dec!(111))).await;
     let reason = |b: &Value| {
@@ -245,29 +325,10 @@ async fn impact_refusals() {
             .cloned()
             .unwrap_or(Value::Null)
     };
-    let short = json!({"trades": [{"instrument": id("BBB"), "side": "BUY", "quantity": "1"}]});
-    let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(short)).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(reason(&body), "short_impact_unsupported", "{body}");
-
     let nomark = json!({"trades": [{"instrument": id("ZZZ"), "side": "BUY", "quantity": "1"}]});
     let (status, body) = call(&app, "POST", "/api/v2/portfolios/core/impact", Some(nomark)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(reason(&body), "no_mark", "{body}");
-
-    // Selling past the long position would open a short: the long-only ledger refuses it
-    // (tantra-ledger/docs/gaps/0025-concentration-signed-books.md).
-    let oversell =
-        json!({"trades": [{"instrument": id("AAA"), "side": "SELL", "quantity": "100"}]});
-    let (status, body) = call(
-        &app,
-        "POST",
-        "/api/v2/portfolios/core/impact",
-        Some(oversell),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(reason(&body), "concentration_unavailable", "{body}");
 
     let (status, _) = call(
         &app,

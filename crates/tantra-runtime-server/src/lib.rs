@@ -120,7 +120,7 @@ pub use tantra_runtime_api::JournalWriter;
 pub use tantra_runtime_engine::exec::chat_portfolio::{
     CallerPortfolioReader, SessionBinding, SessionCallers,
 };
-pub use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, gross_book, held_book};
+pub use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, held_book, signed_book};
 pub use tantra_runtime_engine::portfolio::portfolio_risk_series::{
     MAX_RISK_HOLDINGS, RiskSeriesInput, annualized_return, compute_time_series_risk,
     sample_covariance,

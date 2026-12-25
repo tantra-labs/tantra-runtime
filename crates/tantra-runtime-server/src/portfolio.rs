@@ -47,7 +47,7 @@ use tracing::{debug, error};
 
 use crate::caller::Caller;
 use crate::market::{error, failure, success};
-use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, gross_book, held_book};
+use tantra_runtime_engine::portfolio::portfolio_risk::{HeldBook, held_book, signed_book};
 use tantra_runtime_engine::portfolio::portfolio_valuation::value_document;
 use tantra_runtime_persistence::portfolios::DEFAULT_PORTFOLIO_ID;
 
@@ -419,12 +419,13 @@ pub(crate) async fn live_snapshot(
 ) -> Result<(HeldBook, Classes, ConcentrationSnapshot), AllocationError> {
     let held = held_book(summary);
     let classes = classify(state, held.signed.keys().cloned().collect(), today).await;
-    let snapshot = conc::compute_concentration_snapshot(&gross_book(&held), &classes.ledger, None)?;
+    let snapshot =
+        conc::compute_signed_concentration_snapshot(&signed_book(&held), &classes.ledger, None)?;
     Ok((held, classes, snapshot))
 }
 
-/// `GET /portfolios/{id}/risk`: concentration of the live-marked book. Shorts weigh by gross
-/// exposure (workaround for `tantra-ledger/docs/gaps/0025-concentration-signed-books.md`).
+/// `GET /portfolios/{id}/risk`: concentration of the live-marked book. Weights are over gross
+/// exposure, so shorts weigh by `|value|` (the ledger's signed concentration math).
 pub(crate) async fn get_portfolio_risk(
     State(state): State<Arc<AppState>>,
     caller: Caller,
@@ -498,7 +499,7 @@ pub(crate) async fn get_portfolio_risk(
         portfolio_id: id,
         base_currency: held.currency,
         equity: summary.equity,
-        gross_equity: snapshot.total_equity.amount(),
+        gross_equity: snapshot.invested.amount() + held.cash.max(Decimal::ZERO),
         gross_exposure: snapshot.invested.amount(),
         hhi: snapshot.hhi,
         effective_n: snapshot.effective_n,
@@ -517,7 +518,7 @@ pub(crate) async fn get_portfolio_risk(
         unclassified_instruments: classes.unclassified,
         unmarked_instruments: summary.unmarked_instruments.clone(),
         excluded_accounts: summary.excluded_accounts.clone(),
-        cash_clamped: held.cash < Decimal::ZERO,
+        cash_clamped: false,
         time_series,
     })
 }
@@ -748,22 +749,6 @@ pub(crate) async fn post_portfolio_impact(
             json!({"reason": "no_mark", "instruments": unmarked}),
         );
     }
-    // Workaround for tantra-ledger/docs/gaps/0025-concentration-signed-books.md: the ledger's
-    // impact math is long-only, so a trade touching a short-held instrument is refused.
-    let shorted: BTreeSet<&InstrumentId> = trade_ids
-        .iter()
-        .copied()
-        .filter(|i| held.shorts.contains(*i))
-        .collect();
-    if !shorted.is_empty() {
-        return unprocessable(
-            "impact on a short-held instrument is unsupported \
-             (tantra-ledger/docs/gaps/0025-concentration-signed-books.md)"
-                .to_owned(),
-            json!({"reason": "short_impact_unsupported", "instruments": shorted}),
-        );
-    }
-
     let today = chrono::Utc::now().date_naive();
     let touched: BTreeSet<InstrumentId> = held
         .signed
@@ -778,12 +763,18 @@ pub(crate) async fn post_portfolio_impact(
         max_sector: limits.max_sector_weight.unwrap_or(Decimal::ONE),
         max_underlying: limits.max_underlying_derivative_exposure,
     };
-    let book: BookValuation = gross_book(&held);
-    let impact =
-        match conc::compute_impact_delta(&book, &trades, &classes.ledger, &ledger_limits, None) {
-            Ok(i) => i,
-            Err(err) => return concentration_unavailable(&err),
-        };
+    let book: BookValuation = signed_book(&held);
+    let impact = match conc::compute_signed_impact_delta(
+        &book,
+        &trades,
+        &classes.ledger,
+        &ledger_limits,
+        None,
+        true,
+    ) {
+        Ok(i) => i,
+        Err(err) => return concentration_unavailable(&err),
+    };
 
     let (mut gate_passed, mut gate_report, mut gate_refusal, mut gate_skipped) =
         (None, None, None, None);
@@ -838,7 +829,7 @@ pub(crate) async fn post_portfolio_impact(
         gate_refusal,
         gate_skipped,
         unclassified_instruments: unclassified,
-        cash_clamped: held.cash < Decimal::ZERO,
+        cash_clamped: false,
     })
 }
 
