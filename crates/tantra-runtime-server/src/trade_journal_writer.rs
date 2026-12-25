@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tantra_core::{AccountId, PositionSide};
+use tantra_core::AccountId;
 use tantra_ledger::performance::model::{ClosedTrade, JournalAccountId, TradeAnnotation};
 use tantra_runtime_api::{ClosedLotEntry, ClosedLotSink};
 use tantra_runtime_engine::exec::paper_exchange::owner_of_shared_account;
@@ -146,8 +146,7 @@ impl TradeJournalWriter {
         ClosedTrade {
             trade_id: self.trade_id(lot),
             instrument: lot.instrument.clone(),
-            // The shared ledger opens long lots only (gap 0058 d).
-            side: PositionSide::Long,
+            side: lot.side,
             quantity: lot.matched_quantity,
             entry_price: lot.entry_price,
             exit_price: lot.exit_price,

@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use tantra_core::{
-    AccountId, Exchange, FillReport, InstrumentId, Money, OrderSide, Price, Quantity,
+    AccountId, Exchange, FillReport, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity,
 };
 use tantra_runtime_api::{ClosedLotEntry, ClosedLotSink, SharedLedger};
 
@@ -114,4 +114,74 @@ fn the_sink_gets_each_closing_fill_once_with_no_ledger_lock_held() {
     );
     let seen: Vec<_> = calls.iter().flat_map(|(_, l)| l.clone()).collect();
     assert_eq!(seen, ledger.closed_lots(&account()));
+}
+
+#[test]
+fn a_buy_covering_a_short_closes_it_as_a_short_lot() {
+    let ledger = SharedLedger::new();
+    ledger.record_fill(&fill("s1", OrderSide::Sell, 100, 10, dec!(4), 0));
+    assert_eq!(ledger.open_lots(&account()).len(), 1);
+    assert!(ledger.closed_lots(&account()).is_empty());
+    ledger.record_fill(&fill("b1", OrderSide::Buy, 90, 10, dec!(6), 1));
+    let lots = ledger.closed_lots(&account());
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].side, PositionSide::Short);
+    assert_eq!(lots[0].realized_pnl, Money::inr(dec!(100)));
+    assert_eq!(lots[0].fees, Money::inr(dec!(10)));
+    assert_eq!((lots[0].opened_at, lots[0].matched_at), (at(0), at(1)));
+    assert!(ledger.open_lots(&account()).is_empty());
+}
+
+#[test]
+fn a_sell_past_the_longs_opens_a_short_with_its_fee_share() {
+    let ledger = SharedLedger::new();
+    ledger.record_fill(&fill("b1", OrderSide::Buy, 100, 5, dec!(0), 0));
+    ledger.record_fill(&fill("s1", OrderSide::Sell, 110, 8, dec!(8), 1));
+    let lots = ledger.closed_lots(&account());
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].side, PositionSide::Long);
+    assert_eq!(lots[0].matched_quantity.value(), dec!(5));
+    assert_eq!(lots[0].realized_pnl, Money::inr(dec!(50)));
+    assert_eq!(fees(&lots), [dec!(5)]);
+    assert_eq!(ledger.open_lots(&account()).len(), 1);
+
+    ledger.record_fill(&fill("b2", OrderSide::Buy, 100, 3, dec!(0), 2));
+    let lots = ledger.closed_lots(&account());
+    assert_eq!(lots.len(), 2);
+    assert_eq!(lots[1].side, PositionSide::Short);
+    assert_eq!(lots[1].realized_pnl, Money::inr(dec!(30)));
+    // The sell's remaining 3/8 of the fee.
+    assert_eq!(fees(&lots), [dec!(5), dec!(3)]);
+    assert!(ledger.open_lots(&account()).is_empty());
+}
+
+#[test]
+fn a_buy_past_the_shorts_opens_a_long() {
+    let ledger = SharedLedger::new();
+    ledger.record_fill(&fill("s1", OrderSide::Sell, 100, 4, dec!(0), 0));
+    ledger.record_fill(&fill("b1", OrderSide::Buy, 90, 6, dec!(6), 1));
+    let lots = ledger.closed_lots(&account());
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].side, PositionSide::Short);
+    assert_eq!(lots[0].matched_quantity.value(), dec!(4));
+    assert_eq!(fees(&lots), [dec!(4)]);
+    let open = ledger.open_lots(&account());
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].side, PositionSide::Long);
+    assert_eq!(open[0].remaining_quantity.value(), dec!(2));
+}
+
+#[test]
+fn the_sink_receives_short_entries() {
+    let ledger = SharedLedger::new();
+    let recorder = Arc::new(Recorder {
+        ledger: ledger.clone(),
+        calls: Mutex::default(),
+    });
+    let ledger = ledger.with_closed_lot_sink(recorder.clone());
+    ledger.record_fill(&fill("s1", OrderSide::Sell, 100, 10, dec!(0), 0));
+    ledger.record_fill(&fill("b1", OrderSide::Buy, 95, 10, dec!(0), 1));
+    let calls = recorder.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1[0].side, PositionSide::Short);
 }

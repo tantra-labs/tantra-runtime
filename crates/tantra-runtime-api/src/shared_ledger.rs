@@ -40,6 +40,10 @@ use tantra_ledger::{
 pub struct ClosedLotEntry {
     /// Instrument the lot was traded in.
     pub instrument: InstrumentId,
+    /// Side of the lot that was closed: `Long` for a sell closing a buy, `Short` for a buy
+    /// covering a short sale.
+    #[serde(default = "long_side")]
+    pub side: PositionSide,
     /// Tax-lot identifier.
     pub lot_id: String,
     /// Quantity matched away.
@@ -60,6 +64,10 @@ pub struct ClosedLotEntry {
     pub opened_at: DateTime<Utc>,
     /// The matched quantity's share of the opening and the closing fill's fees.
     pub fees: Money,
+}
+
+fn long_side() -> PositionSide {
+    PositionSide::Long
 }
 
 /// Receives closed lots as [`SharedLedger::record_fill`] matches them.
@@ -170,10 +178,11 @@ impl SharedLedger {
             .save_order(&order);
     }
 
-    /// Records one execution fill: a buy opens a new FIFO tax lot (Indian equity delivery
-    /// semantics), a sell matches the fill against the account's open FIFO lots and realizes
-    /// P&L into the matched-lot history, and the account's cash is adjusted by the fill's
-    /// notional. The account must exist (see [`SharedLedger::record_account`]).
+    /// Records one execution fill. The fill first closes the account's opposite-side FIFO lots
+    /// (a sell closes longs, a buy covers shorts), realizing P&L into the matched-lot history;
+    /// whatever it does not close opens a new lot on its own side (buy: long, sell: short), and
+    /// the fill's fee is shared between the closed and the opened parts. The account's cash is
+    /// adjusted by the fill's notional. The account must exist (see [`SharedLedger::record_account`]).
     pub fn record_fill(&self, fill: &FillReport) {
         let Some(account_id) = fill.account_id.as_deref().map(AccountId::new) else {
             return;
@@ -183,87 +192,90 @@ impl SharedLedger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut newly_closed = Vec::new();
-        match fill.side {
-            OrderSide::Buy => {
-                let lot = TaxLot {
-                    lot_id: format!("{}-lot", fill.fill_id).into(),
-                    account_id: account_id.clone(),
-                    instrument: fill.instrument.clone(),
-                    side: PositionSide::Long,
-                    entry_price: fill.price,
-                    quantity: fill.quantity,
-                    cost_basis: Money::notional(
-                        fill.price,
-                        fill.quantity,
-                        fill.instrument.exchange().currency(),
-                    ),
-                    remaining_quantity: fill.quantity,
-                    entry_date: fill.timestamp.date_naive(),
-                    created_at: fill.timestamp,
-                };
-                let _ = positions.save_lot(&account_id, &lot);
-                self.openings
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(
-                        (account_id.clone(), lot.lot_id.to_string()),
-                        LotOpening {
-                            opened_at: fill.timestamp,
-                            fees: FeePool::new(fill.quantity.value(), fill.fee.amount()),
-                        },
-                    );
-            }
-            OrderSide::Sell => {
-                let matched = positions.match_lots(fill).unwrap_or_default();
-                let mut openings = self.openings.lock().unwrap_or_else(PoisonError::into_inner);
-                // Shared over the whole fill: a part that closed no lot keeps its own share.
-                let mut exit_fees = FeePool::new(fill.quantity.value(), fill.fee.amount());
-                for m in matched {
-                    let quantity = m.matched_quantity.value();
-                    let key = (account_id.clone(), m.lot_id.to_string());
-                    let (opened_at, entry_fee) = match openings.get_mut(&key) {
-                        Some(opening) => {
-                            let fee = opening.fees.take(quantity);
-                            let opened_at = opening.opened_at;
-                            if opening.fees.quantity <= Decimal::ZERO {
-                                openings.remove(&key);
-                            }
-                            (opened_at, fee)
-                        }
-                        // A lot saved through `PositionRepository::save_lot` has no opening fill;
-                        // its holding period is all that is known.
-                        None => (
-                            fill.timestamp - chrono::Duration::days(m.holding_period_days),
-                            Decimal::ZERO,
-                        ),
-                    };
-                    newly_closed.push(ClosedLotEntry {
-                        instrument: fill.instrument.clone(),
-                        lot_id: key.1,
-                        matched_quantity: m.matched_quantity,
-                        entry_price: m.entry_price,
-                        exit_price: m.exit_price,
-                        fees: Money::new(
-                            entry_fee + exit_fees.take(quantity),
-                            m.realized_pnl.currency(),
-                        ),
-                        realized_pnl: m.realized_pnl,
-                        holding_period_days: m.holding_period_days,
-                        is_long_term: m.is_long_term,
-                        matched_at: fill.timestamp,
-                        opened_at,
-                    });
+        let (closed_side, opened_side) = match fill.side {
+            OrderSide::Sell => (PositionSide::Long, PositionSide::Short),
+            OrderSide::Buy => (PositionSide::Short, PositionSide::Long),
+        };
+        let matched = positions.match_lots(fill).unwrap_or_default();
+        let matched_total: Decimal = matched.iter().map(|m| m.matched_quantity.value()).sum();
+        let mut openings = self.openings.lock().unwrap_or_else(PoisonError::into_inner);
+        // Shared over the whole fill: the closed parts and the part that opens a lot each keep
+        // their own share.
+        let mut fill_fees = FeePool::new(fill.quantity.value(), fill.fee.amount());
+        for m in matched {
+            let quantity = m.matched_quantity.value();
+            let key = (account_id.clone(), m.lot_id.to_string());
+            let (opened_at, entry_fee) = match openings.get_mut(&key) {
+                Some(opening) => {
+                    let fee = opening.fees.take(quantity);
+                    let opened_at = opening.opened_at;
+                    if opening.fees.quantity <= Decimal::ZERO {
+                        openings.remove(&key);
+                    }
+                    (opened_at, fee)
                 }
-                drop(openings);
-                if !newly_closed.is_empty() {
-                    self.closed_lots
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .entry(account_id.clone())
-                        .or_default()
-                        .extend(newly_closed.iter().cloned());
-                }
-            }
+                // A lot saved through `PositionRepository::save_lot` has no opening fill;
+                // its holding period is all that is known.
+                None => (
+                    fill.timestamp - chrono::Duration::days(m.holding_period_days),
+                    Decimal::ZERO,
+                ),
+            };
+            newly_closed.push(ClosedLotEntry {
+                instrument: fill.instrument.clone(),
+                side: closed_side,
+                lot_id: key.1,
+                matched_quantity: m.matched_quantity,
+                entry_price: m.entry_price,
+                exit_price: m.exit_price,
+                fees: Money::new(
+                    entry_fee + fill_fees.take(quantity),
+                    m.realized_pnl.currency(),
+                ),
+                realized_pnl: m.realized_pnl,
+                holding_period_days: m.holding_period_days,
+                is_long_term: m.is_long_term,
+                matched_at: fill.timestamp,
+                opened_at,
+            });
+        }
+        let remainder = fill.quantity.value() - matched_total;
+        if remainder > Decimal::ZERO
+            && let Ok(remaining) = tantra_core::Quantity::try_new(remainder)
+        {
+            let lot = TaxLot {
+                lot_id: format!("{}-lot", fill.fill_id).into(),
+                account_id: account_id.clone(),
+                instrument: fill.instrument.clone(),
+                side: opened_side,
+                entry_price: fill.price,
+                quantity: remaining,
+                cost_basis: Money::notional(
+                    fill.price,
+                    remaining,
+                    fill.instrument.exchange().currency(),
+                ),
+                remaining_quantity: remaining,
+                entry_date: fill.timestamp.date_naive(),
+                created_at: fill.timestamp,
+            };
+            let _ = positions.save_lot(&account_id, &lot);
+            openings.insert(
+                (account_id.clone(), lot.lot_id.to_string()),
+                LotOpening {
+                    opened_at: fill.timestamp,
+                    fees: FeePool::new(remainder, fill_fees.take(remainder)),
+                },
+            );
+        }
+        drop(openings);
+        if !newly_closed.is_empty() {
+            self.closed_lots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(account_id.clone())
+                .or_default()
+                .extend(newly_closed.iter().cloned());
         }
         drop(positions);
         // Cash follows the fill's notional: a buy debits, a sell credits. The ledger row

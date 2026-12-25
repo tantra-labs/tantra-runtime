@@ -32,10 +32,10 @@
 
 ## Decisions (operator, 2026-12-25)
 
-- Open paper lots across a restart: rebuild them at start-up by replaying the stored fills (which keep their product). No open-lots table.
+- Open paper lots across a restart: paper fills were never stored one by one (only live fills reach `fills`, which is tied to the `orders` table; settled order-ledger rows keep no prices). Decided 2026-12-25: a bounded async writer saves each paper fill to its own table, and start-up replays them into `SharedLedger` before the journal sink is attached. Lots opened before that cannot be recovered.
 - Paper short sales: model them. A sell-to-open opens a short lot, a buy-to-cover closes it into the journal (reuse the signed lots of ledger 0029).
 - Trade-journal compare: `ClosedTrade` records the account it was booked to (from the fill), inside the stored trade payload (no migration needed); `compare` filters on it. Trades stored without it read as the caller's paper account.
-- Zero-price opening fill (free allotment): a corporate-action path books a zero-cost lot and a journal memo with no cash legs; the gain is taxed at sale. A zero price outside that path is still refused.
+- Zero-price opening fill (free allotment): a new `tantra_ledger::CorporateAction::Allotment { instrument, quantity, ex_date }`; the portfolio actor opens a zero-cost lot and position and records a corporate-action event with no journal transaction (the gain is taxed at sale). A fill at price zero stays refused, with an error that points to this path.
 
 ## How to close it
 

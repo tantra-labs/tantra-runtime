@@ -186,6 +186,23 @@ async fn a_closed_lot_becomes_a_trade_of_the_account_owner() {
 }
 
 #[tokio::test]
+async fn a_covered_short_becomes_a_short_trade() {
+    let repo = Scripted::new(vec![]);
+    let (ledger, writer) = wired(&repo, 100);
+    let acct = "rest-api:alice";
+    ledger.record_fill(&fill("F000001", acct, OrderSide::Sell, 10, at(5, 0)));
+    ledger.record_fill(&fill("F000002", acct, OrderSide::Buy, 10, at(6, 0)));
+    assert_eq!(writer.shutdown(LONG).await, 0);
+
+    let saved = repo.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    let trade = &saved[0].1;
+    assert_eq!(trade.side, tantra_core::PositionSide::Short);
+    // Sold at 110, covered at 100.
+    assert_eq!(trade.realized_pnl, Money::inr(dec!(100)));
+}
+
+#[tokio::test]
 async fn partial_closes_are_separate_trades_in_closing_order() {
     let repo = Scripted::new(vec![]);
     let (ledger, writer) = wired(&repo, 100);
