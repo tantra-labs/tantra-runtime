@@ -670,3 +670,40 @@ fn a_journaled_fill_carries_the_actor_base_currency() {
     assert_eq!(txs[0].currency(), tantra_core::Currency::Inr);
     assert_eq!(a.journal().currency(), tantra_core::Currency::Inr);
 }
+
+#[tokio::test]
+async fn a_dividend_in_another_currency_is_refused_before_anything_changes() {
+    let mut a = actor();
+    a.process_fill(&fill(1, OrderSide::Buy, 10, "100.00"))
+        .unwrap();
+    let before = a.process_fill(&later_fill(2)).unwrap().cash;
+    let usd = vec![CorporateAction::Dividend {
+        instrument: sym("RELIANCE"),
+        amount_per_share: Money::new(d("3"), tantra_core::Currency::Usd),
+        ex_date: ex_date(),
+        record_date: ex_date(),
+        payment_date: ex_date(),
+    }];
+    assert!(a.apply_corporate_actions(usd).await.is_err());
+    a.apply_actions_to_lots_now();
+    let after = a.process_fill(&later_fill(3)).unwrap().cash;
+    assert_eq!(after, before);
+    assert!(
+        a.journal()
+            .transactions()
+            .iter()
+            .all(|t| !t.id().starts_with("ca:"))
+    );
+    // The same dividend in INR still applies afterwards: nothing was marked applied.
+    let inr = vec![CorporateAction::Dividend {
+        instrument: sym("RELIANCE"),
+        amount_per_share: Money::inr(d("3")),
+        ex_date: ex_date(),
+        record_date: ex_date(),
+        payment_date: ex_date(),
+    }];
+    a.apply_corporate_actions(inr).await.unwrap();
+    a.apply_actions_to_lots_now();
+    let paid = a.process_fill(&later_fill(4)).unwrap().cash;
+    assert_eq!(paid.amount() - before.amount(), d("30"));
+}

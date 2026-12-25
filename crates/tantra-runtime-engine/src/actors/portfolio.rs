@@ -1048,6 +1048,22 @@ impl PortfolioActor {
         &mut self,
         actions: Vec<CorporateAction>,
     ) -> Result<(), PortfolioError> {
+        // A dividend in another currency would be refused by the journal only after its
+        // lots were marked applied, losing it; refuse the whole list before anything changes.
+        for action in &actions {
+            if let CorporateAction::Dividend {
+                amount_per_share, ..
+            } = action
+                && amount_per_share.currency() != self.book.base_currency
+            {
+                return Err(PortfolioError::LedgerError(format!(
+                    "dividend {} is in {:?}, the portfolio is in {:?}",
+                    action.action_id(),
+                    amount_per_share.currency(),
+                    self.book.base_currency
+                )));
+            }
+        }
         if self.events.is_none() {
             self.book.corporate_actions = actions;
             self.apply_actions_to_lots_now();
