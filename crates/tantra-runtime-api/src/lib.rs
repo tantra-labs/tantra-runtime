@@ -18,6 +18,7 @@ pub mod cache;
 pub mod capabilities;
 #[cfg(feature = "client")]
 pub mod client;
+pub mod client_ops;
 pub mod derivatives_lab;
 pub mod experimental_analysis;
 pub mod ingest;
@@ -144,7 +145,7 @@ pub use universes::{
 };
 pub use verify::{VerifyStrategyRequest, VerifyStrategyResponse, verify_strategy};
 pub use wire::{
-    API_VERSION, Access, ApiResponse, ApiVersion, ENDPOINTS, Endpoint, ErrorCode, ErrorDetail,
-    Event, HttpMethod, Message, ParamLocation, ResponseEnvelope, SCHEMA_VERSION, TradingState,
+    API_VERSION, Access, ApiResponse, ApiVersion, Endpoint, ErrorCode, ErrorDetail, Event,
+    HttpMethod, Message, ParamLocation, ResponseEnvelope, SCHEMA_VERSION, TradingState,
     WRITE_PATHS, write_endpoints,
 };

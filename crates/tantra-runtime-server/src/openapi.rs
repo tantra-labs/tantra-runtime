@@ -272,16 +272,7 @@ fn item_ops(item: &PathItem) -> [(&'static str, Option<&Operation>); 5] {
     ]
 }
 
-/// Converts the router's `:param` spelling to OpenAPI `{param}`.
-fn brace_path(path: &str) -> String {
-    path.split('/')
-        .map(|seg| match seg.strip_prefix(':') {
-            Some(name) => format!("{{{name}}}"),
-            None => seg.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
+pub use crate::route_table::brace_path;
 
 fn bearer_requirement(scopes: Vec<String>) -> SecurityRequirement {
     SecurityRequirement {
@@ -2204,12 +2195,23 @@ impl OpenApiDocument {
     }
 
     /// Build the document by walking the route registry: one operation per served route,
-    /// security taken from the route's scope, hand-written metadata used where it exists.
+    /// security taken from the route's scope, hand-written metadata used where it exists,
+    /// and route-attached [`crate::RouteMeta`] overrides applied on top.
     pub fn from_registry() -> Self {
         let mut doc = Self::hand_base();
-        let (hand_paths, hand_schemas) = Self::hand_written();
+        let (hand_paths, mut hand_schemas) = Self::hand_written();
         let (entries, _root) = crate::registry_parts();
         let mut paths: BTreeMap<String, PathItem> = BTreeMap::new();
+        let store_named_root = |schemas: &mut BTreeMap<String, Schema>, schema: &Schema| {
+            if let Schema::Object(obj) = schema
+                && let Some(meta) = obj.metadata.as_ref()
+                && let Some(title) = meta.title.as_ref()
+            {
+                schemas
+                    .entry(title.clone())
+                    .or_insert_with(|| schema.clone());
+            }
+        };
         for entry in &entries {
             let path = brace_path(entry.path);
             let hand = hand_paths.get(&path).and_then(|item| {
@@ -2219,6 +2221,48 @@ impl OpenApiDocument {
                     .and_then(|(_, op)| op.cloned())
             });
             let mut op = hand.unwrap_or_else(|| synthesize_operation(entry, &path));
+            if let Some(id) = entry.meta.operation_id {
+                op.operation_id = id.to_string();
+            }
+            if let Some(summary) = entry.meta.summary {
+                op.summary = summary.to_string();
+            }
+            if let Some(tag) = entry.meta.tag {
+                op.tags = vec![tag.to_string()];
+            }
+            if let Some(f) = entry.meta.request_schema {
+                let schema = f(&mut hand_schemas);
+                store_named_root(&mut hand_schemas, &schema);
+                op.request_body = Some(RequestBody {
+                    required: true,
+                    content: BTreeMap::from([(
+                        "application/json".to_string(),
+                        MediaType { schema },
+                    )]),
+                });
+            }
+            if let Some(f) = entry.meta.response_schema {
+                let schema = f(&mut hand_schemas);
+                store_named_root(&mut hand_schemas, &schema);
+                let description = entry.meta.response_description.unwrap_or("OK").to_string();
+                let content =
+                    BTreeMap::from([("application/json".to_string(), MediaType { schema })]);
+                match op.responses.get_mut("200") {
+                    Some(resp) => {
+                        resp.description = description;
+                        resp.content = content;
+                    }
+                    None => {
+                        op.responses.insert(
+                            "200".to_string(),
+                            Response {
+                                description,
+                                content,
+                            },
+                        );
+                    }
+                }
+            }
             op.security = match entry.scope {
                 RouteScope::Public => vec![],
                 RouteScope::Required(s) => vec![bearer_requirement(vec![s.to_string()])],

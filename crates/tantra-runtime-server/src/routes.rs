@@ -232,7 +232,14 @@ fn table() -> RouteTable {
         // by tantra-data's symbol-profile / calendar ingestion.
         .post_capped("/bars", ingest::post_bars, TRADE, BARS_BODY_BYTES)
         .get("/trading-state", trading_state::get_trading_state, ADMIN)
+        .with_response_schema::<ResponseEnvelope<tantra_runtime_api::TradingStateResponse>>(
+            "Current operator trading state",
+        )
         .put("/trading-state", trading_state::put_trading_state, ADMIN)
+        .with_request_schema::<tantra_runtime_api::TradingStateRequest>()
+        .with_response_schema::<ResponseEnvelope<tantra_runtime_api::TradingStateChange>>(
+            "Updated operator trading state",
+        )
         .get("/profile", profile::get_profile, AUTHED)
         .put("/profile", profile::put_profile, AUTHED)
         .get("/profile/layouts", profile::get_layouts, AUTHED)

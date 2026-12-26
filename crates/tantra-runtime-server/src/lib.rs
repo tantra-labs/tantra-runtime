@@ -112,7 +112,7 @@ pub use dispatch::{DispatchError, build_target, dispatch, dispatch_stream};
 pub use market::{ApiQuery, ApiQueryRejection, MAX_BAR_ROWS};
 pub use mcp_route::{MAX_MCP_SESSIONS_PER_CALLER, McpSessions};
 pub use orders::OrderLedger;
-pub use route_table::RouteEntry;
+pub use route_table::{RouteEntry, RouteMeta, SchemaRegisterFn, brace_path};
 pub use routes::{
     get_capabilities, get_health, get_orders, get_strategies, get_sweep_by_id,
     post_close_positions, post_orders, post_strategies, post_sweeps, post_verify_strategy,
@@ -574,26 +574,29 @@ pub async fn serve_with_config(
     result
 }
 
-/// Routes still answering 501 `not_implemented`.
-pub const NOT_IMPLEMENTED_ENDPOINTS: &[(&str, &str)] = &[];
-
-fn endpoint_key((method, path): &(&str, &str)) -> String {
-    format!("{method} {path}")
+/// `(METHOD, openapi_path)` for every `/api/v2` route in registration order,
+/// derived directly from the single route registry (`{param}` spelling).
+pub fn api_endpoints() -> Vec<(String, String)> {
+    let (v2, _root) = registry_parts();
+    v2.into_iter()
+        .map(|e| (e.method.to_owned(), openapi::brace_path(e.path)))
+        .collect()
 }
 
 /// The capability manifest: endpoints come from the registry, never a hand-kept list.
 pub(crate) fn capability_manifest() -> tantra_runtime_api::CapabilityManifest {
+    let (v2, _root) = registry_parts();
     tantra_runtime_api::CapabilityManifest {
         crates: vec![
             "tantra-runtime-api".to_string(),
             env!("CARGO_PKG_NAME").to_string(),
         ],
         market_packs: vec!["india".to_string(), "null".to_string()],
-        endpoints: tantra_runtime_api::ENDPOINTS
+        endpoints: v2
             .iter()
-            .map(endpoint_key)
+            .map(|e| format!("{} {}", e.method, openapi::brace_path(e.path)))
             .collect(),
-        not_implemented: NOT_IMPLEMENTED_ENDPOINTS.iter().map(endpoint_key).collect(),
+        not_implemented: Vec::new(),
         toolsets: vec!["strategies".to_string(), "indicators".to_string()],
         adapters: vec![],
         features: std::collections::BTreeMap::new(),

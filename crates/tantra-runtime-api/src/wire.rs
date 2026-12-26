@@ -452,66 +452,6 @@ impl<Q, B> Endpoint<Q, B> {
     }
 }
 
-/// The full endpoint registry: every canonical `METHOD /path` pair (relative to `/api/v2`)
-/// this API version serves, in registry order. The code generator walks it to emit OpenAPI
-/// `paths`.
-pub static ENDPOINTS: &[(&str, &str)] = &[
-    ("GET", "/health"),
-    ("GET", "/capabilities"),
-    ("GET", "/profile"),
-    ("PUT", "/profile"),
-    ("GET", "/profile/layouts"),
-    ("PUT", "/profile/layouts/{name}"),
-    ("GET", "/profile/modules"),
-    ("GET", "/instruments"),
-    ("GET", "/quotes"),
-    ("GET", "/bars/{id}"),
-    ("POST", "/bars"),
-    ("GET", "/depth/{id}"),
-    ("GET", "/studies/experimental-analysis/catalog"),
-    ("POST", "/studies/experimental-analysis/returns"),
-    ("POST", "/studies/experimental-analysis/intraday"),
-    ("POST", "/studies/experimental-analysis/correlation"),
-    ("POST", "/studies/experimental-analysis/options-overlay"),
-    ("POST", "/studies/experimental-analysis/forecast"),
-    ("POST", "/studies/experimental-analysis/events"),
-    ("POST", "/studies/experimental-analysis/outlier-news"),
-    ("POST", "/studies/strategy-loop/evaluate"),
-    ("POST", "/studies/strategy-loop/sweep"),
-    ("POST", "/studies/strategy-loop/recommend-hedge"),
-    ("GET", "/screener/scans"),
-    ("GET", "/strategies"),
-    ("POST", "/strategies"),
-    ("POST", "/strategies/verify"),
-    ("GET", "/backtests"),
-    ("POST", "/backtests"),
-    ("GET", "/backtests/{id}"),
-    ("GET", "/backtests/{id}/events"),
-    ("GET", "/sweeps"),
-    ("POST", "/sweeps"),
-    ("GET", "/sweeps/{id}"),
-    ("GET", "/orders"),
-    ("POST", "/orders"),
-    ("GET", "/orders/{id}"),
-    ("POST", "/orders/{id}/cancel"),
-    ("GET", "/orders/{id}/fills"),
-    ("POST", "/positions/close"),
-    ("GET", "/portfolio"),
-    ("GET", "/portfolio/accounts"),
-    ("GET", "/portfolio/positions"),
-    ("GET", "/portfolio/holdings"),
-    ("GET", "/portfolio/trades"),
-    ("GET", "/reports/equity-curve"),
-    ("GET", "/reports/concentration"),
-    ("GET", "/reports/wac"),
-    ("GET", "/reports/ledger"),
-    ("GET", "/reports/tax"),
-    ("GET", "/reports/fees"),
-    ("GET", "/reports/audit"),
-    ("GET", "/trading-state"),
-    ("PUT", "/trading-state"),
-];
-
 /// The routes that place or cancel orders or move the trading state, in
 /// registry order. They sit behind the approval queue and the trading-state
 /// gate in every transport.

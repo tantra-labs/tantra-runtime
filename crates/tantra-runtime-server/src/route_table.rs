@@ -8,17 +8,81 @@
 //! GET and DELETE routes carry no body cap; POST, PUT and PATCH routes always do
 //! ([`DEFAULT_BODY_BYTES`] unless the `*_capped` variant overrides it).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
 use axum::routing::{delete, get, patch, post, put};
+use schemars::schema::Schema;
 
 use crate::{AppState, RouteScope};
 
 /// Request-body cap applied to every POST, PUT and PATCH route unless overridden.
 pub(crate) const DEFAULT_BODY_BYTES: usize = 1024 * 1024;
+
+/// Hook that registers a type's JSON Schema (and nested definitions) into `components.schemas`
+/// and returns the root [`Schema`].
+pub type SchemaRegisterFn = fn(&mut BTreeMap<String, Schema>) -> Schema;
+
+/// Optional OpenAPI operation metadata attached directly to a [`RouteEntry`].
+#[derive(Clone, Copy, Default)]
+pub struct RouteMeta {
+    /// Explicit OpenAPI `operationId` override.
+    pub operation_id: Option<&'static str>,
+    /// Short operation summary override.
+    pub summary: Option<&'static str>,
+    /// Single OpenAPI tag override.
+    pub tag: Option<&'static str>,
+    /// Typed JSON request-body schema hook.
+    pub request_schema: Option<SchemaRegisterFn>,
+    /// Typed JSON `200` response schema hook.
+    pub response_schema: Option<SchemaRegisterFn>,
+    /// Description paired with [`Self::response_schema`].
+    pub response_description: Option<&'static str>,
+}
+
+impl std::fmt::Debug for RouteMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteMeta")
+            .field("operation_id", &self.operation_id)
+            .field("summary", &self.summary)
+            .field("tag", &self.tag)
+            .field("request_schema", &self.request_schema.is_some())
+            .field("response_schema", &self.response_schema.is_some())
+            .field("response_description", &self.response_description)
+            .finish()
+    }
+}
+
+/// Converts the router's `:param` segment spelling to OpenAPI `{param}`.
+pub fn brace_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| match seg.strip_prefix(':') {
+            Some(name) => format!("{{{name}}}"),
+            None => seg.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn register_schema_for<T: schemars::JsonSchema>(schemas: &mut BTreeMap<String, Schema>) -> Schema {
+    let root = schemars::schema_for!(T);
+    for (name, def) in root.definitions {
+        schemas.entry(name).or_insert(def);
+    }
+    let schema: Schema = root.schema.into();
+    if let Schema::Object(ref obj) = schema
+        && let Some(ref meta) = obj.metadata
+        && let Some(ref title) = meta.title
+    {
+        schemas
+            .entry(title.clone())
+            .or_insert_with(|| schema.clone());
+    }
+    schema
+}
 
 /// One registered route.
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +99,8 @@ pub struct RouteEntry {
     /// Whether the route is mounted at the server root (documentation UI) rather than under
     /// `/api/v2`.
     pub root: bool,
+    /// Optional OpenAPI metadata and typed schema hooks attached to this route.
+    pub meta: RouteMeta,
 }
 
 /// A router under construction plus the entries registered on it.
@@ -124,7 +190,52 @@ impl RouteTable {
             scope,
             body_limit,
             root: self.root,
+            meta: RouteMeta::default(),
         });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_op_id(mut self, id: &'static str) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.operation_id = Some(id);
+        }
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_summary(mut self, summary: &'static str) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.summary = Some(summary);
+        }
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_tag(mut self, tag: &'static str) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.tag = Some(tag);
+        }
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_request_schema<T: schemars::JsonSchema>(mut self) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.request_schema = Some(register_schema_for::<T>);
+        }
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_response_schema<T: schemars::JsonSchema>(
+        mut self,
+        description: &'static str,
+    ) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.response_schema = Some(register_schema_for::<T>);
+            last.meta.response_description = Some(description);
+        }
+        self
     }
 
     bodyless!(get, "GET", get);

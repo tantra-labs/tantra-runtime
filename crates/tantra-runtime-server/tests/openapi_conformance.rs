@@ -151,12 +151,33 @@ fn wire_schemas_are_registered() {
         "PortfolioRebalanceResponse",
         "RebalanceLegDto",
         "RebalanceTargetDto",
+        "TradingStateRequest",
+        "TradingStateResponse",
+        "TradingStateChange",
     ] {
         assert!(
             doc.components.schemas.contains_key(name),
             "missing component schema {name}"
         );
     }
+}
+
+#[test]
+fn put_trading_state_request_schema_exposes_override_limit_halt() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let req_schema = &doc["paths"]["/trading-state"]["put"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    let props = &req_schema["properties"];
+    assert!(
+        props.get("override_limit_halt").is_some(),
+        "PUT /trading-state requestBody schema missing override_limit_halt: {req_schema}"
+    );
+    assert!(
+        doc["components"]["schemas"]["TradingStateRequest"]["properties"]
+            .get("override_limit_halt")
+            .is_some(),
+        "components.schemas.TradingStateRequest missing override_limit_halt"
+    );
 }
 
 /// The checked-in static artifact matches the generated v2 document

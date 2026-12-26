@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::client_ops::ops;
 use crate::strategy_loop::{
     ExpiryHedgeRequest, ExpiryHedgeResponse, StrategyLoopRequest, StrategyLoopResponse,
     StrategySweepRequest, StrategySweepResponse,
@@ -28,19 +29,37 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Every `(METHOD, openapi path template)` the client calls, relative to `/api/v2`.
 pub const ROUTES: &[(&str, &str)] = &[
-    ("GET", "/bars/{id}"),
-    ("GET", "/screener/scans"),
-    ("POST", "/studies/strategy-loop/evaluate"),
-    ("POST", "/studies/strategy-loop/sweep"),
-    ("POST", "/studies/strategy-loop/recommend-hedge"),
-    ("GET", "/health"),
-    ("POST", "/backtests"),
-    ("GET", "/backtests/{id}"),
-    ("GET", "/research/dossiers"),
-    ("GET", "/research/dossiers/{id}"),
-    ("POST", "/research/dossiers/{id}/verify"),
-    ("GET", "/acp"),
-    ("GET", "/stream"),
+    (ops::GET_BARS.method, ops::GET_BARS.path),
+    (ops::GET_SCREENER_SCANS.method, ops::GET_SCREENER_SCANS.path),
+    (
+        ops::POST_STRATEGY_LOOP_EVALUATE.method,
+        ops::POST_STRATEGY_LOOP_EVALUATE.path,
+    ),
+    (
+        ops::POST_STRATEGY_LOOP_SWEEP.method,
+        ops::POST_STRATEGY_LOOP_SWEEP.path,
+    ),
+    (
+        ops::POST_STRATEGY_LOOP_RECOMMEND_HEDGE.method,
+        ops::POST_STRATEGY_LOOP_RECOMMEND_HEDGE.path,
+    ),
+    (ops::GET_HEALTH.method, ops::GET_HEALTH.path),
+    (ops::POST_BACKTESTS.method, ops::POST_BACKTESTS.path),
+    (ops::GET_BACKTEST_BY_ID.method, ops::GET_BACKTEST_BY_ID.path),
+    (
+        ops::GET_RESEARCH_DOSSIERS.method,
+        ops::GET_RESEARCH_DOSSIERS.path,
+    ),
+    (
+        ops::GET_RESEARCH_DOSSIERS_BY_ID.method,
+        ops::GET_RESEARCH_DOSSIERS_BY_ID.path,
+    ),
+    (
+        ops::POST_RESEARCH_DOSSIERS_BY_ID_VERIFY.method,
+        ops::POST_RESEARCH_DOSSIERS_BY_ID_VERIFY.path,
+    ),
+    (ops::GET_ACP.method, ops::GET_ACP.path),
+    (ops::GET_STREAM.method, ops::GET_STREAM.path),
 ];
 
 /// Failure of a runtime call.

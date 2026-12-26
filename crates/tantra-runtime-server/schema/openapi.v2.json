@@ -6776,11 +6776,47 @@
         "requestBody": null,
         "responses": {
           "200": {
-            "description": "Current trading state",
+            "description": "Current operator trading state",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "AnyValue"
+                  "title": "ResponseEnvelope_for_TradingStateResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/TradingStateResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -6807,18 +6843,81 @@
           "content": {
             "application/json": {
               "schema": {
-                "title": "AnyValue"
+                "title": "TradingStateRequest",
+                "description": "`PUT /trading-state` request body: the state the operator wants (ADR 0018 decision 7).\n\nSetting the current state again is a no-op. While a daily-loss or order-to-trade limit halt is in force, `active` and `reducing` answer 409 unless `override_limit_halt` is set. `reason` is free text for the operator log.",
+                "type": "object",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "override_limit_halt": {
+                    "description": "Lift a daily-loss or order-to-trade limit halt to reach `active` or `reducing`; without it such a request answers 409.",
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "description": "Why the state is changing; logged with the change, never interpreted.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "description": "The new trading state: `active`, `reducing` or `halted`.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/TradingState"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Updated trading state",
+            "description": "Updated operator trading state",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "AnyValue"
+                  "title": "ResponseEnvelope_for_TradingStateChange",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/TradingStateChange"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -14872,6 +14971,84 @@
           }
         }
       },
+      "ResponseEnvelope_for_TradingStateChange": {
+        "title": "ResponseEnvelope_for_TradingStateChange",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v1",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TradingStateChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
+      "ResponseEnvelope_for_TradingStateResponse": {
+        "title": "ResponseEnvelope_for_TradingStateResponse",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v1",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TradingStateResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
       "ReturnBucketRow": {
         "description": "One row of the 16-bucket or 10-bps return distribution table.",
         "type": "object",
@@ -19087,6 +19264,79 @@
             ]
           }
         ]
+      },
+      "TradingStateChange": {
+        "description": "`PUT /trading-state` response: the state now in force and the one it replaced.\n\n`previous == state` means the request changed nothing.",
+        "type": "object",
+        "required": [
+          "previous",
+          "state"
+        ],
+        "properties": {
+          "previous": {
+            "description": "The trading state before this request.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TradingState"
+              }
+            ]
+          },
+          "state": {
+            "description": "The trading state now in force.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TradingState"
+              }
+            ]
+          }
+        }
+      },
+      "TradingStateRequest": {
+        "title": "TradingStateRequest",
+        "description": "`PUT /trading-state` request body: the state the operator wants (ADR 0018 decision 7).\n\nSetting the current state again is a no-op. While a daily-loss or order-to-trade limit halt is in force, `active` and `reducing` answer 409 unless `override_limit_halt` is set. `reason` is free text for the operator log.",
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "override_limit_halt": {
+            "description": "Lift a daily-loss or order-to-trade limit halt to reach `active` or `reducing`; without it such a request answers 409.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Why the state is changing; logged with the change, never interpreted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "The new trading state: `active`, `reducing` or `halted`.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TradingState"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TradingStateResponse": {
+        "description": "`GET /trading-state` response: the operator trading state the write routes evaluate against.",
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "description": "The current trading state.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TradingState"
+              }
+            ]
+          }
+        }
       },
       "UniverseDetailResponse": {
         "title": "UniverseDetailResponse",

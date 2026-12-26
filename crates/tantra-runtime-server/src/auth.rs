@@ -364,8 +364,8 @@ fn path_matches(pattern: &str, path: &str) -> bool {
 /// The routes in `routes` (given as `(METHOD, path)` pairs) with no entry in the route
 /// registry.
 ///
-/// The drift guard asserts this is empty for [`tantra_runtime_api::ENDPOINTS`] and that a
-/// route added without a scope makes it non-empty, so a new endpoint cannot ship
+/// The drift guard asserts this is empty for [`crate::api_endpoints`] and [`crate::served_routes`]
+/// and that a route added without a scope makes it non-empty, so a new endpoint cannot ship
 /// as an accidental public route.
 pub fn unscoped_routes(routes: &[(&str, &str)]) -> Vec<String> {
     routes

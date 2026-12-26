@@ -5,16 +5,15 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use tantra_runtime_api::ENDPOINTS;
-use tantra_runtime_server::{api_router, route_registry, unscoped_routes};
+use tantra_runtime_server::{api_endpoints, api_router, route_registry, unscoped_routes};
 use tower::util::ServiceExt;
 
-/// `ENDPOINTS` spells paths relative to `/api/v2` (and with `{param}`); the router serves them
+/// `api_endpoints()` spells paths relative to `/api/v2` (with `{param}`); the router serves them
 /// under that prefix.
 fn endpoints_under_v2() -> Vec<(String, String)> {
-    ENDPOINTS
-        .iter()
-        .map(|(m, p)| ((*m).to_owned(), format!("/api/v2{p}")))
+    api_endpoints()
+        .into_iter()
+        .map(|(m, p)| (m, format!("/api/v2{p}")))
         .collect()
 }
 
