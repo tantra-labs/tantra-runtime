@@ -84,8 +84,14 @@ fn invalid_env_value_names_the_variable() {
 
 #[test]
 fn database_url_is_redacted_in_debug() {
-    let env = env_of(&[("TANTRA_DATABASE_URL", "postgres://u:hunter2@h/db")]).unwrap();
-    assert!(!format!("{env:?}").contains("hunter2"));
+    let env = env_of(&[
+        ("TANTRA_DATABASE_URL", "postgres://u:hunter2@h/db"),
+        ("TANTRA_DECISION_AUDIT_DB", "sqlite://secret_token_path.db"),
+    ])
+    .unwrap();
+    let dbg = format!("{env:?}");
+    assert!(!dbg.contains("hunter2"), "{dbg}");
+    assert!(!dbg.contains("secret_token_path"), "{dbg}");
 }
 
 #[test]
@@ -175,6 +181,7 @@ fn extras_env_fields_parse_and_flow_into_the_config() {
         ("TANTRA_LIBRARY_DATA_ROOT", "/lib"),
         ("TANTRA_JOBS_PATH", "/j.json"),
         ("TANTRA_REGIME_INSTRUMENT", "NSE:NIFTY"),
+        ("TANTRA_DECISION_AUDIT_DB", "/tmp/audit.db"),
     ])
     .unwrap();
     assert_eq!(env.library_mcp_args, vec!["--a", "b"]);
@@ -184,6 +191,8 @@ fn extras_env_fields_parse_and_flow_into_the_config() {
     assert_eq!(c.extras.library_data_root, Some(PathBuf::from("/lib")));
     assert_eq!(c.extras.jobs_path, Some(PathBuf::from("/j.json")));
     assert_eq!(c.extras.regime_instrument.as_deref(), Some("NSE:NIFTY"));
+    assert_eq!(c.extras.decision_audit_db.as_deref(), Some("/tmp/audit.db"));
+    assert!(!format!("{:?}", c.extras).contains("/tmp/audit.db"));
 
     let empty = env_of(&[
         ("TANTRA_LIBRARY_MCP_CMD", " "),

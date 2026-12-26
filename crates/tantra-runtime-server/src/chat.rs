@@ -46,8 +46,8 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use tantra_agent_chat::{
-    ChatAgent, ChatErrorView, InMemorySessionStore, SessionEvent, SessionSelector, TurnId,
-    TurnOutcome,
+    ChatAgent, ChatErrorView, CoordinationMode, InMemorySessionStore, SessionEvent,
+    SessionSelector, ToolOutcome, ToolSet, TurnId, TurnOutcome,
 };
 use tantra_agent_core::{RuntimeMode, SessionId, SessionScope, SessionStore};
 use tantra_agent_llm::{
@@ -59,6 +59,7 @@ use tantra_runtime_api::{ErrorCode, ErrorDetail};
 use crate::AppState;
 use crate::ToolRuntime;
 use crate::caller::Caller;
+use crate::specialists::{SpecialistRegistry, apply_specialists, load_specialists_from_paths};
 use tantra_runtime_engine::exec::chat_portfolio::SessionCallers;
 
 /// The set of LLM providers a chat session can route a turn to: the server default plus any
@@ -214,6 +215,8 @@ pub struct ChatRuntime {
     acp: Arc<AcpBridge>,
     /// The LLM-independent tool composition (also served on `/api/v2/mcp`, gap 0045 item 1).
     tools: Arc<ToolRuntime>,
+    /// Loaded specialist specifications and per-model coordination modes (`tantra-agent` gap 0025).
+    specialists: SpecialistRegistry,
 }
 
 /// Maximum concurrent ACP WebSocket connections.
@@ -229,16 +232,14 @@ pub(crate) struct AcpBridge {
 }
 
 impl AcpBridge {
-    fn new(
+    fn new_with_prompt(
+        system_prompt: String,
         tools: Arc<tantra_agent_chat::ToolSet>,
         store: Arc<dyn SessionStore>,
         catalog: Arc<dyn tantra_agent_acp::ModelCatalog>,
     ) -> Self {
         let host = tantra_agent_acp::AgentHost {
-            system_prompt: format!(
-                "{ACP_SYSTEM_PROMPT_BASE}\n\n{}",
-                tantra_agent_chat_tools::PRESENT_VIEW_GUIDANCE
-            ),
+            system_prompt,
             tools,
             store,
             catalog,
@@ -281,6 +282,30 @@ impl ChatRuntime {
         Arc::clone(&self.session_store)
     }
 
+    /// Returns the loaded [`SpecialistRegistry`] (`tantra-agent` gap 0025).
+    pub fn specialists(&self) -> &SpecialistRegistry {
+        &self.specialists
+    }
+
+    /// Resolves the per-model [`CoordinationMode`], effective system prompt, and [`ToolSet`]
+    /// for `model` against this runtime's [`SpecialistRegistry`] (`tantra-agent` gap 0025).
+    pub fn resolve_model_coordination(
+        &self,
+        model: &str,
+        base_prompt: &str,
+    ) -> Result<(CoordinationMode, String, ToolSet), LlmError> {
+        let provider = self.provider_for(Some(model))?;
+        let mut registry = self.tools.registry.clone();
+        Ok(apply_specialists(
+            &mut registry,
+            &self.specialists,
+            model,
+            provider,
+            Arc::clone(&self.session_store),
+            base_prompt,
+        ))
+    }
+
     /// Builds a [`ChatRuntime`] from an explicit provider registry with a presentation-only tool
     /// runtime and an in-memory session store. This is the injection point for tests and
     /// lightweight embedders; production uses [`ChatRuntime::from_config_with_tools`].
@@ -295,35 +320,76 @@ impl ChatRuntime {
         providers: LlmProviderRegistry,
         session_store: Arc<dyn SessionStore>,
     ) -> anyhow::Result<Self> {
-        let catalog: Arc<dyn tantra_agent_acp::ModelCatalog> =
-            Arc::new(tantra_agent_acp::StaticCatalog::new().with_model(
-                "default",
-                "Default",
-                providers.default(),
-            ));
-        Self::assemble(
+        Self::from_parts_with_specialists(
             Arc::new(ToolRuntime::presentation_only()),
             providers,
-            catalog,
             session_store,
+            SpecialistRegistry::default(),
         )
     }
 
-    /// Wires the chat agent and ACP host over an already-built [`ToolRuntime`].
-    fn assemble(
+    /// Builds a [`ChatRuntime`] over explicit `tools`, `providers`, `session_store`, and
+    /// `specialists` without requiring real network LLM providers (`tantra-agent` gap 0025).
+    pub fn from_parts_with_specialists(
+        tools: Arc<ToolRuntime>,
+        providers: LlmProviderRegistry,
+        session_store: Arc<dyn SessionStore>,
+        specialists: SpecialistRegistry,
+    ) -> anyhow::Result<Self> {
+        let mut static_catalog = tantra_agent_acp::StaticCatalog::new().with_model(
+            "default",
+            "Default",
+            providers.default(),
+        );
+        for model_id in providers.models() {
+            if let Ok(provider) = providers.resolve(Some(&model_id)) {
+                static_catalog = static_catalog.with_model(model_id.clone(), model_id, provider);
+            }
+        }
+        let catalog: Arc<dyn tantra_agent_acp::ModelCatalog> = Arc::new(static_catalog);
+        let default_model = providers.default_model().to_string();
+        Self::assemble_with_specialists(
+            tools,
+            providers,
+            catalog,
+            session_store,
+            &default_model,
+            specialists,
+        )
+    }
+
+    /// Wires the chat agent and ACP host over an already-built [`ToolRuntime`] and
+    /// [`SpecialistRegistry`].
+    fn assemble_with_specialists(
         tools: Arc<ToolRuntime>,
         providers: LlmProviderRegistry,
         catalog: Arc<dyn tantra_agent_acp::ModelCatalog>,
         session_store: Arc<dyn SessionStore>,
+        default_model_id: &str,
+        specialists: SpecialistRegistry,
     ) -> anyhow::Result<Self> {
-        let acp = Arc::new(AcpBridge::new(
-            Arc::new(tools.registry.snapshot()),
+        let mut chat_registry = tools.registry.clone();
+        let acp_base_prompt = format!(
+            "{ACP_SYSTEM_PROMPT_BASE}\n\n{}",
+            tantra_agent_chat_tools::PRESENT_VIEW_GUIDANCE
+        );
+        let (_mode, acp_prompt, effective_toolset) = apply_specialists(
+            &mut chat_registry,
+            &specialists,
+            default_model_id,
+            providers.default(),
+            Arc::clone(&session_store),
+            &acp_base_prompt,
+        );
+        let acp = Arc::new(AcpBridge::new_with_prompt(
+            acp_prompt,
+            Arc::new(effective_toolset),
             Arc::clone(&session_store),
             catalog,
         ));
         let agent = ChatAgent::builder(
             providers.default(),
-            tools.registry.clone(),
+            chat_registry,
             Arc::clone(&session_store),
         )
         .build()?;
@@ -333,6 +399,7 @@ impl ChatRuntime {
             session_store,
             acp,
             tools,
+            specialists,
         })
     }
 
@@ -364,9 +431,13 @@ impl ChatRuntime {
             .map_err(|e| anyhow::anyhow!("invalid LLM provider config: {e}"))?;
         let providers = LlmProviderRegistry::from_catalog(&catalog)
             .map_err(|e| anyhow::anyhow!("invalid LLM provider config: {e}"))?;
+        let specialists = load_specialists_from_paths(&loaded.sources)
+            .map_err(|e| anyhow::anyhow!("invalid specialist config: {e}"))?;
+        let default_model_id = catalog.default_model();
         tracing::info!(
-            default = %catalog.default_model(),
+            default = %default_model_id,
             models = catalog.models().len(),
+            specialists = specialists.specs.len(),
             "chat LLM providers loaded from {:?}",
             loaded.sources
         );
@@ -376,7 +447,15 @@ impl ChatRuntime {
             )),
             None => Arc::new(InMemorySessionStore::new()),
         };
-        Self::assemble(tools, providers, Arc::new(catalog), session_store).map(Some)
+        Self::assemble_with_specialists(
+            tools,
+            providers,
+            Arc::new(catalog),
+            session_store,
+            &default_model_id,
+            specialists,
+        )
+        .map(Some)
     }
 }
 
@@ -700,22 +779,46 @@ async fn handle_chat_socket(
     drop(bound);
 }
 
-/// Forwards a chat tool's `ToolProgress` to the caller's `/api/v2/stream` `research` channel
-/// (gap 0047 option b). Runtime-only: external MCP clients have no progress producer yet.
-fn publish_tool_progress(
+/// Forwards a chat tool's `ToolProgress` and `ToolFinished` lifecycle events to the caller's
+/// `/api/v2/stream` `research` channel (tantra-runtime gap 0047).
+pub fn publish_tool_progress(
     state: &AppState,
     caller_id: &str,
     session: Option<SessionId>,
     event: &SessionEvent,
 ) {
-    let SessionEvent::ToolProgress {
-        call_id,
-        message,
-        fraction,
-        ..
-    } = event
-    else {
-        return;
+    let (step, status, message, fraction) = match event {
+        SessionEvent::ToolProgress {
+            call_id,
+            message,
+            fraction,
+            ..
+        } => (
+            call_id.to_string(),
+            crate::dossiers::ResearchStepStatus::Running,
+            message.clone(),
+            *fraction,
+        ),
+        SessionEvent::ToolFinished {
+            call_id,
+            name,
+            outcome,
+            ..
+        } => match outcome {
+            ToolOutcome::Success => (
+                call_id.to_string(),
+                crate::dossiers::ResearchStepStatus::Completed,
+                format!("{name} completed"),
+                Some(tantra_core::rust_decimal::Decimal::ONE),
+            ),
+            ToolOutcome::Error(err) | ToolOutcome::Denied(err) => (
+                call_id.to_string(),
+                crate::dossiers::ResearchStepStatus::Failed,
+                err.clone(),
+                None,
+            ),
+        },
+        _ => return,
     };
     let Some(session) = session else { return };
     // No subscribers is fine.
@@ -724,10 +827,10 @@ fn publish_tool_progress(
         .send(crate::dossiers::ResearchStepProgress {
             owner: caller_id.to_owned(),
             session_id: session.to_string(),
-            step: call_id.to_string(),
-            status: crate::dossiers::ResearchStepStatus::Running,
-            message: message.clone(),
-            fraction: *fraction,
+            step,
+            status,
+            message,
+            fraction,
         });
 }
 

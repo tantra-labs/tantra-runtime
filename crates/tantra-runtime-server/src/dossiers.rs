@@ -8,6 +8,7 @@
 //! The stored dossier keeps the agent's claimed receipt unchanged. Backtest runs are not
 //! caller-scoped, so run ownership is reported unverifiable (gap 0049: receipt checks do not yet compare the run owner).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -208,10 +209,12 @@ fn rejection_response(r: ReceiptRejection) -> Response {
     }
 }
 
-/// Checks `receipt` against what the server can see; see the module docs for the policy.
+/// Checks `receipt` against what the server can see and session-attested `attested_data_refs`;
+/// see the module docs for the policy.
 pub(crate) async fn check_receipt(
     state: &AppState,
     receipt: &VerificationReceipt,
+    attested_data_refs: &[String],
 ) -> Result<DossierServerCheck, ReceiptRejection> {
     let mut checked = Vec::new();
     let mut unverifiable = Vec::new();
@@ -296,12 +299,15 @@ pub(crate) async fn check_receipt(
         }
     }
 
-    // Agent-checked refs cannot be attested yet: stand-in for
-    // tantra-runtime/docs/gaps/0049-attested-data-refs-on-dossier-sink.md.
+    let attested: HashSet<&str> = attested_data_refs.iter().map(String::as_str).collect();
     for id in receipt.data_ref_ids() {
-        unverifiable.push(format!(
-            "data_ref:{id} (agent-process store, not visible to the runtime)"
-        ));
+        if attested.contains(id.as_str()) {
+            checked.push(format!("data_ref:{id}"));
+        } else {
+            unverifiable.push(format!(
+                "data_ref:{id} (agent-process store, not visible to the runtime)"
+            ));
+        }
     }
 
     let claimed = receipt.status();
@@ -392,6 +398,7 @@ pub(crate) async fn store_dossier(
     state: &AppState,
     owner: &str,
     dossier: ResearchDossier,
+    attested_data_refs: &[String],
 ) -> Result<StoredDossier, StoreDossierError> {
     let Some(store) = state.dossiers.clone() else {
         return Err(StoreDossierError::NoStore);
@@ -407,7 +414,7 @@ pub(crate) async fn store_dossier(
         Ok(_) => {}
         Err(_) => return Err(StoreDossierError::Serialize),
     }
-    let check = check_receipt(state, dossier.receipt())
+    let check = check_receipt(state, dossier.receipt(), attested_data_refs)
         .await
         .map_err(StoreDossierError::Rejected)?;
     let stored = StoredDossier {
@@ -460,7 +467,7 @@ pub async fn verify_dossier(
         Ok(None) => return dossier_not_found(),
         Err(e) => return store_failure(e),
     };
-    let check = match check_receipt(&state, stored.dossier.receipt()).await {
+    let check = match check_receipt(&state, stored.dossier.receipt(), &[]).await {
         Ok(check) => check,
         Err(ReceiptRejection::VerificationFailed) => return verification_failed(),
         Err(rejection) => DossierServerCheck {
@@ -511,7 +518,7 @@ pub async fn post_dossier(
     caller: Caller,
     ApiJson(dossier): ApiJson<ResearchDossier>,
 ) -> Response {
-    match store_dossier(&state, &caller.0, dossier).await {
+    match store_dossier(&state, &caller.0, dossier, &[]).await {
         Ok(stored) => (StatusCode::CREATED, success(to_response(stored))).into_response(),
         Err(StoreDossierError::NoStore) => no_store(),
         Err(StoreDossierError::Rejected(r)) => rejection_response(r),

@@ -460,8 +460,8 @@ pub struct ServeConfig {
 }
 
 /// Registered optional settings that were once read straight from the environment:
-/// `TANTRA_LIBRARY_MCP_CMD`/`_ARGS`/`TANTRA_LIBRARY_DATA_ROOT`, `TANTRA_JOBS_PATH` and
-/// `TANTRA_REGIME_INSTRUMENT`. Filled by `serve_config::resolve`.
+/// `TANTRA_LIBRARY_MCP_CMD`/`_ARGS`/`TANTRA_LIBRARY_DATA_ROOT`, `TANTRA_JOBS_PATH`,
+/// `TANTRA_REGIME_INSTRUMENT`, and `TANTRA_DECISION_AUDIT_DB`. Filled by `serve_config::resolve`.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ServeExtrasConfig {
     /// Library MCP command; the subprocess is spawned only when set and non-blank.
@@ -474,6 +474,8 @@ pub struct ServeExtrasConfig {
     pub jobs_path: Option<PathBuf>,
     /// Instrument the chat snapshot tool derives its regime from.
     pub regime_instrument: Option<String>,
+    /// SQLite decision-audit database path or URL (`TANTRA_DECISION_AUDIT_DB`).
+    pub decision_audit_db: Option<String>,
 }
 
 impl std::fmt::Debug for ServeExtrasConfig {
@@ -487,6 +489,10 @@ impl std::fmt::Debug for ServeExtrasConfig {
             .field("library_data_root", &self.library_data_root)
             .field("jobs_path", &self.jobs_path)
             .field("regime_instrument", &self.regime_instrument)
+            .field(
+                "decision_audit_db",
+                &self.decision_audit_db.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -645,13 +651,20 @@ pub struct PreparedServer {
 pub async fn prepare_server(config: &ServeConfig) -> Result<PreparedServer> {
     let env = crate::serve_config::ServeEnv::from_env()?;
     // A hand-built `ServeConfig::new` (tantra-ui) has not been through `resolve`; fold the
-    // environment in for the bind override. Removed once tantra-ui uses `resolve` (gap 0026).
+    // environment in for the bind override and decision-audit store. Removed once tantra-ui
+    // uses `resolve` (gap 0026).
     let folded;
-    let config = if !config.allow_insecure_bind && env.allow_insecure_bind == Some(true) {
-        folded = ServeConfig {
-            allow_insecure_bind: true,
-            ..config.clone()
-        };
+    let needs_fold = (!config.allow_insecure_bind && env.allow_insecure_bind == Some(true))
+        || (config.extras.decision_audit_db.is_none() && env.decision_audit_db.is_some());
+    let config = if needs_fold {
+        let mut c = config.clone();
+        if !c.allow_insecure_bind && env.allow_insecure_bind == Some(true) {
+            c.allow_insecure_bind = true;
+        }
+        if c.extras.decision_audit_db.is_none() {
+            c.extras.decision_audit_db = env.decision_audit_db.clone();
+        }
+        folded = c;
         &folded
     } else {
         config
@@ -983,6 +996,17 @@ pub async fn prepare_server_with_database(
     // The tool runtime (chat tools + MCP server) is LLM-independent and always built so
     // `/api/v2/mcp` works without a provider (gap 0045 item 1). Price-alert tools write the
     // caller's profile document, so the profiles store must already be configured.
+    let decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>> =
+        match config.extras.decision_audit_db.as_deref() {
+            Some(raw) => {
+                let url = crate::trader_loop::normalize_sqlite_url(raw);
+                let store = tantra_agent_replay::SqliteDecisionAuditStore::connect(&url)
+                    .await
+                    .context("connecting to TANTRA_DECISION_AUDIT_DB")?;
+                Some(Arc::new(store))
+            }
+            None => None,
+        };
     let profiles = state
         .profiles
         .clone()
@@ -1003,6 +1027,7 @@ pub async fn prepare_server_with_database(
             crate::tool_runtime::ToolRuntimeSettings {
                 regime_instrument: config.extras.regime_instrument.clone(),
                 jobs_path: config.extras.jobs_path.clone(),
+                decision_audit_reader,
             },
         )
         .context("configuring tool runtime")?,

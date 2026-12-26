@@ -3,13 +3,29 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 /// Resolved start-up settings the tool runtime needs beyond the shared ports
-/// (`TANTRA_REGIME_INSTRUMENT`, `TANTRA_JOBS_PATH`), supplied by `serve_config::resolve`.
-#[derive(Debug, Clone, Default)]
+/// (`TANTRA_REGIME_INSTRUMENT`, `TANTRA_JOBS_PATH`, `TANTRA_DECISION_AUDIT_DB`),
+/// supplied by `serve_config::resolve`.
+#[derive(Clone, Default)]
 pub struct ToolRuntimeSettings {
     /// Instrument the snapshot tool derives its regime from.
     pub regime_instrument: Option<String>,
     /// File job registry path (used when no database is configured).
     pub jobs_path: Option<std::path::PathBuf>,
+    /// Optional decision-audit reader backing MCP `explain_decision` (`tantra-agent` gap 0021).
+    pub decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>>,
+}
+
+impl std::fmt::Debug for ToolRuntimeSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRuntimeSettings")
+            .field("regime_instrument", &self.regime_instrument)
+            .field("jobs_path", &self.jobs_path)
+            .field(
+                "decision_audit_reader",
+                &self.decision_audit_reader.as_ref().map(|_| "<configured>"),
+            )
+            .finish()
+    }
 }
 
 use tantra_agent_chat::ToolRegistry;
@@ -62,11 +78,24 @@ impl ToolRuntime {
     /// A tool runtime carrying only the presentation tools plus the MCP quant tools; the
     /// injection point for tests and lightweight embedders.
     pub fn presentation_only() -> Self {
+        Self::presentation_only_with_decision_audit(None)
+    }
+
+    /// Same as [`Self::presentation_only`], optionally attaching a
+    /// [`tantra_agent_replay::DecisionAuditReader`] for MCP `explain_decision`.
+    pub fn presentation_only_with_decision_audit(
+        decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>>,
+    ) -> Self {
         let mut registry = ToolRegistry::new();
         tantra_agent_chat_tools::catalog::register_presentation_tools(&mut registry);
         let loop_cell: Arc<OnceLock<Weak<AppState>>> = Arc::new(OnceLock::new());
         let session_callers = Arc::new(SessionCallers::new());
-        let mcp = Self::build_mcp(&mut registry, &loop_cell, &session_callers);
+        let mcp = Self::build_mcp(
+            &mut registry,
+            &loop_cell,
+            &session_callers,
+            decision_audit_reader,
+        );
         Self {
             registry,
             mcp,
@@ -76,6 +105,11 @@ impl ToolRuntime {
         }
     }
 
+    /// Returns the shared [`tantra_agent_mcp::McpServer`] serving `/api/v2/mcp`.
+    pub fn mcp(&self) -> Arc<tantra_agent_mcp::McpServer> {
+        Arc::clone(&self.mcp)
+    }
+
     /// One MCP server over the same catalog the chat/ACP host uses (tantra-agent plan 0022;
     /// runtime plan 0014 B3): read-only chat tools are exposed to MCP, the MCP quant tools are
     /// mounted back into `registry`, and the real engines / dossier store come from this root.
@@ -83,30 +117,39 @@ impl ToolRuntime {
         registry: &mut ToolRegistry,
         loop_cell: &Arc<OnceLock<Weak<AppState>>>,
         session_callers: &Arc<SessionCallers>,
+        decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>>,
     ) -> Arc<tantra_agent_mcp::McpServer> {
-        let mcp = Arc::new(
-            tantra_agent_mcp::McpServer::new()
-                .with_allocation_engine(Arc::new(
-                    tantra_runtime_engine::runtime::quant_adapters::LedgerAllocationEngine,
-                ))
-                .with_option_pricing(Arc::new(
-                    tantra_runtime_engine::runtime::quant_adapters::BlackScholesPricing,
-                ))
-                .with_dossier_sink(Arc::new(crate::dossier_sink::RuntimeDossierSink::new(
+        let mut server = tantra_agent_mcp::McpServer::new()
+            .with_allocation_engine(Arc::new(
+                tantra_runtime_engine::runtime::quant_adapters::LedgerAllocationEngine,
+            ))
+            .with_option_pricing(Arc::new(
+                tantra_runtime_engine::runtime::quant_adapters::BlackScholesPricing,
+            ))
+            .with_dossier_sink(Arc::new(crate::dossier_sink::RuntimeDossierSink::new(
+                Arc::clone(loop_cell),
+                Arc::clone(session_callers),
+            )))
+            .with_research_progress_sink(Arc::new(
+                crate::dossier_sink::RuntimeResearchProgressSink::new(
                     Arc::clone(loop_cell),
                     Arc::clone(session_callers),
-                )))
-                .with_library_port(Arc::new(crate::mcp_ports::RuntimeLibraryPort::new(
-                    Arc::clone(loop_cell),
-                )))
-                .with_run_job_port(Arc::new(crate::mcp_ports::RuntimeRunJobPort::new(
-                    Arc::clone(loop_cell),
-                )))
-                .with_loop_port(Arc::new(
-                    crate::strategy_loop::RuntimeStrategyLoopPort::new(Arc::clone(loop_cell)),
-                ))
-                .with_chat_tools(registry.snapshot()),
-        );
+                ),
+            ))
+            .with_library_port(Arc::new(crate::mcp_ports::RuntimeLibraryPort::new(
+                Arc::clone(loop_cell),
+            )))
+            .with_run_job_port(Arc::new(crate::mcp_ports::RuntimeRunJobPort::new(
+                Arc::clone(loop_cell),
+            )))
+            .with_loop_port(Arc::new(
+                crate::strategy_loop::RuntimeStrategyLoopPort::new(Arc::clone(loop_cell)),
+            ))
+            .with_chat_tools(registry.snapshot());
+        if let Some(reader) = decision_audit_reader {
+            server = server.with_decision_audit_reader(reader);
+        }
+        let mcp = Arc::new(server);
         tantra_agent_mcp::register_quant_chat_tools(registry, Arc::clone(&mcp));
         mcp
     }
@@ -369,7 +412,12 @@ impl ToolRuntime {
         // Inline `present_view` tool (agent plan 0019 Phase 2); also served on `/ws/chat`.
         tantra_agent_chat_tools::catalog::register_presentation_tools(&mut registry);
 
-        let mcp = Self::build_mcp(&mut registry, &loop_cell, &session_callers);
+        let mcp = Self::build_mcp(
+            &mut registry,
+            &loop_cell,
+            &session_callers,
+            settings.decision_audit_reader,
+        );
         Ok(Self {
             registry,
             mcp,

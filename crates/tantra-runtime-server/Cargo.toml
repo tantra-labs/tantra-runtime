@@ -39,6 +39,8 @@ tantra-agent-core.workspace = true
 tantra-agent-llm.workspace = true
 tantra-agent-chat-tools.workspace = true
 tantra-agent-mcp = { workspace = true, features = ["server"] }
+tantra-agent-replay.workspace = true
+tantra-agent-trader-loop.workspace = true
 tantra-ledger.workspace = true
 tantra-runtime-persistence.workspace = true
 serde.workspace = true

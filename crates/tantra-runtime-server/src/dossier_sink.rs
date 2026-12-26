@@ -5,15 +5,22 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use tantra_agent_core::{DossierSinkError, DossierSinkPort, PublishedDossier, SessionId};
+use tantra_agent_core::{
+    DossierSinkError, DossierSinkPort, PublishedDossier, ResearchProgressEvent,
+    ResearchProgressSink, SessionId,
+};
 use tantra_research::{DossierId, ResearchDossier};
 use tantra_runtime_persistence::dossiers::DossierError;
 
 use crate::AppState;
-use crate::dossiers::{ReceiptRejection, StoreDossierError, rejection_message, store_dossier};
+use crate::dossiers::{
+    ReceiptRejection, ResearchStepProgress, ResearchStepStatus, StoreDossierError,
+    rejection_message, store_dossier,
+};
 use tantra_runtime_engine::exec::chat_portfolio::SessionCallers;
 
 const GAP_REF: &str = "tantra-runtime/docs/gaps/0041";
+const PROGRESS_GAP_REF: &str = "tantra-runtime/docs/gaps/0047";
 
 /// Stores published dossiers in the runtime's caller-scoped dossier store.
 pub struct RuntimeDossierSink {
@@ -69,10 +76,11 @@ impl DossierSinkPort for RuntimeDossierSink {
         &self,
         session: Option<SessionId>,
         dossier: ResearchDossier,
+        attested_data_refs: &[String],
     ) -> Result<PublishedDossier, DossierSinkError> {
         let owner = self.owner(session).await?;
         let state = self.state()?;
-        match store_dossier(&state, &owner, dossier).await {
+        match store_dossier(&state, &owner, dossier, attested_data_refs).await {
             Ok(stored) => Ok(PublishedDossier {
                 dossier_id: stored.dossier.dossier_id(),
                 claimed_status: stored.dossier.receipt().status(),
@@ -117,5 +125,79 @@ impl DossierSinkPort for RuntimeDossierSink {
             ))),
             Err(e) => Err(DossierSinkError::Storage(e.to_string())),
         }
+    }
+}
+
+/// Forwards MCP `report_research_step` notifications to the caller's `/api/v2/stream`
+/// `research` channel (tantra-runtime gap 0047).
+pub struct RuntimeResearchProgressSink {
+    state: Arc<OnceLock<Weak<AppState>>>,
+    callers: Arc<SessionCallers>,
+}
+
+impl RuntimeResearchProgressSink {
+    /// A progress sink over a late-bound state cell.
+    pub fn new(state: Arc<OnceLock<Weak<AppState>>>, callers: Arc<SessionCallers>) -> Self {
+        Self { state, callers }
+    }
+
+    /// A progress sink bound to `state` immediately.
+    pub fn for_state(state: &Arc<AppState>, callers: Arc<SessionCallers>) -> Self {
+        let cell = Arc::new(OnceLock::new());
+        let _ = cell.set(Arc::downgrade(state));
+        Self::new(cell, callers)
+    }
+
+    async fn owner(&self, session: Option<SessionId>) -> Result<String, DossierSinkError> {
+        let msg = "research progress reporting needs a chat or MCP session bound to a caller";
+        let Some(session) = session else {
+            return Err(DossierSinkError::Invalid(msg.to_owned()));
+        };
+        self.callers
+            .caller_of(session)
+            .await
+            .ok_or_else(|| DossierSinkError::Invalid(msg.to_owned()))
+    }
+
+    fn state(&self) -> Result<Arc<AppState>, DossierSinkError> {
+        self.state
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or(DossierSinkError::Unavailable {
+                capability: "runtime_state",
+                gap_ref: PROGRESS_GAP_REF,
+            })
+    }
+}
+
+#[async_trait::async_trait]
+impl ResearchProgressSink for RuntimeResearchProgressSink {
+    async fn report_progress(
+        &self,
+        session: Option<SessionId>,
+        event: ResearchProgressEvent,
+    ) -> Result<(), DossierSinkError> {
+        let owner = self.owner(session).await?;
+        let Some(session) = session else {
+            return Err(DossierSinkError::Invalid(
+                "research progress reporting needs a session".to_owned(),
+            ));
+        };
+        let state = self.state()?;
+        let status = match event.status {
+            tantra_agent_core::ResearchStepStatus::Running => ResearchStepStatus::Running,
+            tantra_agent_core::ResearchStepStatus::Completed => ResearchStepStatus::Completed,
+            tantra_agent_core::ResearchStepStatus::Failed => ResearchStepStatus::Failed,
+        };
+        // No active WebSocket subscribers is fine.
+        let _ = state.research_progress.send(ResearchStepProgress {
+            owner,
+            session_id: session.to_string(),
+            step: event.step,
+            status,
+            message: event.message,
+            fraction: event.fraction,
+        });
+        Ok(())
     }
 }

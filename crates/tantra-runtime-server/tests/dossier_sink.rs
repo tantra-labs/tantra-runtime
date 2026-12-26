@@ -53,7 +53,7 @@ async fn publish_stores_for_session_caller_and_broadcasts() {
     let (state, _callers, sink, s) = setup(&dir).await;
     let mut rx = state.dossier_events.subscribe();
     let out = sink
-        .publish_dossier(Some(s), dossier(1, json!({"data_ref_ids": ["r1"]})))
+        .publish_dossier(Some(s), dossier(1, json!({"data_ref_ids": ["r1"]})), &[])
         .await
         .unwrap();
     assert_eq!(out.claimed_status, VerificationStatus::Verified);
@@ -71,11 +71,11 @@ async fn publish_without_bound_session_is_invalid() {
     let (_state, _callers, sink, _s) = setup(&dir).await;
     let d = dossier(2, json!({"data_ref_ids": ["r1"]}));
     assert!(matches!(
-        sink.publish_dossier(None, d.clone()).await,
+        sink.publish_dossier(None, d.clone(), &[]).await,
         Err(DossierSinkError::Invalid(_))
     ));
     assert!(matches!(
-        sink.publish_dossier(Some(SessionId::new()), d).await,
+        sink.publish_dossier(Some(SessionId::new()), d, &[]).await,
         Err(DossierSinkError::Invalid(_))
     ));
 }
@@ -98,7 +98,7 @@ async fn unknown_lakehouse_commit_is_unbacked_claim() {
         json!({"data_ref_ids": ["r"], "lakehouse_commit_sha": "a".repeat(64)}),
     );
     assert!(matches!(
-        sink.publish_dossier(Some(s), d).await,
+        sink.publish_dossier(Some(s), d, &[]).await,
         Err(DossierSinkError::UnbackedClaim(_))
     ));
 }
@@ -109,7 +109,7 @@ async fn get_round_trips_and_is_caller_scoped() {
     let (_state, callers, sink, s) = setup(&dir).await;
     let d = dossier(5, json!({"data_ref_ids": ["r1"]}));
     let id = d.dossier_id();
-    sink.publish_dossier(Some(s), d).await.unwrap();
+    sink.publish_dossier(Some(s), d, &[]).await.unwrap();
     let got = sink.get_dossier(Some(s), id).await.unwrap();
     assert_eq!(got.dossier_id(), id);
     let s2 = SessionId::new();
@@ -127,7 +127,7 @@ async fn unset_state_cell_is_unavailable() {
     callers.register(s, "alice").await;
     let sink = RuntimeDossierSink::new(Arc::new(OnceLock::new()), callers);
     let r = sink
-        .publish_dossier(Some(s), dossier(6, json!({"data_ref_ids": ["r"]})))
+        .publish_dossier(Some(s), dossier(6, json!({"data_ref_ids": ["r"]})), &[])
         .await;
     assert!(matches!(
         r,
@@ -146,7 +146,7 @@ async fn missing_store_is_unavailable() {
     callers.register(s, "alice").await;
     let sink = RuntimeDossierSink::for_state(&state, callers);
     let r = sink
-        .publish_dossier(Some(s), dossier(7, json!({"data_ref_ids": ["r"]})))
+        .publish_dossier(Some(s), dossier(7, json!({"data_ref_ids": ["r"]})), &[])
         .await;
     assert!(matches!(
         r,

@@ -32,6 +32,8 @@ pub const LIBRARY_DATA_ROOT_ENV: &str = "TANTRA_LIBRARY_DATA_ROOT";
 pub const JOBS_PATH_ENV: &str = "TANTRA_JOBS_PATH";
 /// Environment variable naming the regime instrument.
 pub const REGIME_INSTRUMENT_ENV: &str = "TANTRA_REGIME_INSTRUMENT";
+/// Environment variable naming the SQLite decision-audit database path or URL.
+pub const DECISION_AUDIT_DB_ENV: &str = "TANTRA_DECISION_AUDIT_DB";
 
 /// Failure while loading or resolving the server configuration.
 #[derive(Debug, thiserror::Error)]
@@ -331,6 +333,8 @@ pub struct ServeEnv {
     pub jobs_path: Option<PathBuf>,
     /// `TANTRA_REGIME_INSTRUMENT`.
     pub regime_instrument: Option<String>,
+    /// `TANTRA_DECISION_AUDIT_DB`.
+    pub decision_audit_db: Option<String>,
     /// `TANTRA_HOME`: when set, the run-state dirs default to `<home>/state/<name>`
     /// (a relative home is made absolute against the current dir at resolve time).
     pub home: Option<PathBuf>,
@@ -352,6 +356,10 @@ impl std::fmt::Debug for ServeEnv {
             .field("library_data_root", &self.library_data_root)
             .field("jobs_path", &self.jobs_path)
             .field("regime_instrument", &self.regime_instrument)
+            .field(
+                "decision_audit_db",
+                &self.decision_audit_db.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("home", &self.home)
             .finish()
     }
@@ -394,6 +402,7 @@ impl ServeEnv {
             library_data_root: get(LIBRARY_DATA_ROOT_ENV).map(PathBuf::from),
             jobs_path: get(JOBS_PATH_ENV).map(PathBuf::from),
             regime_instrument: get(REGIME_INSTRUMENT_ENV),
+            decision_audit_db: get(DECISION_AUDIT_DB_ENV),
             home: get("TANTRA_HOME").map(PathBuf::from),
         })
     }
@@ -640,6 +649,7 @@ pub fn resolve(
         library_data_root: env.library_data_root.clone(),
         jobs_path: env.jobs_path.clone(),
         regime_instrument: env.regime_instrument.clone(),
+        decision_audit_db: env.decision_audit_db.clone(),
     };
     let fl = file.limits.unwrap_or_default();
     let lim = &mut c.limits;
