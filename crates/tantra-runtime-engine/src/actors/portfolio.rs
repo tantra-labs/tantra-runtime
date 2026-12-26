@@ -438,11 +438,6 @@ impl Book {
         if self.corporate_actions.is_empty() {
             return Ok(());
         }
-        if !archived && self.journal_full() {
-            return Err(PortfolioError::JournalFull {
-                limit: self.journal_capacity,
-            });
-        }
         let mut actions = self.corporate_actions.clone();
         actions.sort_by_key(CorporateAction::ex_date);
         let names: Vec<String> = self.portfolio.accounts.keys().cloned().collect();
@@ -476,6 +471,21 @@ impl Book {
                 continue;
             }
             for name in &names {
+                let id = format!("ca:{}:{name}", action.action_id());
+                let already_journaled =
+                    self.rolled_ids.contains(&id) || self.journaled_ids.contains(&id);
+                // Check journal capacity before mutating account state for a dividend so a
+                // full journal leaves both cash and applied-action tracking untouched.
+                if !archived
+                    && !already_journaled
+                    && matches!(action, CorporateAction::Dividend { .. })
+                    && action.ex_date() <= as_of
+                    && self.journal_full()
+                {
+                    return Err(PortfolioError::JournalFull {
+                        limit: self.journal_capacity,
+                    });
+                }
                 let Some(account) = self.portfolio.accounts.get_mut(name) else {
                     continue;
                 };
@@ -487,8 +497,7 @@ impl Book {
                 // Cash changes only once the journal step has succeeded, so a refused
                 // entry (another currency, duplicate, full journal) leaves the account as it was.
                 let new_cash = account.cash.checked_add(dividend)?;
-                let id = format!("ca:{}:{name}", action.action_id());
-                if self.rolled_ids.contains(&id) || self.journaled_ids.contains(&id) {
+                if already_journaled {
                     account.cash = new_cash;
                     continue;
                 }
@@ -507,6 +516,11 @@ impl Book {
                 if archived {
                     self.record_rolled(id);
                 } else {
+                    if self.journal_full() {
+                        return Err(PortfolioError::JournalFull {
+                            limit: self.journal_capacity,
+                        });
+                    }
                     self.journal.post(tx).map_err(|e| match e {
                         LedgerError::DuplicateEntry(_) => PortfolioError::DuplicateFill(id.clone()),
                         LedgerError::CapacityExceeded { limit } => {
@@ -817,16 +831,22 @@ impl PortfolioActor {
     }
 
     /// Apply the stored corporate actions to the lots as of today's IST date by the actor's
-    /// clock; without a clock, as of the latest fill's IST date. A failure is logged and the
-    /// next call (the day-end rollover) retries: the ledger applies each action once.
-    pub fn apply_actions_to_lots_now(&mut self) {
+    /// clock; without a clock, as of the latest fill's IST date.
+    pub fn try_apply_actions_to_lots_now(&mut self) -> Result<(), PortfolioError> {
         let as_of = self
             .loss_reporter
             .as_ref()
             .map(|(r, _)| r.today())
             .or_else(|| self.book.latest_fill_date());
-        let Some(as_of) = as_of else { return };
-        if let Err(e) = self.book.apply_actions_to_lots(as_of, false) {
+        let Some(as_of) = as_of else { return Ok(()) };
+        self.book.apply_actions_to_lots(as_of, false)
+    }
+
+    /// Apply the stored corporate actions to the lots as of today's IST date by the actor's
+    /// clock; without a clock, as of the latest fill's IST date. A failure is logged and the
+    /// next call (the day-end rollover) retries: the ledger applies each action once.
+    pub fn apply_actions_to_lots_now(&mut self) {
+        if let Err(e) = self.try_apply_actions_to_lots_now() {
             error!(error = %e, "applying corporate actions to lots failed; retried at the next rollover");
         }
     }
@@ -970,6 +990,7 @@ impl PortfolioActor {
         self.book = book;
         self.last_event_id = last_id;
         self.stale = false;
+        self.apply_actions_to_lots_now();
         if let Some((reporter, account)) = self.loss_reporter.as_ref() {
             reporter.rebuilt(account, losses);
         }

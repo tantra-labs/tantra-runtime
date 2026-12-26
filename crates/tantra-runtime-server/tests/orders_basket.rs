@@ -1,9 +1,9 @@
 //! `POST /orders/basket`: atomic staging in the approval queue, plus `ServeOrdersConfig`.
 
-use rust_decimal_macros::dec;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind};
 use tantra_runtime_server::bootstrap::ServeOrdersConfig;
@@ -28,7 +28,14 @@ fn state() -> AppState {
         .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
         .unwrap();
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
-    let instrument = Instrument::try_new(id, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap();
+    let instrument = Instrument::try_new(
+        id,
+        InstrumentKind::Equity,
+        Currency::Inr,
+        dec!(25),
+        dec!(0.05),
+    )
+    .unwrap();
     AppState::from_reader(DatasetReader::new(dataset, vec![instrument]))
 }
 

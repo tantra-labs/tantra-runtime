@@ -46,8 +46,14 @@ fn instrument(v: &Value) -> Instrument {
         instrument_id(&v["instrument_id"]),
         kind,
         currency,
-        v["lot_size"].as_f64().map(|x| Decimal::try_from(x).unwrap()).unwrap(),
-        v["tick_size"].as_f64().map(|x| Decimal::try_from(x).unwrap()).unwrap(),
+        v["lot_size"]
+            .as_f64()
+            .map(|x| Decimal::try_from(x).unwrap())
+            .unwrap(),
+        v["tick_size"]
+            .as_f64()
+            .map(|x| Decimal::try_from(x).unwrap())
+            .unwrap(),
     )
 }
 

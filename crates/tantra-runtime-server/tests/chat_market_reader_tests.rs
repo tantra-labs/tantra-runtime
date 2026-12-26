@@ -263,7 +263,14 @@ async fn history_caps_at_limit_and_flags_downsampled() {
 
 #[tokio::test]
 async fn search_instruments_matches_symbol_case_insensitively() {
-    let instrument = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap();
+    let instrument = Instrument::try_new(
+        reliance(),
+        InstrumentKind::Equity,
+        Currency::Inr,
+        dec!(1),
+        dec!(0.05),
+    )
+    .unwrap();
     let reader = reader_over(
         FakeFeed {
             instruments: vec![instrument],
@@ -325,7 +332,14 @@ async fn block_deals_are_explicitly_unavailable() {
 
 #[tokio::test]
 async fn snapshot_source_reports_universe_from_instrument_catalog() {
-    let instrument = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap();
+    let instrument = Instrument::try_new(
+        reliance(),
+        InstrumentKind::Equity,
+        Currency::Inr,
+        dec!(1),
+        dec!(0.05),
+    )
+    .unwrap();
     let source = FeedSnapshotSource::new(Arc::new(FakeFeed {
         instruments: vec![instrument],
         ..Default::default()
@@ -355,13 +369,15 @@ fn option_instrument(symbol: &str, expiry: &str, strike: Decimal, ot: OptionType
         Currency::Inr,
         dec!(25),
         dec!(0.05),
-    ).unwrap()
+    )
+    .unwrap()
     .try_with_derivative(
         Some(chrono::NaiveDate::parse_from_str(expiry, "%Y-%m-%d").unwrap()),
         Some(strike),
         Some(ot),
         Some("NIFTY".to_string()),
-    ).unwrap()
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -491,17 +507,34 @@ async fn options_chain_serves_catalog_contracts_with_quotes_and_filters() {
         dec!(24000),
         OptionType::Call,
     );
-    banknifty = banknifty.try_with_derivative(
-        Some(chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap()),
-        Some(dec!(24000)),
-        Some(OptionType::Call),
-        Some("BANKNIFTY".to_string()),
-    ).unwrap();
+    banknifty = banknifty
+        .try_with_derivative(
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap()),
+            Some(dec!(24000)),
+            Some(OptionType::Call),
+            Some("BANKNIFTY".to_string()),
+        )
+        .unwrap();
     let feed = FakeFeed {
         instruments: vec![
-            option_instrument("NIFTY26NOV24500CE", "2026-11-26", dec!(24500), OptionType::Call),
-            option_instrument("NIFTY26NOV24000CE", "2026-11-26", dec!(24000), OptionType::Call),
-            option_instrument("NIFTY26NOV24000PE", "2026-11-26", dec!(24000), OptionType::Put),
+            option_instrument(
+                "NIFTY26NOV24500CE",
+                "2026-11-26",
+                dec!(24500),
+                OptionType::Call,
+            ),
+            option_instrument(
+                "NIFTY26NOV24000CE",
+                "2026-11-26",
+                dec!(24000),
+                OptionType::Call,
+            ),
+            option_instrument(
+                "NIFTY26NOV24000PE",
+                "2026-11-26",
+                dec!(24000),
+                OptionType::Put,
+            ),
             banknifty,
         ],
         quote: Some(quote),
@@ -695,15 +728,23 @@ async fn quote_prefers_live_trade_print_when_wired() {
 
 #[tokio::test]
 async fn search_instruments_uses_display_name() {
-    let named = Instrument::try_new(reliance(), InstrumentKind::Equity, Currency::Inr, dec!(1), dec!(0.05)).unwrap()
-        .with_display_name("RELIANCE INDUSTRIES");
+    let named = Instrument::try_new(
+        reliance(),
+        InstrumentKind::Equity,
+        Currency::Inr,
+        dec!(1),
+        dec!(0.05),
+    )
+    .unwrap()
+    .with_display_name("RELIANCE INDUSTRIES");
     let unnamed = Instrument::try_new(
         InstrumentId::try_new(Exchange::Nse, "TATAMOTORS").unwrap(),
         InstrumentKind::Equity,
         Currency::Inr,
         dec!(1),
         dec!(0.05),
-    ).unwrap();
+    )
+    .unwrap();
     let reader = reader_over(
         FakeFeed {
             instruments: vec![named, unnamed],

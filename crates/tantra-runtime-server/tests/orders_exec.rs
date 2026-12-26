@@ -29,7 +29,14 @@ fn state() -> AppState {
         .push(UnixNanos::from_u64(1), 100.0, 100.0, 100.0, 100.0, 1.0)
         .unwrap();
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
-    let instrument = Instrument::try_new(id, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap();
+    let instrument = Instrument::try_new(
+        id,
+        InstrumentKind::Equity,
+        Currency::Inr,
+        dec!(25),
+        dec!(0.05),
+    )
+    .unwrap();
     AppState::from_reader(DatasetReader::new(dataset, vec![instrument]))
 }
 
@@ -44,8 +51,22 @@ fn state_with_unpriced_y() -> AppState {
     let dataset = Dataset::from_slices(vec![builder.finish().unwrap()]).unwrap();
     let y = InstrumentId::try_new(Exchange::Nse, "Y").unwrap();
     let instruments = vec![
-        Instrument::try_new(id, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap(),
-        Instrument::try_new(y, InstrumentKind::Equity, Currency::Inr, dec!(25), dec!(0.05)).unwrap(),
+        Instrument::try_new(
+            id,
+            InstrumentKind::Equity,
+            Currency::Inr,
+            dec!(25),
+            dec!(0.05),
+        )
+        .unwrap(),
+        Instrument::try_new(
+            y,
+            InstrumentKind::Equity,
+            Currency::Inr,
+            dec!(25),
+            dec!(0.05),
+        )
+        .unwrap(),
     ];
     AppState::from_reader(DatasetReader::new(dataset, instruments))
 }
