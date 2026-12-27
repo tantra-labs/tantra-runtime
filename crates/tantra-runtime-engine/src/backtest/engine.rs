@@ -59,6 +59,7 @@ use crate::backtest::sim::{
     slippage::{AdverseFillModel, SlippageModel},
 };
 use tantra_exec_paper::PaperExchange;
+use tantra_research::trade_manager::{BarSnapshot, TradeAction, TradeManager};
 use uuid::Uuid;
 
 /// Gap tracking non-India statutory fee schedules (US, UK, JP).
@@ -373,6 +374,11 @@ pub struct BacktestEngine<S: Strategy> {
     position_sizer: Option<Box<dyn tantra_core::ports::PositionSizer>>,
     sizing_method: Option<tantra_core::sizing::SizingMethod>,
     sizing_risk_pct: Decimal,
+    /// Attached per-instrument trade lifecycle managers (plan 0006 P1).
+    trade_managers: BTreeMap<InstrumentId, TradeManager>,
+    /// Most recent bar per instrument, used to fire `TradeManager::on_session_close`
+    /// when the session date advances or the backtest completes.
+    last_bars: BTreeMap<InstrumentId, tantra_core::Bar>,
 
     // SIP / scheduled cash contributions
     /// Periodic contributions not yet credited, in date order.
@@ -474,6 +480,8 @@ impl<S: Strategy> BacktestEngine<S> {
             position_sizer: None,
             sizing_method: None,
             sizing_risk_pct: dec!(0.01),
+            trade_managers: BTreeMap::new(),
+            last_bars: BTreeMap::new(),
             pending_contributions: VecDeque::new(),
             contributions: Vec::new(),
             initial_contribution_recorded: false,
@@ -655,6 +663,16 @@ impl<S: Strategy> BacktestEngine<S> {
         self
     }
 
+    /// Attach a [`TradeManager`] for `instrument` (plan 0006 P1).
+    ///
+    /// Receives `on_entry_fill` when an entry opens, `on_bar` on each bar for
+    /// `instrument`, and `on_session_close` when the session date advances or
+    /// the backtest completes. `PartialExit`/`ExitAll` actions execute
+    /// directly without `position_sizer` overwriting their quantities.
+    pub fn attach_trade_manager(&mut self, instrument: InstrumentId, manager: TradeManager) {
+        self.trade_managers.insert(instrument, manager);
+    }
+
     /// The attached MIS square-off manager, if any.
     pub fn mis_square_off(&self) -> Option<&MisSquareOffManager> {
         self.mis_square_off.as_ref()
@@ -714,6 +732,8 @@ impl<S: Strategy> BacktestEngine<S> {
         for event in events {
             self.process_market_event(event)?;
         }
+
+        self.close_all_sessions()?;
 
         if let Err(e) = self.runner.on_stop() {
             tracing::error!("strategy on_stop failed: {e}");
@@ -828,6 +848,9 @@ impl<S: Strategy> BacktestEngine<S> {
 
         // 1. Check Date Advance for T+1 Settlement & DP charge reset
         if self.current_date != Some(event_date) {
+            if self.current_date.is_some() {
+                self.close_all_sessions()?;
+            }
             self.current_date = Some(event_date);
             self.scrips_sold_today.clear();
             self.flush_settlements(event_date);
@@ -888,6 +911,13 @@ impl<S: Strategy> BacktestEngine<S> {
         //    event above (a resting limit/stop order that just triggered).
         self.drain_exchange_fills(ts)?;
 
+        // 3.6. Drive any attached TradeManager for this bar before strategy
+        //    hook runs so stop-first / target exits execute deterministically.
+        if let MarketEvent::Bar(b) = &event {
+            self.run_trade_manager_bar(b, ts)?;
+            self.last_bars.insert(b.instrument.clone(), b.clone());
+        }
+
         // 4. Dispatch the event to the strategy through the runner: sets the
         //    context clock, calls the matching typed hook, then validates,
         //    warm-up-gates and risk-checks whatever intents it submitted.
@@ -927,7 +957,10 @@ impl<S: Strategy> BacktestEngine<S> {
                     OrderSide::Buy => tantra_core::PositionSide::Long,
                     OrderSide::Sell => tantra_core::PositionSide::Short,
                 };
-                let equity = Money::inr(self.account.cash.amount().max(Decimal::ZERO));
+                let equity = Money::new(
+                    self.current_equity().max(Decimal::ZERO),
+                    self.account.cash.currency(),
+                );
                 let budget = tantra_core::sizing::RiskBudget::new(
                     equity,
                     self.sizing_risk_pct,
@@ -1380,6 +1413,11 @@ impl<S: Strategy> BacktestEngine<S> {
         // can find every instrument with an open position, and feed the
         // fill to the MIS square-off manager so its per-instrument
         // eligibility tracking stays live.
+        let prev_qty = self
+            .open_positions
+            .get(instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         let signed_qty = if order.side == OrderSide::Buy {
             filled_qty
         } else {
@@ -1389,6 +1427,13 @@ impl<S: Strategy> BacktestEngine<S> {
             .open_positions
             .entry(order.instrument.clone())
             .or_insert(Decimal::ZERO) += signed_qty;
+        if prev_qty == Decimal::ZERO
+            && let Some(tm) = self.trade_managers.get_mut(instrument)
+            && !tm.is_closed()
+        {
+            let qty_typed = Quantity::try_new(filled_qty).expect("positive filled_qty");
+            tm.on_entry_fill(fill_price, qty_typed, timestamp);
+        }
         if let Some(manager) = self.mis_square_off.as_mut()
             && let Err(e) = manager.process_trade(
                 order.instrument.clone(),
@@ -1637,6 +1682,99 @@ impl<S: Strategy> BacktestEngine<S> {
             // Bypasses the strategy's own RiskEngine gate: this is the
             // broker forcing the close, not the strategy choosing to trade.
             self.execute_order(closing_order, timestamp)?;
+        }
+        Ok(())
+    }
+
+    fn run_trade_manager_bar(
+        &mut self,
+        bar: &tantra_core::Bar,
+        ts: DateTime<Utc>,
+    ) -> Result<(), BacktestError> {
+        let actions = {
+            let Some(tm) = self.trade_managers.get_mut(&bar.instrument) else {
+                return Ok(());
+            };
+            tm.on_bar(bar, &BarSnapshot::default())
+        };
+        self.execute_trade_manager_actions(&bar.instrument, actions, ts)
+    }
+
+    fn close_all_sessions(&mut self) -> Result<(), BacktestError> {
+        if self.trade_managers.is_empty() || self.last_bars.is_empty() {
+            self.last_bars.clear();
+            return Ok(());
+        }
+        let last_bars = std::mem::take(&mut self.last_bars);
+        for (instrument, bar) in last_bars {
+            let actions = {
+                let Some(tm) = self.trade_managers.get_mut(&instrument) else {
+                    continue;
+                };
+                tm.on_session_close(bar.interval, &bar, &BarSnapshot::default())
+            };
+            self.execute_trade_manager_actions(&instrument, actions, bar.timestamp)?;
+        }
+        Ok(())
+    }
+
+    fn execute_trade_manager_actions(
+        &mut self,
+        instrument: &InstrumentId,
+        actions: Vec<TradeAction>,
+        ts: DateTime<Utc>,
+    ) -> Result<(), BacktestError> {
+        for (idx, action) in actions.into_iter().enumerate() {
+            let (qty, reason) = match action {
+                TradeAction::MoveStop { .. } => continue,
+                TradeAction::PartialExit {
+                    quantity, reason, ..
+                } => (quantity.value(), reason),
+                TradeAction::ExitAll { reason, .. } => {
+                    let open_qty = self
+                        .open_positions
+                        .get(instrument)
+                        .copied()
+                        .unwrap_or(Decimal::ZERO);
+                    (open_qty.abs(), reason)
+                }
+            };
+            let open_qty = self
+                .open_positions
+                .get(instrument)
+                .copied()
+                .unwrap_or(Decimal::ZERO);
+            if open_qty == Decimal::ZERO {
+                continue;
+            }
+            let clamped = qty.min(open_qty.abs());
+            if clamped <= Decimal::ZERO {
+                continue;
+            }
+            let side = if open_qty > Decimal::ZERO {
+                OrderSide::Sell
+            } else {
+                OrderSide::Buy
+            };
+            let order_id = uuid::Uuid::new_v5(
+                &uuid::Uuid::NAMESPACE_OID,
+                format!(
+                    "trade_manager-{instrument}-{}-{idx}",
+                    ts.timestamp_nanos_opt().unwrap_or_default()
+                )
+                .as_bytes(),
+            );
+            let order = OrderRequest::with_id(
+                order_id,
+                instrument.clone(),
+                side,
+                OrderType::Market,
+                Quantity::try_new(clamped).expect("positive trade manager exit qty"),
+                reason,
+            )
+            .with_product(to_settlement_product(self.product_type));
+            // Execute directly so `position_sizer` does not overwrite exit quantities.
+            self.execute_order(order, ts)?;
         }
         Ok(())
     }

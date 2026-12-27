@@ -6863,6 +6863,121 @@
       },
       "delete": null
     },
+    "/trade-plan": {
+      "get": null,
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Stateless trade-plan preview over recent daily bars; places no orders",
+        "operationId": "postTradePlan",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "TradePlanPreviewRequest",
+                "description": "`POST /api/v2/trade-plan` request body.",
+                "type": "object",
+                "required": [
+                  "capital",
+                  "preset",
+                  "symbol"
+                ],
+                "properties": {
+                  "capital": {
+                    "description": "Deployed capital in the instrument's settlement currency.",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "overrides": {
+                    "description": "Optional strict overrides for the preset specification."
+                  },
+                  "preset": {
+                    "description": "Canonical trade-plan preset identifier (e.g. `\"ee_plus\"`, `\"qullamaggie\"`, `\"atr_swing\"`).",
+                    "type": "string"
+                  },
+                  "risk_pct": {
+                    "description": "Optional per-trade risk fraction (e.g. `0.01` for 1%).",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "symbol": {
+                    "description": "Target instrument identifier (e.g. `\"NSE:RELIANCE-EQ\"`).",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "use_pattern": {
+                    "description": "Whether to anchor on the latest detected chart pattern when available.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Quantized, risk-sized trade plan and optional detected chart pattern",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "TradePlanPreviewResponse",
+                  "description": "`POST /api/v2/trade-plan` response body.",
+                  "type": "object",
+                  "required": [
+                    "plan"
+                  ],
+                  "properties": {
+                    "pattern": {
+                      "description": "Detected chart pattern used to anchor the plan, if `use_pattern` was enabled and one was found.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ChartPattern"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "plan": {
+                      "description": "Quantized, risk-sized trade plan.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/TradePlan"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/trading-state": {
       "get": {
         "tags": [
@@ -7632,6 +7747,70 @@
           }
         ]
       },
+      "BreakevenTrigger": {
+        "description": "Trigger that moves the stop to breakeven.",
+        "oneOf": [
+          {
+            "description": "Move to breakeven once the trade is `R` multiples in profit.",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "at_r"
+                ]
+              },
+              "params": {
+                "type": "string",
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Move to breakeven after `N` sessions.",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "after_sessions"
+                ]
+              },
+              "params": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0.0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Move to breakeven after the first target fills.",
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "after_first_target"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
       "BuildupPhaseDto": {
         "title": "BuildupPhaseDto",
         "description": "Four-quadrant buildup phase of one session.",
@@ -7728,6 +7907,105 @@
             "description": "Tick increment.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "ChartPattern": {
+        "description": "A validated chart pattern with consistent breakout geometry.",
+        "type": "object",
+        "required": [
+          "armed_at",
+          "breakout_level",
+          "direction",
+          "formed_from",
+          "invalidation_level",
+          "kind",
+          "pivots",
+          "quality",
+          "stage",
+          "timeframe"
+        ],
+        "properties": {
+          "armed_at": {
+            "description": "When the pattern was armed for a breakout entry.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "breakout_level": {
+            "description": "Price that must be taken out to confirm the pattern.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "confirmed_at": {
+            "description": "When the breakout confirmed on a close, if it has.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "direction": {
+            "description": "Direction the pattern resolves in.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SignalDirection"
+              }
+            ]
+          },
+          "formed_from": {
+            "description": "When the pattern first formed.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "invalidation_level": {
+            "description": "Price that, if taken out first, invalidates the pattern (always on the losing side of [`ChartPattern::breakout_level`]).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "kind": {
+            "description": "Pattern kind.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/PatternKind"
+              }
+            ]
+          },
+          "measured_target": {
+            "description": "Price target implied by the pattern's measured height, when known (always on the winning side of [`ChartPattern::breakout_level`]).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "pivots": {
+            "description": "Swing pivots composing the pattern.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/PatternPivot"
+            }
+          },
+          "quality": {
+            "description": "Pattern quality in `0..=100`.",
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          },
+          "stage": {
+            "description": "Lifecycle stage.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/PatternStage"
+              }
+            ]
+          },
+          "timeframe": {
+            "description": "Bar interval the pattern was detected on.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Timeframe"
+              }
+            ]
           }
         }
       },
@@ -12460,6 +12738,25 @@
           }
         ]
       },
+      "MaKind": {
+        "description": "Moving-average kind used by close-based trailing exits.",
+        "oneOf": [
+          {
+            "description": "Simple moving average.",
+            "type": "string",
+            "enum": [
+              "sma"
+            ]
+          },
+          {
+            "description": "Exponential moving average.",
+            "type": "string",
+            "enum": [
+              "ema"
+            ]
+          }
+        ]
+      },
       "MagnitudePdfBucket": {
         "description": "Magnitude PDF comparison bin (`Green %` vs `Red %`).",
         "type": "object",
@@ -14276,6 +14573,160 @@
         },
         "additionalProperties": false
       },
+      "PatternKind": {
+        "description": "Kind of a chart pattern.",
+        "oneOf": [
+          {
+            "description": "Flag continuation pattern.",
+            "type": "string",
+            "enum": [
+              "flag"
+            ]
+          },
+          {
+            "description": "Pennant continuation pattern.",
+            "type": "string",
+            "enum": [
+              "pennant"
+            ]
+          },
+          {
+            "description": "Ascending triangle.",
+            "type": "string",
+            "enum": [
+              "triangle_ascending"
+            ]
+          },
+          {
+            "description": "Descending triangle.",
+            "type": "string",
+            "enum": [
+              "triangle_descending"
+            ]
+          },
+          {
+            "description": "Symmetric triangle.",
+            "type": "string",
+            "enum": [
+              "triangle_symmetric"
+            ]
+          },
+          {
+            "description": "Rectangle consolidation.",
+            "type": "string",
+            "enum": [
+              "rectangle"
+            ]
+          },
+          {
+            "description": "Darvas box breakout.",
+            "type": "string",
+            "enum": [
+              "darvas_box"
+            ]
+          },
+          {
+            "description": "Double top reversal.",
+            "type": "string",
+            "enum": [
+              "double_top"
+            ]
+          },
+          {
+            "description": "Double bottom reversal.",
+            "type": "string",
+            "enum": [
+              "double_bottom"
+            ]
+          },
+          {
+            "description": "Head-and-shoulders top.",
+            "type": "string",
+            "enum": [
+              "head_and_shoulders"
+            ]
+          },
+          {
+            "description": "Inverse head-and-shoulders bottom.",
+            "type": "string",
+            "enum": [
+              "inverse_head_and_shoulders"
+            ]
+          },
+          {
+            "description": "Wedge (rising or falling).",
+            "type": "string",
+            "enum": [
+              "wedge"
+            ]
+          },
+          {
+            "description": "Cup-and-handle continuation.",
+            "type": "string",
+            "enum": [
+              "cup_and_handle"
+            ]
+          },
+          {
+            "description": "Volatility Contraction Pattern (VCP).",
+            "type": "string",
+            "enum": [
+              "vcp"
+            ]
+          },
+          {
+            "description": "Multi-bar candlestick setup.",
+            "type": "string",
+            "enum": [
+              "multi_bar_candlestick"
+            ]
+          }
+        ]
+      },
+      "PatternPivot": {
+        "description": "A single swing pivot used to describe a pattern's geometry.",
+        "type": "object",
+        "required": [
+          "bar_ts",
+          "kind",
+          "price"
+        ],
+        "properties": {
+          "bar_ts": {
+            "description": "Bar timestamp the pivot printed on (injected — zero wall clock).",
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "description": "Pivot kind label (`\"high\"`, `\"low\"`, `\"close\"`, ...).",
+            "type": "string"
+          },
+          "price": {
+            "description": "Pivot price.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "PatternStage": {
+        "description": "Lifecycle stage of a chart pattern.",
+        "oneOf": [
+          {
+            "description": "Pattern is fully formed but the breakout has not yet confirmed on a close; the planner enters with a resting breakout trigger.",
+            "type": "string",
+            "enum": [
+              "forming_armed"
+            ]
+          },
+          {
+            "description": "The breakout has confirmed on a close; the planner enters at market or on a pullback limit.",
+            "type": "string",
+            "enum": [
+              "breakout_confirmed"
+            ]
+          }
+        ]
+      },
       "PenetrationDistributionDto": {
         "description": "Empirical excursion percentiles beyond zone outer edges (expressed in ATR units).",
         "type": "object",
@@ -14455,6 +14906,31 @@
             ]
           }
         ]
+      },
+      "PlannedTarget": {
+        "description": "A single scale-out target in a [`TradePlan`].",
+        "type": "object",
+        "required": [
+          "price",
+          "qty",
+          "reason"
+        ],
+        "properties": {
+          "price": {
+            "description": "Limit price for this leg, snapped toward the entry.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "qty": {
+            "description": "Quantity to exit at this leg (lot-rounded down).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "reason": {
+            "description": "Human-readable reason (`\"target 1 at 2R\"`, `\"measured move\"`, ...).",
+            "type": "string"
+          }
+        }
       },
       "PolarityStats": {
         "description": "Descriptive stats for Green (`r > 0`) or Red (`r < 0`) periods.",
@@ -17487,6 +17963,32 @@
           }
         }
       },
+      "SignalDirection": {
+        "description": "The directional bias a signal expresses.",
+        "oneOf": [
+          {
+            "description": "Expects price to rise.",
+            "type": "string",
+            "enum": [
+              "bullish"
+            ]
+          },
+          {
+            "description": "Expects price to fall.",
+            "type": "string",
+            "enum": [
+              "bearish"
+            ]
+          },
+          {
+            "description": "No directional edge.",
+            "type": "string",
+            "enum": [
+              "neutral"
+            ]
+          }
+        ]
+      },
       "SignalDirectionDto": {
         "description": "Directional bias of a signal or hedge lookup.",
         "oneOf": [
@@ -19452,6 +19954,110 @@
           }
         ]
       },
+      "TimeStop": {
+        "description": "Time-stop configuration: exit if the trade has not reached `min_progress_r` within `bars` bars of `timeframe`.",
+        "type": "object",
+        "required": [
+          "bars",
+          "min_progress_r",
+          "timeframe"
+        ],
+        "properties": {
+          "bars": {
+            "description": "Number of bars to allow for progress.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "min_progress_r": {
+            "description": "Minimum progress (in R) required before the time stop expires.",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "Bar interval the time stop counts in.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Timeframe"
+              }
+            ]
+          }
+        }
+      },
+      "Timeframe": {
+        "description": "Standard bar/candle interval shared across signals, bars, and screener predicates.",
+        "oneOf": [
+          {
+            "description": "1 minute.",
+            "type": "string",
+            "enum": [
+              "m1"
+            ]
+          },
+          {
+            "description": "5 minutes.",
+            "type": "string",
+            "enum": [
+              "m5"
+            ]
+          },
+          {
+            "description": "15 minutes.",
+            "type": "string",
+            "enum": [
+              "m15"
+            ]
+          },
+          {
+            "description": "30 minutes.",
+            "type": "string",
+            "enum": [
+              "m30"
+            ]
+          },
+          {
+            "description": "1 hour.",
+            "type": "string",
+            "enum": [
+              "h1"
+            ]
+          },
+          {
+            "description": "2 hours.",
+            "type": "string",
+            "enum": [
+              "h2"
+            ]
+          },
+          {
+            "description": "4 hours.",
+            "type": "string",
+            "enum": [
+              "h4"
+            ]
+          },
+          {
+            "description": "1 day.",
+            "type": "string",
+            "enum": [
+              "d1"
+            ]
+          },
+          {
+            "description": "1 week.",
+            "type": "string",
+            "enum": [
+              "w1"
+            ]
+          },
+          {
+            "description": "1 calendar month.",
+            "type": "string",
+            "enum": [
+              "month1"
+            ]
+          }
+        ]
+      },
       "TraceContext": {
         "description": "Zero-dependency W3C trace context carrier.\n\nImplements the W3C Trace Context Level 1 specification (`traceparent` header). Enables end-to-end distributed tracing across microservices, asynchronous actor hops, audit logs, and external bridges with zero external crate dependencies.",
         "type": "object",
@@ -19674,6 +20280,175 @@
           }
         }
       },
+      "TradePlan": {
+        "description": "A fully-quantized, risk-sized trade plan.",
+        "type": "object",
+        "required": [
+          "entry",
+          "initial_stop",
+          "instrument",
+          "quantity",
+          "rationale",
+          "reward_risk",
+          "risk_at_stake",
+          "risk_per_unit",
+          "side",
+          "spec_version",
+          "targets",
+          "trail"
+        ],
+        "properties": {
+          "entry": {
+            "description": "Conservative (tick-snapped) entry price.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "initial_stop": {
+            "description": "Conservative (tick-snapped) initial stop price.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "instrument": {
+            "description": "The instrument to trade.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "quantity": {
+            "description": "Sized quantity (lot-rounded).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "rationale": {
+            "description": "Human-readable rationale documenting the stop rule and sizing path.",
+            "type": "string"
+          },
+          "reward_risk": {
+            "description": "Reward/risk of the first target.",
+            "type": "string"
+          },
+          "risk_at_stake": {
+            "description": "`risk_per_unit × quantity`, the total capital at stake.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
+          "risk_per_unit": {
+            "description": "`|entry - initial_stop|`, the per-unit risk.",
+            "type": "string"
+          },
+          "side": {
+            "description": "Trade side.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/OrderSide"
+              }
+            ]
+          },
+          "spec_version": {
+            "description": "Spec version this plan was built from.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "targets": {
+            "description": "Scale-out targets, in order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/PlannedTarget"
+            }
+          },
+          "trail": {
+            "description": "Trailing-stop configuration.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TrailSpec"
+              }
+            ]
+          }
+        }
+      },
+      "TradePlanPreviewRequest": {
+        "title": "TradePlanPreviewRequest",
+        "description": "`POST /api/v2/trade-plan` request body.",
+        "type": "object",
+        "required": [
+          "capital",
+          "preset",
+          "symbol"
+        ],
+        "properties": {
+          "capital": {
+            "description": "Deployed capital in the instrument's settlement currency.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "overrides": {
+            "description": "Optional strict overrides for the preset specification."
+          },
+          "preset": {
+            "description": "Canonical trade-plan preset identifier (e.g. `\"ee_plus\"`, `\"qullamaggie\"`, `\"atr_swing\"`).",
+            "type": "string"
+          },
+          "risk_pct": {
+            "description": "Optional per-trade risk fraction (e.g. `0.01` for 1%).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "symbol": {
+            "description": "Target instrument identifier (e.g. `\"NSE:RELIANCE-EQ\"`).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "use_pattern": {
+            "description": "Whether to anchor on the latest detected chart pattern when available.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TradePlanPreviewResponse": {
+        "title": "TradePlanPreviewResponse",
+        "description": "`POST /api/v2/trade-plan` response body.",
+        "type": "object",
+        "required": [
+          "plan"
+        ],
+        "properties": {
+          "pattern": {
+            "description": "Detected chart pattern used to anchor the plan, if `use_pattern` was enabled and one was found.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChartPattern"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "description": "Quantized, risk-sized trade plan.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TradePlan"
+              }
+            ]
+          }
+        }
+      },
       "TradingState": {
         "title": "TradingState",
         "description": "The operator trading state every write route evaluates against (ADR 0018).",
@@ -19769,6 +20544,218 @@
             "allOf": [
               {
                 "$ref": "#/definitions/TradingState"
+              }
+            ]
+          }
+        }
+      },
+      "TrailRule": {
+        "description": "How the stop trails the position after activation.",
+        "oneOf": [
+          {
+            "description": "No trailing.",
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "off"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Trail `mult × atr` from the highest high (long) / lowest low (short).",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "atr"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "required": [
+                  "mult"
+                ],
+                "properties": {
+                  "mult": {
+                    "description": "ATR multiple.",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Trail on swing structure.",
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "swing"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Chandelier trail.",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "chandelier"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "required": [
+                  "mult",
+                  "period"
+                ],
+                "properties": {
+                  "mult": {
+                    "description": "ATR multiple.",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "period": {
+                    "description": "Lookback periods.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0.0
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Exit on a close beyond the moving average (long exits on a close below, short on a close above).",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "close_ma"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "period"
+                ],
+                "properties": {
+                  "kind": {
+                    "description": "Moving-average kind.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/MaKind"
+                      }
+                    ]
+                  },
+                  "period": {
+                    "description": "Moving-average period.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0.0
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Trail a fixed percentage from the running extreme.",
+            "type": "object",
+            "required": [
+              "kind",
+              "params"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "percent"
+                ]
+              },
+              "params": {
+                "type": "string",
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "TrailSpec": {
+        "description": "Full trailing-stop configuration carried into a [`TradePlan`].",
+        "type": "object",
+        "required": [
+          "activation_after_r",
+          "rule"
+        ],
+        "properties": {
+          "activation_after_r": {
+            "description": "Trailing activates once the trade is `activation_after_r` multiples in profit.",
+            "type": "string"
+          },
+          "breakeven_after": {
+            "description": "Optional breakeven trigger.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/BreakevenTrigger"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule": {
+            "description": "The trailing rule applied after activation.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TrailRule"
+              }
+            ]
+          },
+          "time_stop": {
+            "description": "Optional time stop.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TimeStop"
+              },
+              {
+                "type": "null"
               }
             ]
           }

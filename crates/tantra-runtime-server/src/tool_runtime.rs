@@ -107,6 +107,7 @@ impl ToolRuntime {
             &loop_cell,
             &session_callers,
             decision_audit_reader,
+            None,
         );
         Self {
             registry,
@@ -130,6 +131,7 @@ impl ToolRuntime {
         loop_cell: &Arc<OnceLock<Weak<AppState>>>,
         session_callers: &Arc<SessionCallers>,
         decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>>,
+        bars: Option<Arc<dyn BarReader>>,
     ) -> Arc<tantra_agent_mcp::McpServer> {
         let mut server = tantra_agent_mcp::McpServer::new()
             .with_allocation_engine(Arc::new(
@@ -157,6 +159,14 @@ impl ToolRuntime {
             .with_loop_port(Arc::new(
                 crate::strategy_loop::RuntimeStrategyLoopPort::new(Arc::clone(loop_cell)),
             ))
+            .with_trade_plan_port(Arc::new(crate::trade_plan::RuntimeTradePlanPort::new(
+                bars.clone(),
+                Arc::clone(loop_cell),
+            )))
+            .with_pattern_port(Arc::new(crate::trade_plan::RuntimePatternPort::new(
+                bars,
+                Arc::clone(loop_cell),
+            )))
             .with_chat_tools(registry.snapshot());
         if let Some(reader) = decision_audit_reader {
             server = server.with_decision_audit_reader(reader);
@@ -345,6 +355,7 @@ impl ToolRuntime {
                 quotes.clone(),
                 Some(data_root.to_path_buf()),
             ));
+        let bars_for_mcp = Arc::clone(&bars);
         let study: Arc<dyn tantra_agent_chat_tools::ports::study::StudyReader> = Arc::new(
             crate::experimental_analysis::FeedStudyReader::new(
                 instruments,
@@ -410,10 +421,17 @@ impl ToolRuntime {
 
         // Strategy execution, bounded tuning & trade-suggestion tools (Plan 0015 Phase 3):
         // backed by real `RuntimeStrategyRunner` over market catalog, historical bars, and
-        // live option chains (replacing `DefaultStrategyRunner` hardcoded stubs).
-        tantra_agent_chat_tools::catalog::register_strategy_tools(
+        // live option chains (replacing `DefaultStrategyRunner` hardcoded stubs), plus the
+        // concrete `RuntimeTradePlanPort` for `trade_suggest` (agent plan 0014).
+        let trade_plan_port: Arc<dyn tantra_agent_core::trade_plan_ports::TradePlanPort> =
+            Arc::new(crate::trade_plan::RuntimeTradePlanPort::new(
+                Some(Arc::clone(&bars_for_mcp)),
+                Arc::clone(&loop_cell),
+            ));
+        tantra_agent_chat_tools::catalog::register_strategy_tools_with_plan_port(
             &mut registry,
             Some(strategy_runner),
+            trade_plan_port,
         );
 
         // Strategy-loop eval/sweep/hedge + chart-annotation tools (root plan 0015 T21.6 /
@@ -434,6 +452,7 @@ impl ToolRuntime {
             &loop_cell,
             &session_callers,
             settings.decision_audit_reader,
+            Some(bars_for_mcp),
         );
         Ok(Self {
             registry,

@@ -72,4 +72,11 @@ fn v2_only_table() -> RouteTable {
         )
         .get("/universes", universes::get_universes, READ)
         .get("/universes/:id", universes::get_universe_by_id, READ)
+        .post("/trade-plan", crate::trade_plan::post_trade_plan, READ)
+        .with_op_id("postTradePlan")
+        .with_summary("Stateless trade-plan preview over recent daily bars; places no orders")
+        .with_tag("research")
+        .with_response_schema::<tantra_runtime_api::TradePlanPreviewResponse>(
+            "Quantized, risk-sized trade plan and optional detected chart pattern",
+        )
 }

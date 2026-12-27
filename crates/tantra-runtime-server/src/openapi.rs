@@ -2157,6 +2157,7 @@ impl OpenApiDocument {
         base.add_v2_derivatives_lab_paths();
         base.add_v2_universes_paths();
         base.add_v2_screener_rebalance_paths();
+        base.add_v2_trade_plan_path();
         (base.paths, base.components.schemas)
     }
 
@@ -2862,6 +2863,54 @@ impl OpenApiDocument {
         });
         self.paths
             .insert("/portfolios/{id}/rebalance".to_string(), rebalance);
+    }
+
+    /// Registers typed `POST /trade-plan` operation and its request/response schemas.
+    fn add_v2_trade_plan_path(&mut self) {
+        use tantra_runtime_api::trade_plan::{TradePlanPreviewRequest, TradePlanPreviewResponse};
+        let json_content = |schema: Schema| {
+            BTreeMap::from([("application/json".to_string(), MediaType { schema })])
+        };
+        let plan_schema = register_schema::<ResponseEnvelope<TradePlanPreviewResponse>>(
+            &mut self.components.schemas,
+        );
+        for (name, schema) in [
+            (
+                "TradePlanPreviewRequest",
+                schema_of::<TradePlanPreviewRequest>(),
+            ),
+            (
+                "TradePlanPreviewResponse",
+                schema_of::<TradePlanPreviewResponse>(),
+            ),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+        let mut item = empty_path_item();
+        item.post = Some(Operation {
+            tags: vec!["research".to_string()],
+            summary: "Stateless trade-plan preview over recent daily bars; places no orders"
+                .to_string(),
+            operation_id: "postTradePlan".to_string(),
+            parameters: vec![],
+            request_body: Some(RequestBody {
+                required: true,
+                content: json_content(schema_of::<TradePlanPreviewRequest>()),
+            }),
+            responses: BTreeMap::from([(
+                "200".to_string(),
+                Response {
+                    description:
+                        "Quantized, risk-sized trade plan and optional detected chart pattern"
+                            .to_string(),
+                    content: json_content(plan_schema),
+                },
+            )]),
+            max_body_bytes: None,
+            deprecated: false,
+            security: vec![],
+        });
+        self.paths.insert("/trade-plan".to_string(), item);
     }
 
     /// Registers the v2-only `/universes` and `/universes/{id}` routes and component schemas.
