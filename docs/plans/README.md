@@ -10,12 +10,12 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
-| [0015](0015-portfolio-document-metadata-cash-ledger-and-order-blotter.md) | Portfolio document metadata, cash ledger and manual order blotter (web portfolio SSOT; closes gap 0043 item 1) | `tantra-runtime-persistence`, `tantra-runtime-api`, `tantra-runtime-server` | In Progress — Phases A/B done 2026-12-01, Phase C (`tantra-ui-web` gap 0090) open — root plan 0024 Phase 4 |
 
 ## Implemented Plans
 
 | # | Title | Target Scope | Implemented In |
 |---|-------|--------------|----------------|
+| 0015 | Portfolio document metadata, cash ledger and manual order blotter (`tantra-ui-web` Phase C) | `tantra-runtime-{persistence,api,server}`, `tantra-ui-web` | Implemented 2026-12-27 (root plan 0027 step 36): Phases A/B (`runtime`) + Phase C (`tantra-ui-web` `portfolio-orders.ts`, `PortfolioActivityTab` Manual Order Blotter, `portfolios-store.test.ts`; `tsc`, `lint`, `npm test` 377/377, `next build` pass). |
 | 0007 | Alpha-Style Group & Event Alerts Engine (`/api/v2/alerts/*`, `SqlxAlertStore`, `ToolRuntime` ports) | `tantra-runtime-api`, `tantra-runtime-persistence`, `tantra-runtime-server` | Implemented 2026-12-27 (root plan 0027 step 35): alerts DTOs, migration `029_group_alerts`, `SqlxAlertStore`, `ScreenEdge` evaluator + 9 preset packs, `/api/v2/alerts/*` routes, and `ScreenerPort`/`UniversePort`/`AlertRulePort`/`WatchlistPort` wired on `ToolRuntime`/`McpServer`; `alerts_store_tests` 4/4, `step35_group_alerts_tests` 4/4, `openapi_conformance` 10/10, `route_registry` 6/6, `make prod`. |
 | 0006 | `TradeManager` in Backtest, `POST /api/v2/trade-plan`, `TradePlanPort`/`PatternPort` wiring | `tantra-runtime-api`, `tantra-runtime-engine`, `tantra-runtime-server` | Implemented 2026-12-27 (root plan 0027 step 34): `BacktestEngine::attach_trade_manager` + MTM equity sizing, `POST /api/v2/trade-plan`, and `RuntimeTradePlanPort`/`RuntimePatternPort` wired to `ToolRuntime`/`McpServer`; `step34_trade_plan_tests` 6/6, `openapi_conformance` 10/10, `route_registry` 6/6, `make prod`. |
 | 0012 | tantra-runtime API design review (2026-11): tenant scoping, fail-closed serving, bounded work & one composition root | `tantra-runtime-api`, `tantra-runtime-server`, `tantra-runtime-client` | Retired 2026-12-26 (root plan 0027 step 27): gaps 0018–0027 closed and R2–R4 landed in Steps 16–21; R5/R6 covered by `ui-web 0093`, `runtime 0015`, `data 0013`/`runtime 0067`; R1 (`REST_ALGO_ID`) + `dispatch.rs` `usize::MAX` filed as gap `0075`. |
