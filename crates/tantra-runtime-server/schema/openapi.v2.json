@@ -111,6 +111,1137 @@
       "patch": null,
       "delete": null
     },
+    "/alerts/digests": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List caller digest preferences and pending digest alert events",
+        "operationId": "listAlertDigests",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Digest preferences and pending alert events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertDigestsResponse",
+                  "description": "Response wrapper for digest preferences and pending digest items.",
+                  "type": "object",
+                  "required": [
+                    "pending",
+                    "preferences"
+                  ],
+                  "properties": {
+                    "pending": {
+                      "description": "Pending alert events queued for digest delivery.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/AlertEventDto"
+                      }
+                    },
+                    "preferences": {
+                      "description": "User's digest notification preferences.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DigestPreferencesDto"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/digests/preferences": {
+      "get": null,
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Update caller notification digest preferences",
+        "operationId": "updateDigestPreferences",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "DigestPreferencesDto",
+                "description": "User-level notification digest preferences.",
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "channels": {
+                    "description": "Configured notification channels.",
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/NotificationChannel"
+                    }
+                  },
+                  "mode": {
+                    "description": "Default digest delivery mode.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/DeliveryMode"
+                      }
+                    ]
+                  },
+                  "quiet_end_ist": {
+                    "description": "Optional quiet-hours end in IST (`HH:MM`).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "quiet_start_ist": {
+                    "description": "Optional quiet-hours start in IST (`HH:MM`).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated digest preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "DigestPreferencesDto",
+                  "description": "User-level notification digest preferences.",
+                  "type": "object",
+                  "required": [
+                    "mode"
+                  ],
+                  "properties": {
+                    "channels": {
+                      "description": "Configured notification channels.",
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/NotificationChannel"
+                      }
+                    },
+                    "mode": {
+                      "description": "Default digest delivery mode.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DeliveryMode"
+                        }
+                      ]
+                    },
+                    "quiet_end_ist": {
+                      "description": "Optional quiet-hours end in IST (`HH:MM`).",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "quiet_start_ist": {
+                      "description": "Optional quiet-hours start in IST (`HH:MM`).",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/evaluate": {
+      "get": null,
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Evaluate enabled, non-snoozed group alert rules for the caller",
+        "operationId": "evaluateAlerts",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "AnyValue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Newly fired group alert events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertEventsResponse",
+                  "description": "Response wrapper for listing alert events.",
+                  "type": "object",
+                  "required": [
+                    "events"
+                  ],
+                  "properties": {
+                    "events": {
+                      "description": "Matching alert events.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/AlertEventDto"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/events": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List caller-scoped fired group alert events",
+        "operationId": "listAlertEvents",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Caller-scoped fired group alert events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertEventsResponse",
+                  "description": "Response wrapper for listing alert events.",
+                  "type": "object",
+                  "required": [
+                    "events"
+                  ],
+                  "properties": {
+                    "events": {
+                      "description": "Matching alert events.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/AlertEventDto"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/presets": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List built-in alpha-alert preset packs",
+        "operationId": "listAlertPresets",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Built-in alpha-alert preset packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertPresetsResponse",
+                  "description": "Response wrapper for listing built-in alpha alert presets.",
+                  "type": "object",
+                  "required": [
+                    "presets"
+                  ],
+                  "properties": {
+                    "presets": {
+                      "description": "Available alpha alert presets.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/AlphaAlertPresetDto"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/presets/subscribe": {
+      "get": null,
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Subscribe to a built-in alpha-alert preset pack",
+        "operationId": "subscribeAlertPack",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "SubscribeAlertPackRequest",
+                "description": "Request payload to subscribe to a built-in alpha alert pack.",
+                "type": "object",
+                "required": [
+                  "pack_id",
+                  "universes"
+                ],
+                "properties": {
+                  "delivery": {
+                    "description": "Optional delivery policy override.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/DeliveryPolicy"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pack_id": {
+                    "description": "Alert pack identifier.",
+                    "type": "string"
+                  },
+                  "universes": {
+                    "description": "Target universes to apply the pack's rules to.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/UniverseTarget"
+                    }
+                  },
+                  "workspace_id": {
+                    "description": "Optional workspace scope.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created alert rule from preset pack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertRuleDto",
+                  "description": "Persisted group alert rule DTO.",
+                  "type": "object",
+                  "required": [
+                    "condition",
+                    "created_at",
+                    "delivery",
+                    "enabled",
+                    "frequency",
+                    "id",
+                    "name",
+                    "owner",
+                    "universes",
+                    "updated_at"
+                  ],
+                  "properties": {
+                    "condition": {
+                      "description": "Trigger condition.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertCondition"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "description": "Creation timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "delivery": {
+                      "description": "Delivery policy.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DeliveryPolicy"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "description": "Whether the rule is currently active.",
+                      "type": "boolean"
+                    },
+                    "frequency": {
+                      "description": "Evaluation frequency.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertFrequency"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "description": "Unique rule identifier.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable rule name.",
+                      "type": "string"
+                    },
+                    "owner": {
+                      "description": "Owning caller/user identifier.",
+                      "type": "string"
+                    },
+                    "snoozed_until": {
+                      "description": "Optional snooze expiry timestamp (UTC).",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "universes": {
+                      "description": "Target universes evaluated by this rule.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/UniverseTarget"
+                      }
+                    },
+                    "updated_at": {
+                      "description": "Last update timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "workspace_id": {
+                      "description": "Optional workspace scope.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/rules": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List caller-scoped group alpha-alert rules",
+        "operationId": "listAlertRules",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Caller-scoped group alpha-alert rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertRulesResponse",
+                  "description": "Response wrapper for listing alert rules.",
+                  "type": "object",
+                  "required": [
+                    "rules"
+                  ],
+                  "properties": {
+                    "rules": {
+                      "description": "Matching alert rules.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/AlertRuleDto"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Create a caller-scoped group alpha-alert rule",
+        "operationId": "createAlertRule",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "CreateAlertRuleRequest",
+                "description": "Request payload to create a new alert rule.",
+                "type": "object",
+                "required": [
+                  "condition",
+                  "delivery",
+                  "frequency",
+                  "name",
+                  "universes"
+                ],
+                "properties": {
+                  "condition": {
+                    "description": "Trigger condition.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/AlertCondition"
+                      }
+                    ]
+                  },
+                  "delivery": {
+                    "description": "Delivery policy.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/DeliveryPolicy"
+                      }
+                    ]
+                  },
+                  "enabled": {
+                    "description": "Whether the rule starts enabled (defaults to `true`).",
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "frequency": {
+                    "description": "Evaluation frequency.",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/AlertFrequency"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "description": "Human-readable rule name.",
+                    "type": "string"
+                  },
+                  "universes": {
+                    "description": "Target universes evaluated by this rule.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/UniverseTarget"
+                    }
+                  },
+                  "workspace_id": {
+                    "description": "Optional workspace scope.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created group alpha-alert rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertRuleDto",
+                  "description": "Persisted group alert rule DTO.",
+                  "type": "object",
+                  "required": [
+                    "condition",
+                    "created_at",
+                    "delivery",
+                    "enabled",
+                    "frequency",
+                    "id",
+                    "name",
+                    "owner",
+                    "universes",
+                    "updated_at"
+                  ],
+                  "properties": {
+                    "condition": {
+                      "description": "Trigger condition.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertCondition"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "description": "Creation timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "delivery": {
+                      "description": "Delivery policy.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DeliveryPolicy"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "description": "Whether the rule is currently active.",
+                      "type": "boolean"
+                    },
+                    "frequency": {
+                      "description": "Evaluation frequency.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertFrequency"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "description": "Unique rule identifier.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable rule name.",
+                      "type": "string"
+                    },
+                    "owner": {
+                      "description": "Owning caller/user identifier.",
+                      "type": "string"
+                    },
+                    "snoozed_until": {
+                      "description": "Optional snooze expiry timestamp (UTC).",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "universes": {
+                      "description": "Target universes evaluated by this rule.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/UniverseTarget"
+                      }
+                    },
+                    "updated_at": {
+                      "description": "Last update timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "workspace_id": {
+                      "description": "Optional workspace scope.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
+    "/alerts/rules/{id}": {
+      "get": null,
+      "post": null,
+      "put": null,
+      "patch": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Partially update a caller-scoped group alpha-alert rule",
+        "operationId": "updateAlertRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "UpdateAlertRuleRequest",
+                "description": "Request payload to partially update an existing alert rule.",
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "description": "Updated trigger condition.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/AlertCondition"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "delivery": {
+                    "description": "Updated delivery policy.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/DeliveryPolicy"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "enabled": {
+                    "description": "Updated enabled state.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "frequency": {
+                    "description": "Updated evaluation frequency.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/AlertFrequency"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "description": "Updated rule name.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "snoozed_until": {
+                    "description": "Updated snooze expiry timestamp (UTC).",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "universes": {
+                    "description": "Updated target universes.",
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "$ref": "#/definitions/UniverseTarget"
+                    }
+                  },
+                  "workspace_id": {
+                    "description": "Updated workspace scope.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated group alpha-alert rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertRuleDto",
+                  "description": "Persisted group alert rule DTO.",
+                  "type": "object",
+                  "required": [
+                    "condition",
+                    "created_at",
+                    "delivery",
+                    "enabled",
+                    "frequency",
+                    "id",
+                    "name",
+                    "owner",
+                    "universes",
+                    "updated_at"
+                  ],
+                  "properties": {
+                    "condition": {
+                      "description": "Trigger condition.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertCondition"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "description": "Creation timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "delivery": {
+                      "description": "Delivery policy.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DeliveryPolicy"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "description": "Whether the rule is currently active.",
+                      "type": "boolean"
+                    },
+                    "frequency": {
+                      "description": "Evaluation frequency.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertFrequency"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "description": "Unique rule identifier.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable rule name.",
+                      "type": "string"
+                    },
+                    "owner": {
+                      "description": "Owning caller/user identifier.",
+                      "type": "string"
+                    },
+                    "snoozed_until": {
+                      "description": "Optional snooze expiry timestamp (UTC).",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "universes": {
+                      "description": "Target universes evaluated by this rule.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/UniverseTarget"
+                      }
+                    },
+                    "updated_at": {
+                      "description": "Last update timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "workspace_id": {
+                      "description": "Optional workspace scope.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "delete": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Delete a caller-scoped group alpha-alert rule",
+        "operationId": "deleteAlertRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AnyValue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/alerts/rules/{id}/snooze": {
+      "get": null,
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Snooze a caller-scoped group alpha-alert rule",
+        "operationId": "snoozeAlertRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "SnoozeAlertRuleRequest",
+                "description": "Request payload to snooze an alert rule until a timestamp or for N minutes.",
+                "type": "object",
+                "properties": {
+                  "minutes": {
+                    "description": "Relative snooze duration in minutes from request time.",
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "uint32",
+                    "minimum": 0.0
+                  },
+                  "until": {
+                    "description": "Explicit snooze expiry timestamp (UTC).",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snoozed group alpha-alert rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "AlertRuleDto",
+                  "description": "Persisted group alert rule DTO.",
+                  "type": "object",
+                  "required": [
+                    "condition",
+                    "created_at",
+                    "delivery",
+                    "enabled",
+                    "frequency",
+                    "id",
+                    "name",
+                    "owner",
+                    "universes",
+                    "updated_at"
+                  ],
+                  "properties": {
+                    "condition": {
+                      "description": "Trigger condition.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertCondition"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "description": "Creation timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "delivery": {
+                      "description": "Delivery policy.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/DeliveryPolicy"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "description": "Whether the rule is currently active.",
+                      "type": "boolean"
+                    },
+                    "frequency": {
+                      "description": "Evaluation frequency.",
+                      "allOf": [
+                        {
+                          "$ref": "#/definitions/AlertFrequency"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "description": "Unique rule identifier.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable rule name.",
+                      "type": "string"
+                    },
+                    "owner": {
+                      "description": "Owning caller/user identifier.",
+                      "type": "string"
+                    },
+                    "snoozed_until": {
+                      "description": "Optional snooze expiry timestamp (UTC).",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "universes": {
+                      "description": "Target universes evaluated by this rule.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/UniverseTarget"
+                      }
+                    },
+                    "updated_at": {
+                      "description": "Last update timestamp (UTC).",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "workspace_id": {
+                      "description": "Optional workspace scope.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/alerts/{id}": {
       "get": null,
       "post": null,
@@ -7370,6 +8501,472 @@
   },
   "components": {
     "schemas": {
+      "AlertCondition": {
+        "description": "Trigger condition evaluated against the rule's target universes.",
+        "oneOf": [
+          {
+            "description": "Screener membership edge or level condition.",
+            "type": "object",
+            "required": [
+              "kind",
+              "screen",
+              "trigger"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "screen_edge"
+                ]
+              },
+              "screen": {
+                "description": "Screener preset or inline filter definition.",
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/ScreenSource"
+                  }
+                ]
+              },
+              "trigger": {
+                "description": "Edge/level trigger mode.",
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/EdgeTrigger"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "description": "Corporate/fundamental event stream match.",
+            "type": "object",
+            "required": [
+              "event_kinds",
+              "kind"
+            ],
+            "properties": {
+              "event_kinds": {
+                "description": "Event kinds to match.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/AlertEventKind"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "event_match"
+                ]
+              },
+              "symbol_filter": {
+                "description": "Optional subset of instruments to restrict matching to.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/definitions/InstrumentId"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AlertDigestsResponse": {
+        "title": "AlertDigestsResponse",
+        "description": "Response wrapper for digest preferences and pending digest items.",
+        "type": "object",
+        "required": [
+          "pending",
+          "preferences"
+        ],
+        "properties": {
+          "pending": {
+            "description": "Pending alert events queued for digest delivery.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AlertEventDto"
+            }
+          },
+          "preferences": {
+            "description": "User's digest notification preferences.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DigestPreferencesDto"
+              }
+            ]
+          }
+        }
+      },
+      "AlertEventDto": {
+        "description": "Recorded alert firing event DTO.",
+        "type": "object",
+        "required": [
+          "id",
+          "instrument",
+          "matched_universes",
+          "observed_at",
+          "owner",
+          "rule_id",
+          "summary",
+          "trigger_kind"
+        ],
+        "properties": {
+          "delivered_at": {
+            "description": "Delivery timestamp (UTC), if already dispatched.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "description": "Unique event identifier.",
+            "type": "string"
+          },
+          "instrument": {
+            "description": "Matched instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "matched_universes": {
+            "description": "Universe labels that matched the instrument.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "metrics": {
+            "description": "Exact numeric metrics captured at observation time.",
+            "default": {},
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+            }
+          },
+          "observed_at": {
+            "description": "Observation timestamp (UTC).",
+            "type": "string",
+            "format": "date-time"
+          },
+          "owner": {
+            "description": "Owning caller/user identifier.",
+            "type": "string"
+          },
+          "rule_id": {
+            "description": "Rule identifier that produced this event.",
+            "type": "string"
+          },
+          "summary": {
+            "description": "Human-readable alert summary.",
+            "type": "string"
+          },
+          "trigger_kind": {
+            "description": "Trigger kind label (e.g. `enter`, `exit`, `results_declared`).",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "Optional workspace scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertEventKind": {
+        "description": "Fundamental / corporate event kinds monitored by [`AlertCondition::EventMatch`].",
+        "oneOf": [
+          {
+            "description": "Quarterly/annual financial results declared.",
+            "type": "string",
+            "enum": [
+              "results_declared"
+            ]
+          },
+          {
+            "description": "Upcoming results calendar notice.",
+            "type": "string",
+            "enum": [
+              "upcoming_results"
+            ]
+          },
+          {
+            "description": "Dividend, split, bonus, or rights issue corporate action.",
+            "type": "string",
+            "enum": [
+              "corporate_action"
+            ]
+          },
+          {
+            "description": "Exchange corporate filing / announcement.",
+            "type": "string",
+            "enum": [
+              "corporate_announcement"
+            ]
+          },
+          {
+            "description": "Earnings conference call scheduled or transcript published.",
+            "type": "string",
+            "enum": [
+              "earnings_call"
+            ]
+          },
+          {
+            "description": "New research report or dossier published.",
+            "type": "string",
+            "enum": [
+              "research_report"
+            ]
+          },
+          {
+            "description": "Exchange block or bulk deal reported.",
+            "type": "string",
+            "enum": [
+              "block_bulk_deal"
+            ]
+          },
+          {
+            "description": "Insider / SAST disclosure reported.",
+            "type": "string",
+            "enum": [
+              "insider_sast_deal"
+            ]
+          },
+          {
+            "description": "Quality-Value-Momentum regime transition.",
+            "type": "string",
+            "enum": [
+              "qvm_transition"
+            ]
+          }
+        ]
+      },
+      "AlertEventsResponse": {
+        "title": "AlertEventsResponse",
+        "description": "Response wrapper for listing alert events.",
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "description": "Matching alert events.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AlertEventDto"
+            }
+          }
+        }
+      },
+      "AlertFrequency": {
+        "description": "Evaluation cadence for an alert rule.",
+        "oneOf": [
+          {
+            "description": "Every 15 minutes.",
+            "type": "string",
+            "enum": [
+              "m15"
+            ]
+          },
+          {
+            "description": "Every 30 minutes.",
+            "type": "string",
+            "enum": [
+              "m30"
+            ]
+          },
+          {
+            "description": "Every hour.",
+            "type": "string",
+            "enum": [
+              "h1"
+            ]
+          },
+          {
+            "description": "Once per trading day.",
+            "type": "string",
+            "enum": [
+              "daily"
+            ]
+          }
+        ]
+      },
+      "AlertPresetsResponse": {
+        "title": "AlertPresetsResponse",
+        "description": "Response wrapper for listing built-in alpha alert presets.",
+        "type": "object",
+        "required": [
+          "presets"
+        ],
+        "properties": {
+          "presets": {
+            "description": "Available alpha alert presets.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AlphaAlertPresetDto"
+            }
+          }
+        }
+      },
+      "AlertRuleDto": {
+        "title": "AlertRuleDto",
+        "description": "Persisted group alert rule DTO.",
+        "type": "object",
+        "required": [
+          "condition",
+          "created_at",
+          "delivery",
+          "enabled",
+          "frequency",
+          "id",
+          "name",
+          "owner",
+          "universes",
+          "updated_at"
+        ],
+        "properties": {
+          "condition": {
+            "description": "Trigger condition.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertCondition"
+              }
+            ]
+          },
+          "created_at": {
+            "description": "Creation timestamp (UTC).",
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivery": {
+            "description": "Delivery policy.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DeliveryPolicy"
+              }
+            ]
+          },
+          "enabled": {
+            "description": "Whether the rule is currently active.",
+            "type": "boolean"
+          },
+          "frequency": {
+            "description": "Evaluation frequency.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertFrequency"
+              }
+            ]
+          },
+          "id": {
+            "description": "Unique rule identifier.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Human-readable rule name.",
+            "type": "string"
+          },
+          "owner": {
+            "description": "Owning caller/user identifier.",
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "Optional snooze expiry timestamp (UTC).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "universes": {
+            "description": "Target universes evaluated by this rule.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/UniverseTarget"
+            }
+          },
+          "updated_at": {
+            "description": "Last update timestamp (UTC).",
+            "type": "string",
+            "format": "date-time"
+          },
+          "workspace_id": {
+            "description": "Optional workspace scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertRulesResponse": {
+        "title": "AlertRulesResponse",
+        "description": "Response wrapper for listing alert rules.",
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "description": "Matching alert rules.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AlertRuleDto"
+            }
+          }
+        }
+      },
+      "AlphaAlertPresetDto": {
+        "description": "Built-in alpha alert preset definition.",
+        "type": "object",
+        "required": [
+          "category",
+          "condition",
+          "default_frequency",
+          "description",
+          "id",
+          "name"
+        ],
+        "properties": {
+          "category": {
+            "description": "Preset category (e.g. `momentum`, `fundamental`, `events`).",
+            "type": "string"
+          },
+          "condition": {
+            "description": "Preconfigured alert condition.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertCondition"
+              }
+            ]
+          },
+          "default_frequency": {
+            "description": "Recommended evaluation frequency.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertFrequency"
+              }
+            ]
+          },
+          "description": {
+            "description": "Short explanation of what the preset detects.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique preset identifier.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Human-readable preset name.",
+            "type": "string"
+          }
+        }
+      },
       "AnalogEpisode": {
         "description": "Historical analog episode matching active Markov + Volatility state.",
         "type": "object",
@@ -8190,6 +9787,68 @@
           }
         }
       },
+      "CreateAlertRuleRequest": {
+        "title": "CreateAlertRuleRequest",
+        "description": "Request payload to create a new alert rule.",
+        "type": "object",
+        "required": [
+          "condition",
+          "delivery",
+          "frequency",
+          "name",
+          "universes"
+        ],
+        "properties": {
+          "condition": {
+            "description": "Trigger condition.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertCondition"
+              }
+            ]
+          },
+          "delivery": {
+            "description": "Delivery policy.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DeliveryPolicy"
+              }
+            ]
+          },
+          "enabled": {
+            "description": "Whether the rule starts enabled (defaults to `true`).",
+            "default": true,
+            "type": "boolean"
+          },
+          "frequency": {
+            "description": "Evaluation frequency.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AlertFrequency"
+              }
+            ]
+          },
+          "name": {
+            "description": "Human-readable rule name.",
+            "type": "string"
+          },
+          "universes": {
+            "description": "Target universes evaluated by this rule.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/UniverseTarget"
+            }
+          },
+          "workspace_id": {
+            "description": "Optional workspace scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateChatThreadRequest": {
         "title": "CreateChatThreadRequest",
         "description": "Request body for `POST /api/v2/chat/threads`.",
@@ -8511,6 +10170,71 @@
           }
         }
       },
+      "DeliveryMode": {
+        "description": "Delivery cadence for triggered alerts.",
+        "oneOf": [
+          {
+            "description": "Deliver immediately as events occur.",
+            "type": "string",
+            "enum": [
+              "live"
+            ]
+          },
+          {
+            "description": "Batch into an hourly digest.",
+            "type": "string",
+            "enum": [
+              "hourly_digest"
+            ]
+          },
+          {
+            "description": "Batch into a daily digest.",
+            "type": "string",
+            "enum": [
+              "daily_digest"
+            ]
+          },
+          {
+            "description": "Batch into an end-of-day summary.",
+            "type": "string",
+            "enum": [
+              "eod_summary"
+            ]
+          }
+        ]
+      },
+      "DeliveryPolicy": {
+        "description": "Delivery policy attached to an alert rule.",
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "channels": {
+            "description": "Target notification channels.",
+            "default": [],
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/NotificationChannel"
+            }
+          },
+          "cooldown_secs": {
+            "description": "Minimum cooldown between repeated alerts for the same instrument, in seconds.",
+            "default": 0,
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "mode": {
+            "description": "Live vs digest delivery mode.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DeliveryMode"
+              }
+            ]
+          }
+        }
+      },
       "DerivativesSource": {
         "title": "DerivativesSource",
         "description": "Where the points were read from.",
@@ -8527,6 +10251,78 @@
             "type": "string",
             "enum": [
               "live_buffer"
+            ]
+          }
+        ]
+      },
+      "DigestPreferencesDto": {
+        "description": "User-level notification digest preferences.",
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "channels": {
+            "description": "Configured notification channels.",
+            "default": [],
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/NotificationChannel"
+            }
+          },
+          "mode": {
+            "description": "Default digest delivery mode.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DeliveryMode"
+              }
+            ]
+          },
+          "quiet_end_ist": {
+            "description": "Optional quiet-hours end in IST (`HH:MM`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quiet_start_ist": {
+            "description": "Optional quiet-hours start in IST (`HH:MM`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "EdgeTrigger": {
+        "description": "Edge transition semantics for screen-based alerts.",
+        "oneOf": [
+          {
+            "description": "Fire when an instrument enters the screen match set.",
+            "type": "string",
+            "enum": [
+              "enter"
+            ]
+          },
+          {
+            "description": "Fire when an instrument exits the screen match set.",
+            "type": "string",
+            "enum": [
+              "exit"
+            ]
+          },
+          {
+            "description": "Fire on both entry and exit transitions.",
+            "type": "string",
+            "enum": [
+              "both"
+            ]
+          },
+          {
+            "description": "Fire for every instrument currently matching the screen.",
+            "type": "string",
+            "enum": [
+              "level"
             ]
           }
         ]
@@ -13159,6 +14955,66 @@
           }
         }
       },
+      "NotificationChannel": {
+        "description": "Notification transport channel.",
+        "oneOf": [
+          {
+            "description": "In-app WebSocket stream.",
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "in_app_ws"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Outbound HTTP webhook URL.",
+            "type": "object",
+            "required": [
+              "kind",
+              "url"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "webhook"
+                ]
+              },
+              "url": {
+                "description": "Destination webhook URL.",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "description": "Outbound email address.",
+            "type": "object",
+            "required": [
+              "address",
+              "kind"
+            ],
+            "properties": {
+              "address": {
+                "description": "Destination email address.",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "email"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "OptionChainRowDto": {
         "title": "OptionChainRowDto",
         "description": "Symmetrical Call + Strike + Put row for an option chain table.",
@@ -17754,6 +19610,50 @@
           }
         }
       },
+      "ScreenSource": {
+        "description": "Screen definition referenced by a [`AlertCondition::ScreenEdge`].",
+        "oneOf": [
+          {
+            "description": "Named built-in or saved screener preset.",
+            "type": "object",
+            "required": [
+              "kind",
+              "preset_id"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "preset"
+                ]
+              },
+              "preset_id": {
+                "description": "Preset identifier.",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "description": "Inline screener filter specification.",
+            "type": "object",
+            "required": [
+              "filters",
+              "kind"
+            ],
+            "properties": {
+              "filters": {
+                "description": "Opaque filter JSON payload validated by the screener engine."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inline"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ScreenerQuery": {
         "title": "ScreenerQuery",
         "description": "`GET /screener/scans` query parameters.\n\nThe structured values are JSON text inside the query string, so the whole request is one flat string map on every transport.",
@@ -18215,6 +20115,31 @@
                 "$ref": "#/definitions/SmartOiSideDto"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SnoozeAlertRuleRequest": {
+        "title": "SnoozeAlertRuleRequest",
+        "description": "Request payload to snooze an alert rule until a timestamp or for N minutes.",
+        "type": "object",
+        "properties": {
+          "minutes": {
+            "description": "Relative snooze duration in minutes from request time.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "until": {
+            "description": "Explicit snooze expiry timestamp (UTC).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         },
         "additionalProperties": false
@@ -19703,6 +21628,47 @@
           }
         ]
       },
+      "SubscribeAlertPackRequest": {
+        "title": "SubscribeAlertPackRequest",
+        "description": "Request payload to subscribe to a built-in alpha alert pack.",
+        "type": "object",
+        "required": [
+          "pack_id",
+          "universes"
+        ],
+        "properties": {
+          "delivery": {
+            "description": "Optional delivery policy override.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DeliveryPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pack_id": {
+            "description": "Alert pack identifier.",
+            "type": "string"
+          },
+          "universes": {
+            "description": "Target universes to apply the pack's rules to.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/UniverseTarget"
+            }
+          },
+          "workspace_id": {
+            "description": "Optional workspace scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "SuitabilityReason": {
         "description": "A reason with human-readable detail.",
         "type": "object",
@@ -20951,6 +22917,114 @@
           }
         }
       },
+      "UniverseTarget": {
+        "description": "Target universe evaluated by an alert rule.",
+        "oneOf": [
+          {
+            "description": "Instruments held in a user portfolio.",
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "description": "Portfolio identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "portfolio"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Instruments tracked in a user watchlist.",
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "description": "Watchlist identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "watchlist"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Constituents of a named index (e.g. `nifty50`).",
+            "type": "object",
+            "required": [
+              "index_id",
+              "kind"
+            ],
+            "properties": {
+              "index_id": {
+                "description": "Canonical index identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "index"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Constituents of a named sector.",
+            "type": "object",
+            "required": [
+              "kind",
+              "sector"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sector"
+                ]
+              },
+              "sector": {
+                "description": "Sector name or identifier.",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "description": "Explicit list of instruments.",
+            "type": "object",
+            "required": [
+              "instruments",
+              "kind"
+            ],
+            "properties": {
+              "instruments": {
+                "description": "Instruments to monitor.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/InstrumentId"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "explicit"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "UniversesResponse": {
         "title": "UniversesResponse",
         "description": "`GET /universes` response body.",
@@ -20982,6 +23056,86 @@
             }
           }
         }
+      },
+      "UpdateAlertRuleRequest": {
+        "title": "UpdateAlertRuleRequest",
+        "description": "Request payload to partially update an existing alert rule.",
+        "type": "object",
+        "properties": {
+          "condition": {
+            "description": "Updated trigger condition.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AlertCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delivery": {
+            "description": "Updated delivery policy.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DeliveryPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "description": "Updated enabled state.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "frequency": {
+            "description": "Updated evaluation frequency.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AlertFrequency"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "description": "Updated rule name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snoozed_until": {
+            "description": "Updated snooze expiry timestamp (UTC).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "universes": {
+            "description": "Updated target universes.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/definitions/UniverseTarget"
+            }
+          },
+          "workspace_id": {
+            "description": "Updated workspace scope.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "VolatilityRegime": {
         "description": "Trailing volatility regime classification (empirical terciles).",

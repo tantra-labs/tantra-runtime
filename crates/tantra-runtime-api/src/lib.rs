@@ -14,6 +14,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![deny(unsafe_code)]
 
+pub mod alerts;
 pub mod cache;
 pub mod capabilities;
 #[cfg(feature = "client")]
@@ -42,6 +43,13 @@ pub mod universes;
 pub mod verify;
 pub mod wire;
 
+pub use alerts::{
+    AlertCondition, AlertDigestsResponse, AlertEventDto, AlertEventKind, AlertEventsResponse,
+    AlertFrequency, AlertPresetsResponse, AlertRuleDto, AlertRulesResponse, AlphaAlertPresetDto,
+    CreateAlertRuleRequest, DeliveryMode, DeliveryPolicy, DigestPreferencesDto, EdgeTrigger,
+    NotificationChannel, ScreenSource, SnoozeAlertRuleRequest, SubscribeAlertPackRequest,
+    UniverseTarget, UpdateAlertRuleRequest,
+};
 pub use cache::{CacheKey, CachedResult, ResultCache, canonical_json_bytes};
 pub use capabilities::{Capabilities, CapabilityManifest};
 pub use experimental_analysis::{

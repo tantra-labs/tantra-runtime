@@ -7,6 +7,7 @@
 //! passed explicitly as [`chrono::DateTime<Utc>`] parameters — the store layer
 //! never reads a clock implicitly in domain arithmetic.
 
+pub mod alerts;
 pub mod approvals;
 pub mod audit;
 pub mod correlation;
@@ -31,6 +32,11 @@ pub mod trade_journal;
 pub mod traders;
 pub mod trading_state_events;
 
+pub use alerts::{
+    AlertStore, AlertStoreError, DEFAULT_EVENT_LIST_LIMIT, MAX_EVENT_LIST_LIMIT, SqlxAlertStore,
+    StoredAlertEvent, StoredAlertRule, StoredDigestPrefs, StoredDigestQueueEntry,
+    UpdateAlertRulePatch,
+};
 pub use approvals::{
     ApprovalRepository, ApprovalStatus, ApprovalStore, ApprovalStoreError, StoredApproval,
 };

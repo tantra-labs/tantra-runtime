@@ -285,6 +285,11 @@ pub struct AppState {
     /// Bounded fan-out of per-step research progress to `/api/v2/stream` (gap 0047); owner-scoped
     /// at delivery, never persisted.
     pub research_progress: tokio::sync::broadcast::Sender<crate::dossiers::ResearchStepProgress>,
+    /// Group-level alpha-alert rules, diff state, events, and digest queues (`tantra-runtime` plan 0007);
+    /// `None` until [`AppState::with_database`] or [`AppState::with_alert_store`] is called.
+    pub alerts: Option<Arc<dyn tantra_runtime_persistence::AlertStore>>,
+    /// Bounded fan-out of live group alert events to `/api/v2/stream`.
+    pub alert_events: tokio::sync::broadcast::Sender<tantra_runtime_api::AlertEventDto>,
     /// Reader over the `tantra-data` block/bulk-deal projections (`{root}/catalog/block_deals`)
     /// behind `GET /block-deals`; `None` until configured
     /// ([`AppState::with_block_deals`]).
@@ -486,6 +491,8 @@ impl AppState {
                 crate::dossiers::RESEARCH_PROGRESS_CAPACITY,
             )
             .0,
+            alerts: None,
+            alert_events: tokio::sync::broadcast::channel(128).0,
             block_deals: None,
             classifications: Arc::default(),
             universes: Arc::default(),
@@ -762,9 +769,25 @@ impl AppState {
 
     /// Attaches the database the chat agent persists sessions to
     /// (docs/gaps/0006): when set, `ChatRuntime::from_config_with_tools` uses
-    /// `SqlxSessionStore` instead of the in-memory store.
+    /// `SqlxSessionStore` instead of the in-memory store. Also auto-attaches
+    /// [`tantra_runtime_persistence::SqlxAlertStore`] when no alert store is set.
     pub fn with_database(mut self, database: tantra_runtime_persistence::Database) -> Self {
-        self.database = Some(Arc::new(database));
+        let db = Arc::new(database);
+        if self.alerts.is_none() {
+            self.alerts = Some(Arc::new(tantra_runtime_persistence::SqlxAlertStore::new(
+                db.as_ref(),
+            )));
+        }
+        self.database = Some(db);
+        self
+    }
+
+    /// Attaches a custom [`tantra_runtime_persistence::AlertStore`] backing `/api/v2/alerts/*`.
+    pub fn with_alert_store(
+        mut self,
+        store: Arc<dyn tantra_runtime_persistence::AlertStore>,
+    ) -> Self {
+        self.alerts = Some(store);
         self
     }
 

@@ -24,6 +24,8 @@ use tower_http::{
     trace::TraceLayer,
 };
 
+pub mod alerts;
+mod alerts_ports;
 mod alerts_routes;
 mod auth;
 mod bar_pump;

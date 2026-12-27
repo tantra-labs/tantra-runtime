@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::route_table::{RouteEntry, RouteTable};
 use crate::{
-    AppState, RouteScope, derivatives_lab, market, options_chain, orders, screener, universes,
+    AppState, RouteScope, alerts, derivatives_lab, market, options_chain, orders, screener,
+    universes,
 };
 
 pub(crate) fn v2_only_routes() -> Router<Arc<AppState>> {
@@ -19,6 +20,7 @@ pub(crate) fn v2_only_manifest() -> Vec<RouteEntry> {
 }
 
 fn v2_only_table() -> RouteTable {
+    const AUTHED: RouteScope = RouteScope::Authenticated;
     const READ: RouteScope = RouteScope::Required("read");
     const TRADE: RouteScope = RouteScope::Required("trade");
     const ADMIN: RouteScope = RouteScope::Required("admin");
@@ -78,5 +80,90 @@ fn v2_only_table() -> RouteTable {
         .with_tag("research")
         .with_response_schema::<tantra_runtime_api::TradePlanPreviewResponse>(
             "Quantized, risk-sized trade plan and optional detected chart pattern",
+        )
+        .post("/alerts/rules", alerts::create_alert_rule, AUTHED)
+        .with_op_id("createAlertRule")
+        .with_summary("Create a caller-scoped group alpha-alert rule")
+        .with_tag("alerts")
+        .with_request_schema::<tantra_runtime_api::CreateAlertRuleRequest>()
+        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Created group alpha-alert rule")
+        .get("/alerts/rules", alerts::list_alert_rules, AUTHED)
+        .with_op_id("listAlertRules")
+        .with_summary("List caller-scoped group alpha-alert rules")
+        .with_tag("alerts")
+        .with_response_schema::<tantra_runtime_api::AlertRulesResponse>(
+            "Caller-scoped group alpha-alert rules",
+        )
+        .patch("/alerts/rules/:id", alerts::update_alert_rule, AUTHED)
+        .with_op_id("updateAlertRule")
+        .with_summary("Partially update a caller-scoped group alpha-alert rule")
+        .with_tag("alerts")
+        .with_request_schema::<tantra_runtime_api::UpdateAlertRuleRequest>()
+        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Updated group alpha-alert rule")
+        .delete("/alerts/rules/:id", alerts::delete_alert_rule, AUTHED)
+        .with_op_id("deleteAlertRule")
+        .with_summary("Delete a caller-scoped group alpha-alert rule")
+        .with_tag("alerts")
+        .post(
+            "/alerts/rules/:id/snooze",
+            alerts::snooze_alert_rule,
+            AUTHED,
+        )
+        .with_op_id("snoozeAlertRule")
+        .with_summary("Snooze a caller-scoped group alpha-alert rule")
+        .with_tag("alerts")
+        .with_request_schema::<tantra_runtime_api::SnoozeAlertRuleRequest>()
+        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Snoozed group alpha-alert rule")
+        .get("/alerts/presets", alerts::list_alert_presets, READ)
+        .with_op_id("listAlertPresets")
+        .with_summary("List built-in alpha-alert preset packs")
+        .with_tag("alerts")
+        .with_response_schema::<tantra_runtime_api::AlertPresetsResponse>(
+            "Built-in alpha-alert preset packs",
+        )
+        .post(
+            "/alerts/presets/subscribe",
+            alerts::subscribe_alert_pack,
+            AUTHED,
+        )
+        .with_op_id("subscribeAlertPack")
+        .with_summary("Subscribe to a built-in alpha-alert preset pack")
+        .with_tag("alerts")
+        .with_request_schema::<tantra_runtime_api::SubscribeAlertPackRequest>()
+        .with_response_schema::<tantra_runtime_api::AlertRuleDto>(
+            "Created alert rule from preset pack",
+        )
+        .get("/alerts/events", alerts::list_alert_events, AUTHED)
+        .with_op_id("listAlertEvents")
+        .with_summary("List caller-scoped fired group alert events")
+        .with_tag("alerts")
+        .with_response_schema::<tantra_runtime_api::AlertEventsResponse>(
+            "Caller-scoped fired group alert events",
+        )
+        .get("/alerts/digests", alerts::list_alert_digests, AUTHED)
+        .with_op_id("listAlertDigests")
+        .with_summary("List caller digest preferences and pending digest alert events")
+        .with_tag("alerts")
+        .with_response_schema::<tantra_runtime_api::AlertDigestsResponse>(
+            "Digest preferences and pending alert events",
+        )
+        .post(
+            "/alerts/digests/preferences",
+            alerts::update_digest_preferences,
+            AUTHED,
+        )
+        .with_op_id("updateDigestPreferences")
+        .with_summary("Update caller notification digest preferences")
+        .with_tag("alerts")
+        .with_request_schema::<tantra_runtime_api::DigestPreferencesDto>()
+        .with_response_schema::<tantra_runtime_api::DigestPreferencesDto>(
+            "Updated digest preferences",
+        )
+        .post("/alerts/evaluate", alerts::post_evaluate_alerts, AUTHED)
+        .with_op_id("evaluateAlerts")
+        .with_summary("Evaluate enabled, non-snoozed group alert rules for the caller")
+        .with_tag("alerts")
+        .with_response_schema::<tantra_runtime_api::AlertEventsResponse>(
+            "Newly fired group alert events",
         )
 }

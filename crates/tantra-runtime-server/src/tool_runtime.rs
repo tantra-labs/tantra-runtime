@@ -167,6 +167,18 @@ impl ToolRuntime {
                 bars,
                 Arc::clone(loop_cell),
             )))
+            .with_screener_port(Arc::new(crate::alerts_ports::RuntimeScreenerPort::new(
+                Arc::clone(loop_cell),
+            )))
+            .with_universe_port(Arc::new(crate::alerts_ports::RuntimeUniversePort::new(
+                Arc::clone(loop_cell),
+            )))
+            .with_alert_rule_port(Arc::new(crate::alerts_ports::RuntimeAlertRulePort::new(
+                Arc::clone(loop_cell),
+            )))
+            .with_watchlist_port(Arc::new(crate::alerts_ports::RuntimeWatchlistPort::new(
+                Arc::clone(loop_cell),
+            )))
             .with_chat_tools(registry.snapshot());
         if let Some(reader) = decision_audit_reader {
             server = server.with_decision_audit_reader(reader);
