@@ -403,3 +403,117 @@ pub struct FuturesBuildupCycleResponse {
     /// Latest-session annualized carry (%), `null` when no sessions exist.
     pub latest_annualized_carry_pct: Option<Decimal>,
 }
+
+/// Hard cap on entries returned by `/futures/heatmap`.
+pub const MAX_FUTURES_HEATMAP_ENTRIES: usize = 500;
+
+/// `GET /api/v2/futures/heatmap` query parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuturesHeatmapQuery {
+    /// Session date (`YYYY-MM-DD`). Defaults to the latest available session per underlying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    /// Optional case-insensitive sector filter (e.g. `"Financial Services"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector: Option<String>,
+    /// Maximum number of entries to return (1..=500).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Validated [`FuturesHeatmapQuery`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFuturesHeatmapQuery {
+    /// Optional session date bound.
+    pub as_of: Option<NaiveDate>,
+    /// Optional sector filter.
+    pub sector: Option<String>,
+    /// Optional entry cap (`1..=MAX_FUTURES_HEATMAP_ENTRIES`).
+    pub limit: Option<usize>,
+}
+
+impl FuturesHeatmapQuery {
+    /// Validates the query without reading any clock or store.
+    pub fn resolve(&self) -> Result<ResolvedFuturesHeatmapQuery, ErrorDetail> {
+        let as_of = optional_date("as_of", "invalid_as_of", self.as_of.as_deref())?;
+        let sector = self
+            .sector
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let limit = match self.limit {
+            None => None,
+            Some(n) if (1..=MAX_FUTURES_HEATMAP_ENTRIES).contains(&(n as usize)) => {
+                Some(n as usize)
+            }
+            Some(n) => {
+                return Err(invalid(
+                    "limit",
+                    "out_of_range",
+                    format!("limit {n} must be an integer in 1..={MAX_FUTURES_HEATMAP_ENTRIES}"),
+                ));
+            }
+        };
+        Ok(ResolvedFuturesHeatmapQuery {
+            as_of,
+            sector,
+            limit,
+        })
+    }
+}
+
+/// One underlying's latest futures buildup entry in `GET /api/v2/futures/heatmap`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuturesHeatmapEntryDto {
+    /// F&O underlying root (e.g. `"NIFTY"`, `"RELIANCE"`).
+    pub underlying: String,
+    /// Sector classification when known.
+    pub sector: Option<String>,
+    /// Latest trading date evaluated.
+    pub trade_date: NaiveDate,
+    /// Four-quadrant buildup regime (`long_buildup`, `short_buildup`, `short_covering`, `long_unwinding`, `neutral`).
+    pub regime: String,
+    /// Futures-vs-spot basis (%).
+    pub basis: Option<Decimal>,
+    /// Annualized cost-of-carry (%).
+    pub annualized_carry_pct: Option<Decimal>,
+    /// End-of-session open interest (contracts).
+    pub oi: Decimal,
+    /// Session-over-session open-interest change (contracts).
+    pub oi_change: Decimal,
+    /// Session-over-session price change (%).
+    pub price_change_pct: Option<Decimal>,
+}
+
+/// Per-sector buildup count summary in `GET /api/v2/futures/heatmap`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SectorBuildupSummaryDto {
+    /// Sector name (or `"Unclassified"` when unknown).
+    pub sector: String,
+    /// Total underlyings in this sector.
+    pub count: usize,
+    /// Underlyings in `long_buildup`.
+    pub long_buildup: usize,
+    /// Underlyings in `short_buildup`.
+    pub short_buildup: usize,
+    /// Underlyings in `short_covering`.
+    pub short_covering: usize,
+    /// Underlyings in `long_unwinding`.
+    pub long_unwinding: usize,
+}
+
+/// Response of `GET /api/v2/futures/heatmap`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuturesHeatmapResponse {
+    /// Effective session date (`as_of` when given, else latest observed trade date).
+    pub as_of: Option<NaiveDate>,
+    /// Per-underlying heatmap entries.
+    pub entries: Vec<FuturesHeatmapEntryDto>,
+    /// Aggregated buildup counts per sector.
+    pub sectors: Vec<SectorBuildupSummaryDto>,
+}

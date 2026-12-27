@@ -1386,6 +1386,99 @@
       "patch": null,
       "delete": null
     },
+    "/futures/heatmap": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "Universe-wide futures buildup heatmap and sector aggregation",
+        "operationId": "getFuturesHeatmap",
+        "parameters": [
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "sector",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Universe-wide futures buildup heatmap inside the v2 envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "FuturesHeatmapResponse",
+                  "description": "Response of `GET /api/v2/futures/heatmap`.",
+                  "type": "object",
+                  "required": [
+                    "entries",
+                    "sectors"
+                  ],
+                  "properties": {
+                    "as_of": {
+                      "description": "Effective session date (`as_of` when given, else latest observed trade date).",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date"
+                    },
+                    "entries": {
+                      "description": "Per-underlying heatmap entries.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/FuturesHeatmapEntryDto"
+                      }
+                    },
+                    "sectors": {
+                      "description": "Aggregated buildup counts per sector.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/SectorBuildupSummaryDto"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/health": {
       "get": {
         "tags": [
@@ -10759,6 +10852,109 @@
           }
         ]
       },
+      "FuturesHeatmapEntryDto": {
+        "title": "FuturesHeatmapEntryDto",
+        "description": "One underlying's latest futures buildup entry in `GET /api/v2/futures/heatmap`.",
+        "type": "object",
+        "required": [
+          "oi",
+          "oi_change",
+          "regime",
+          "trade_date",
+          "underlying"
+        ],
+        "properties": {
+          "annualized_carry_pct": {
+            "description": "Annualized cost-of-carry (%).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "basis": {
+            "description": "Futures-vs-spot basis (%).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "oi": {
+            "description": "End-of-session open interest (contracts).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "oi_change": {
+            "description": "Session-over-session open-interest change (contracts).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "price_change_pct": {
+            "description": "Session-over-session price change (%).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "regime": {
+            "description": "Four-quadrant buildup regime (`long_buildup`, `short_buildup`, `short_covering`, `long_unwinding`, `neutral`).",
+            "type": "string"
+          },
+          "sector": {
+            "description": "Sector classification when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trade_date": {
+            "description": "Latest trading date evaluated.",
+            "type": "string",
+            "format": "date"
+          },
+          "underlying": {
+            "description": "F&O underlying root (e.g. `\"NIFTY\"`, `\"RELIANCE\"`).",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FuturesHeatmapResponse": {
+        "title": "FuturesHeatmapResponse",
+        "description": "Response of `GET /api/v2/futures/heatmap`.",
+        "type": "object",
+        "required": [
+          "entries",
+          "sectors"
+        ],
+        "properties": {
+          "as_of": {
+            "description": "Effective session date (`as_of` when given, else latest observed trade date).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "entries": {
+            "description": "Per-underlying heatmap entries.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/FuturesHeatmapEntryDto"
+            }
+          },
+          "sectors": {
+            "description": "Aggregated buildup counts per sector.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SectorBuildupSummaryDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "FuturesSessionDto": {
         "title": "FuturesSessionDto",
         "description": "One continuous near-month futures session.",
@@ -17095,7 +17291,7 @@
             ]
           },
           "cursor": {
-            "description": "Resume after this instrument id (a previous response's `next_cursor`); rows are in canonical instrument-id order, so the next page holds only ids sorting after it.",
+            "description": "Resume after this instrument id (a previous response's `next_cursor`); rows are in canonical instrument-id order (or `sort_by` order when `sort_by` is set), so the next page holds only rows sorting after it.",
             "type": [
               "string",
               "null"
@@ -17116,6 +17312,20 @@
             ],
             "format": "uint32",
             "minimum": 0.0
+          },
+          "sort_by": {
+            "description": "Metric key to sort matching rows by (e.g. `\"RSI\"`, `\"SMA20\"`, `\"close\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort_dir": {
+            "description": "Sort direction: `\"asc\"` or `\"desc\"` (defaults to `\"desc\"` when `sort_by` is set).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tf": {
             "description": "Timeframe of the bars evaluated (default `1d`).",
@@ -17192,6 +17402,56 @@
             }
           }
         }
+      },
+      "SectorBuildupSummaryDto": {
+        "title": "SectorBuildupSummaryDto",
+        "description": "Per-sector buildup count summary in `GET /api/v2/futures/heatmap`.",
+        "type": "object",
+        "required": [
+          "count",
+          "long_buildup",
+          "long_unwinding",
+          "sector",
+          "short_buildup",
+          "short_covering"
+        ],
+        "properties": {
+          "count": {
+            "description": "Total underlyings in this sector.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "long_buildup": {
+            "description": "Underlyings in `long_buildup`.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "long_unwinding": {
+            "description": "Underlyings in `long_unwinding`.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "sector": {
+            "description": "Sector name (or `\"Unclassified\"` when unknown).",
+            "type": "string"
+          },
+          "short_buildup": {
+            "description": "Underlyings in `short_buildup`.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "short_covering": {
+            "description": "Underlyings in `short_covering`.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          }
+        },
+        "additionalProperties": false
       },
       "SideStreakStats": {
         "description": "Descriptive distribution stats for one streak polarity side.",

@@ -4,11 +4,18 @@
 //! reads each instrument's bars through the ports and hands them to the pure evaluator, one
 //! instrument at a time so memory stays bounded by the largest single history.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use axum::{extract::State, response::Response};
-use tantra_runtime_api::wire::{BarAggregation, BarSpecification, PriceType};
-use tantra_runtime_api::{ScreenerQuery, ScreenerResponse, ScreenerResultRow, check_scan_budget};
+use tantra_core::InstrumentId;
+use tantra_runtime_api::wire::{
+    BarAggregation, BarSpecification, ErrorCode, ErrorDetail, PriceType,
+};
+use tantra_runtime_api::{
+    MAX_SCREENER_UNIVERSE, ResolvedScreenerUniverse, ScreenerQuery, ScreenerResponse,
+    ScreenerResultRow, ScreenerSortDir, check_scan_budget,
+};
 use tantra_runtime_engine::runtime::market_feed::ports::BarRequest;
 use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
 
@@ -84,12 +91,41 @@ pub(crate) async fn get_screener_scan(
             "screener timeframe has no core timeframe equivalent",
         ));
     }
+    let universe_ids: Vec<InstrumentId> = match &resolved.universe {
+        ResolvedScreenerUniverse::Explicit(ids) => ids.clone(),
+        ResolvedScreenerUniverse::Named(name) => {
+            let as_of = resolved
+                .to
+                .map(|dt| (dt - chrono::Duration::nanoseconds(1)).date_naive());
+            let members = state.universes.members(name, as_of);
+            if members.is_empty() {
+                return unprocessable(
+                    ErrorDetail::new(
+                        ErrorCode::ValidationInvalidRequest,
+                        format!("unknown or empty universe {name:?}"),
+                    )
+                    .with_context(serde_json::json!({
+                        "field": "universe",
+                        "reason": "unknown_universe",
+                    })),
+                );
+            }
+            let mut ids: Vec<InstrumentId> =
+                members.into_iter().map(|m| m.instrument.clone()).collect();
+            ids.sort_by_key(|id| id.to_string());
+            ids.dedup();
+            ids.truncate(MAX_SCREENER_UNIVERSE);
+            ids
+        }
+    };
     let mut rows: Vec<ScreenerResultRow> = Vec::new();
     let mut bars_read = 0usize;
     let mut next_cursor: Option<String> = None;
-    for id in &resolved.universe {
-        // The universe is sorted by canonical text, so a cursor is a simple lower bound.
-        if let Some(cursor) = &resolved.cursor
+    let is_ranked = resolved.sort_by.is_some();
+    for id in &universe_ids {
+        // When unsorted, the universe is sorted by canonical text, so a cursor is a lower bound.
+        if !is_ranked
+            && let Some(cursor) = &resolved.cursor
             && id.to_string().as_str() <= cursor.as_str()
         {
             continue;
@@ -121,7 +157,7 @@ pub(crate) async fn get_screener_scan(
         }
         match resolved.evaluate(id, &bars) {
             Ok(Some(row)) => {
-                if rows.len() == resolved.limit {
+                if !is_ranked && rows.len() == resolved.limit {
                     // One match past the page proves there is a next page.
                     next_cursor = rows.last().map(|r| {
                         format!(
@@ -137,6 +173,50 @@ pub(crate) async fn get_screener_scan(
             Ok(None) => {}
             Err(detail) => return unprocessable(detail),
         }
+    }
+    if let Some(sort_key) = &resolved.sort_by {
+        rows.sort_by(|a, b| {
+            let va = a.metrics.get(sort_key).and_then(|v| *v);
+            let vb = b.metrics.get(sort_key).and_then(|v| *v);
+            let metric_ord = match (va, vb) {
+                (Some(x), Some(y)) => match resolved.sort_dir {
+                    ScreenerSortDir::Asc => x.cmp(&y),
+                    ScreenerSortDir::Desc => y.cmp(&x),
+                },
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            };
+            metric_ord.then_with(|| {
+                a.instrument_id
+                    .to_string()
+                    .cmp(&b.instrument_id.to_string())
+            })
+        });
+        let start = resolved
+            .cursor
+            .as_deref()
+            .and_then(|c| rows.iter().position(|r| r.instrument_id.to_string() == c))
+            .map_or(0, |i| i + 1);
+        let remaining = &rows[start..];
+        let truncated = remaining.len() > resolved.limit;
+        let page: Vec<ScreenerResultRow> = remaining.iter().take(resolved.limit).cloned().collect();
+        let next_cursor = if truncated {
+            page.last().map(|r| {
+                format!(
+                    "{}.{}",
+                    r.instrument_id.symbol(),
+                    r.instrument_id.exchange()
+                )
+            })
+        } else {
+            None
+        };
+        return success(ScreenerResponse {
+            rows: page,
+            truncated,
+            next_cursor,
+        });
     }
     success(ScreenerResponse {
         rows,

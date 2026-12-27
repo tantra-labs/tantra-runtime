@@ -5,6 +5,7 @@
 //! Fail-closed: when no reader is wired the routes answer `503 service_unavailable`; they never
 //! synthesize an empty series. Responses are capped (`limit` / `sessions`).
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -22,8 +23,9 @@ use tantra_market_store::{
 };
 use tantra_runtime_api::derivatives_lab::{
     BuildupPhaseDto, DerivativesSource, FuturesBuildupCycleQuery, FuturesBuildupCycleResponse,
-    FuturesCycleDto, FuturesCycleRegimeDto, FuturesSessionDto, OptionsOiPointDto,
-    OptionsOiTimeseriesQuery, OptionsOiTimeseriesResponse, SmartOiBreakoutDto, SmartOiDto,
+    FuturesCycleDto, FuturesCycleRegimeDto, FuturesHeatmapEntryDto, FuturesHeatmapQuery,
+    FuturesHeatmapResponse, FuturesSessionDto, OptionsOiPointDto, OptionsOiTimeseriesQuery,
+    OptionsOiTimeseriesResponse, SectorBuildupSummaryDto, SmartOiBreakoutDto, SmartOiDto,
     SmartOiSideDto, SmartOiZoneDto,
 };
 use tantra_runtime_api::wire::{ErrorCode, ErrorDetail};
@@ -369,4 +371,131 @@ pub(crate) async fn get_futures_buildup_cycle(
     // The reader contract caps by `limit`; enforce the cap again defensively.
     let start = rows.len().saturating_sub(resolved.sessions);
     success(build_futures_response(&resolved.underlying, &rows[start..]))
+}
+
+fn quadrant_slug(q: BuildupQuadrant) -> &'static str {
+    match q {
+        BuildupQuadrant::LongBuildup => "long_buildup",
+        BuildupQuadrant::ShortBuildup => "short_buildup",
+        BuildupQuadrant::ShortCovering => "short_covering",
+        BuildupQuadrant::LongUnwinding => "long_unwinding",
+        BuildupQuadrant::Neutral => "neutral",
+    }
+}
+
+/// `GET /api/v2/futures/heatmap`: universe-wide latest futures buildup regime, basis/carry, and
+/// sector aggregation across all F&O underlyings.
+pub(crate) async fn get_futures_heatmap(
+    State(state): State<Arc<AppState>>,
+    ApiQuery(query): ApiQuery<FuturesHeatmapQuery>,
+) -> Response {
+    let resolved = match query.resolve() {
+        Ok(r) => r,
+        Err(detail) => return unprocessable(detail),
+    };
+    let Some(reader) = state.futures_oi_reader() else {
+        return unavailable("the continuous futures OI reader");
+    };
+    let underlyings = match reader.list_futures_underlyings().await {
+        Ok(list) => list,
+        Err(err) => return port_failure(err),
+    };
+
+    let sector_map: HashMap<String, String> = match resolved.as_of {
+        Some(date) => state
+            .classifications
+            .as_of(date)
+            .into_iter()
+            .filter_map(|c| {
+                c.sector
+                    .as_ref()
+                    .map(|s| (c.instrument.symbol().to_ascii_uppercase(), s.to_string()))
+            })
+            .collect(),
+        None => state
+            .classifications
+            .rows()
+            .iter()
+            .filter_map(|c| {
+                c.sector
+                    .as_ref()
+                    .map(|s| (c.instrument.symbol().to_ascii_uppercase(), s.to_string()))
+            })
+            .collect(),
+    };
+
+    let mut entries: Vec<FuturesHeatmapEntryDto> = Vec::new();
+    for underlying in underlyings {
+        let rows = match reader
+            .read_futures_continuous_oi(&underlying, None, resolved.as_of, Some(5))
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => return port_failure(err),
+        };
+        let Some(latest) = rows.last() else {
+            continue;
+        };
+        let q = FuturesCycleScanner::classify_session(latest.price_chg_pct, latest.oi_chg_pct);
+        let sector = sector_map.get(&underlying.to_ascii_uppercase()).cloned();
+        entries.push(FuturesHeatmapEntryDto {
+            underlying,
+            sector,
+            trade_date: latest.trade_date,
+            regime: quadrant_slug(q).to_string(),
+            basis: Some(latest.basis_pct),
+            annualized_carry_pct: Some(latest.annualized_carry_pct),
+            oi: latest.oi_contracts,
+            oi_change: latest.chg_in_oi,
+            price_change_pct: Some(latest.price_chg_pct),
+        });
+    }
+
+    entries.sort_by(|a, b| a.underlying.cmp(&b.underlying));
+    if let Some(ref filter) = resolved.sector {
+        entries.retain(|e| {
+            e.sector
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(filter))
+        });
+    }
+
+    let mut sector_agg: BTreeMap<String, SectorBuildupSummaryDto> = BTreeMap::new();
+    for e in &entries {
+        let key = e
+            .sector
+            .clone()
+            .unwrap_or_else(|| "Unclassified".to_string());
+        let summary = sector_agg
+            .entry(key.clone())
+            .or_insert_with(|| SectorBuildupSummaryDto {
+                sector: key,
+                count: 0,
+                long_buildup: 0,
+                short_buildup: 0,
+                short_covering: 0,
+                long_unwinding: 0,
+            });
+        summary.count += 1;
+        match e.regime.as_str() {
+            "long_buildup" => summary.long_buildup += 1,
+            "short_buildup" => summary.short_buildup += 1,
+            "short_covering" => summary.short_covering += 1,
+            "long_unwinding" => summary.long_unwinding += 1,
+            _ => {}
+        }
+    }
+    let sectors: Vec<SectorBuildupSummaryDto> = sector_agg.into_values().collect();
+    if let Some(limit) = resolved.limit {
+        entries.truncate(limit);
+    }
+    let as_of = resolved
+        .as_of
+        .or_else(|| entries.iter().map(|e| e.trade_date).max());
+
+    success(FuturesHeatmapResponse {
+        as_of,
+        entries,
+        sectors,
+    })
 }

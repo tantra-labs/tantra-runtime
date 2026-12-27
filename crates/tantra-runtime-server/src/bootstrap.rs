@@ -1028,6 +1028,12 @@ pub async fn prepare_server_with_database(
                 regime_instrument: config.extras.regime_instrument.clone(),
                 jobs_path: config.extras.jobs_path.clone(),
                 decision_audit_reader,
+                intraday_chain_reader: state
+                    .intraday_chain_readers()
+                    .into_iter()
+                    .next()
+                    .map(|(_, r)| r),
+                futures_oi_reader: state.futures_oi_reader().cloned(),
             },
         )
         .context("configuring tool runtime")?,

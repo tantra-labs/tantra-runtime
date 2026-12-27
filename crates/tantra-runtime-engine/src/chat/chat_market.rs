@@ -28,9 +28,11 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_agent_chat_tools::ports::error::PortError;
 use tantra_agent_chat_tools::ports::market::{
-    BlockDeal, CorporateAction, DeliveryBar, InstitutionalFlow, InstrumentSearchResult,
-    MacroSeries, MarketBar, MarketDepth, MarketDepthLevel, MarketHistory, MarketIndicators,
-    MarketQuote, MarketReader, OiBuildupSnapshot, OiWallsSnapshot, OptionContract, OptionsChain,
+    BlockDeal, CorporateAction, DeliveryBar, FuturesBuildupCycleSnapshot, FuturesBuildupSession,
+    InstitutionalFlow, InstrumentSearchResult, MacroSeries, MarketBar, MarketDepth,
+    MarketDepthLevel, MarketHistory, MarketIndicators, MarketQuote, MarketReader,
+    OiBuildupSnapshot, OiWallsSnapshot, OptionContract, OptionsChain, OptionsOiTimeseriesPoint,
+    OptionsOiTimeseriesSnapshot,
 };
 use tantra_agent_chat_tools::ports::portfolio::DateRange;
 use tantra_agent_chat_tools::ports::snapshot::{SnapshotData, SnapshotNeeds, SnapshotSource};
@@ -39,13 +41,15 @@ use tantra_core::{
 };
 use tantra_market_compute::indicators::adx::Adx;
 use tantra_market_compute::indicators::{
-    Atr, BollingerBands, Cmo, Ema, Indicator, Macd, Mfi, Obv, Roc, Rsi, Sma, Vwap,
+    Atr, BollingerBands, BuildupQuadrant, Cmo, Ema, FuturesCycleScanner, Indicator, Macd, Mfi, Obv,
+    Roc, Rsi, Sma, Vwap,
 };
 use tantra_market_store::{
     BlockDealProjection, BlockDealsProjectionReader, BuildupAnalyzer, BuildupReader,
     CorporateActionProjection, CorporateActionsProjectionReader, DeliveryProjectionReader,
-    EconomicCalendarProjectionReader, InstitutionalFlowsProjectionReader, InstrumentChainReader,
-    OpenInterestStore, ParquetOpenInterestStore,
+    EconomicCalendarProjectionReader, FuturesContinuousOiReader,
+    InstitutionalFlowsProjectionReader, InstrumentChainReader, IntradayChainTimeseriesReader,
+    OpenInterestStore, ParquetOpenInterestStore, extract_intraday_straddle, summarize_intraday_oi,
 };
 use tantra_risk::SharedRiskEngine;
 
@@ -80,6 +84,8 @@ pub struct FeedMarketReader {
     economic_calendar: Option<EconomicCalendarProjectionReader>,
     trades: Option<Arc<dyn TradeReader>>,
     depth: Option<Arc<dyn DepthReader>>,
+    intraday_chain: Option<Arc<dyn IntradayChainTimeseriesReader>>,
+    futures_oi: Option<Arc<dyn FuturesContinuousOiReader>>,
     /// Wall clock for `as_of` stamps and the open-interest window (gap 0025).
     clock: Arc<dyn WallClock>,
 }
@@ -89,6 +95,23 @@ impl FeedMarketReader {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Attaches an intraday option-chain timeseries reader for `options_oi_timeseries`.
+    #[must_use]
+    pub fn with_intraday_chain_reader(
+        mut self,
+        reader: Arc<dyn IntradayChainTimeseriesReader>,
+    ) -> Self {
+        self.intraday_chain = Some(reader);
+        self
+    }
+
+    /// Attaches a continuous futures OI reader for `futures_buildup_cycle`.
+    #[must_use]
+    pub fn with_futures_oi_reader(mut self, reader: Arc<dyn FuturesContinuousOiReader>) -> Self {
+        self.futures_oi = Some(reader);
         self
     }
 
@@ -121,6 +144,8 @@ impl FeedMarketReader {
             economic_calendar: None,
             trades: None,
             depth: None,
+            intraday_chain: None,
+            futures_oi: None,
             clock: Arc::new(SystemWallClock),
         }
     }
@@ -869,6 +894,121 @@ impl MarketReader for FeedMarketReader {
         Err(PortError::unavailable(
             "OI-wall reader not wired; see tantra-market/docs/gaps/0005-elephant-zones-oi-levels-and-orderblock-indicators.md and tantra-data/docs/gaps/0016-intraday-option-chain-snapshot-lakehouse.md",
         ))
+    }
+
+    async fn options_oi_timeseries(
+        &self,
+        underlying: &str,
+        expiry: Option<NaiveDate>,
+        as_of: Option<NaiveDate>,
+        limit: Option<usize>,
+    ) -> Result<OptionsOiTimeseriesSnapshot, PortError> {
+        let Some(reader) = &self.intraday_chain else {
+            return Err(PortError::unavailable(
+                "options_oi_timeseries reader not configured",
+            ));
+        };
+        let reference_day = as_of.unwrap_or_else(|| self.clock.now().date_naive());
+        let resolved_expiry = match expiry {
+            Some(e) => e,
+            None => {
+                let mut available = reader
+                    .list_intraday_chain_expiries(underlying)
+                    .await
+                    .map_err(|e| PortError::internal(e.to_string()))?;
+                available.sort();
+                available.dedup();
+                available
+                    .iter()
+                    .copied()
+                    .find(|e| *e >= reference_day)
+                    .or_else(|| available.last().copied())
+                    .ok_or_else(|| {
+                        PortError::unavailable(format!(
+                            "no intraday option-chain expiries for {underlying}"
+                        ))
+                    })?
+            }
+        };
+        let (from, to) = match as_of {
+            Some(day) => (
+                day.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc()),
+                day.and_hms_micro_opt(23, 59, 59, 999_999)
+                    .map(|dt| dt.and_utc()),
+            ),
+            None => (None, None),
+        };
+        let snapshots = reader
+            .read_intraday_chain_timeseries(underlying, resolved_expiry, from, to)
+            .await
+            .map_err(|e| PortError::internal(e.to_string()))?;
+        let cap = limit.unwrap_or(500).clamp(1, 2_000);
+        let kept = &snapshots[snapshots.len().saturating_sub(cap)..];
+        let oi = summarize_intraday_oi(kept);
+        let straddle = extract_intraday_straddle(kept, None);
+        let points = oi
+            .iter()
+            .map(|o| {
+                let st = straddle.iter().find(|s| s.as_of == o.as_of);
+                OptionsOiTimeseriesPoint {
+                    timestamp: o.as_of,
+                    pe_oi: o.pe_oi,
+                    ce_oi: o.ce_oi,
+                    oi_diff: o.pe_ce_oi_diff,
+                    pcr: (!o.ce_oi.is_zero()).then_some(o.pcr),
+                    atm_straddle: st.and_then(|s| s.straddle_premium),
+                }
+            })
+            .collect();
+        Ok(OptionsOiTimeseriesSnapshot {
+            underlying: underlying.to_string(),
+            expiry: Some(resolved_expiry),
+            as_of,
+            points,
+        })
+    }
+
+    async fn futures_buildup_cycle(
+        &self,
+        underlying: &str,
+        sessions: Option<usize>,
+    ) -> Result<FuturesBuildupCycleSnapshot, PortError> {
+        let Some(reader) = &self.futures_oi else {
+            return Err(PortError::unavailable(
+                "futures_buildup_cycle reader not configured",
+            ));
+        };
+        let cap = sessions.unwrap_or(50).clamp(1, 250);
+        let rows = reader
+            .read_futures_continuous_oi(underlying, None, None, Some(cap))
+            .await
+            .map_err(|e| PortError::internal(e.to_string()))?;
+        let mapped = rows
+            .into_iter()
+            .map(|r| {
+                let regime =
+                    match FuturesCycleScanner::classify_session(r.price_chg_pct, r.oi_chg_pct) {
+                        BuildupQuadrant::LongBuildup => "long_buildup",
+                        BuildupQuadrant::ShortBuildup => "short_buildup",
+                        BuildupQuadrant::ShortCovering => "short_covering",
+                        BuildupQuadrant::LongUnwinding => "long_unwinding",
+                        BuildupQuadrant::Neutral => "neutral",
+                    };
+                FuturesBuildupSession {
+                    trade_date: r.trade_date,
+                    regime: regime.to_string(),
+                    basis: Some(r.basis_pct),
+                    annualized_carry_pct: Some(r.annualized_carry_pct),
+                    oi: r.oi_contracts,
+                    oi_change: r.chg_in_oi,
+                    price_change_pct: Some(r.price_chg_pct),
+                }
+            })
+            .collect();
+        Ok(FuturesBuildupCycleSnapshot {
+            underlying: underlying.to_string(),
+            sessions: mapped,
+        })
     }
 }
 

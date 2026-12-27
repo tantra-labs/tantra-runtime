@@ -142,6 +142,13 @@ impl FuturesContinuousOiReader for FakeFutures {
         }
         Ok(rows)
     }
+
+    async fn list_futures_underlyings(&self) -> PortResult<Vec<String>> {
+        let mut out: Vec<String> = self.0.iter().map(|r| r.underlying.clone()).collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
 }
 
 fn fut_row(day: NaiveDate, price: Decimal, oi: Decimal) -> FuturesContinuousOiRow {
@@ -315,4 +322,25 @@ async fn futures_cycle_validates_query() {
         let (status, _) = get(app(), uri).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn futures_heatmap_requires_reader_and_aggregates_entries() {
+    let bare = || api_router_with(AppState::default());
+    let (status, body) = get(bare(), "/api/v2/futures/heatmap").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let (status, body) = get(app(), "/api/v2/futures/heatmap").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body["data"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["underlying"], json!("NIFTY"));
+    assert_eq!(entries[0]["regime"], json!("long_buildup"));
+    let sectors = body["data"]["sectors"].as_array().unwrap();
+    assert_eq!(sectors.len(), 1);
+    assert_eq!(sectors[0]["sector"], json!("Unclassified"));
+    assert_eq!(sectors[0]["long_buildup"], json!(1));
+
+    let (status, _) = get(app(), "/api/v2/futures/heatmap?limit=0").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

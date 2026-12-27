@@ -59,6 +59,17 @@ fn v2_only_table() -> RouteTable {
             derivatives_lab::get_futures_buildup_cycle,
             READ,
         )
+        .get(
+            "/futures/heatmap",
+            derivatives_lab::get_futures_heatmap,
+            READ,
+        )
+        .with_op_id("getFuturesHeatmap")
+        .with_summary("Universe-wide futures buildup heatmap and sector aggregation")
+        .with_tag("market")
+        .with_response_schema::<tantra_runtime_api::derivatives_lab::FuturesHeatmapResponse>(
+            "Universe-wide futures buildup heatmap inside the v2 envelope",
+        )
         .get("/universes", universes::get_universes, READ)
         .get("/universes/:id", universes::get_universe_by_id, READ)
 }

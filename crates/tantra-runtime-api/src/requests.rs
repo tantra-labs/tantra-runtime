@@ -100,9 +100,16 @@ pub struct ScreenerQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// Resume after this instrument id (a previous response's `next_cursor`); rows are in
-    /// canonical instrument-id order, so the next page holds only ids sorting after it.
+    /// canonical instrument-id order (or `sort_by` order when `sort_by` is set), so the next
+    /// page holds only rows sorting after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Metric key to sort matching rows by (e.g. `"RSI"`, `"SMA20"`, `"close"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_by: Option<String>,
+    /// Sort direction: `"asc"` or `"desc"` (defaults to `"desc"` when `sort_by` is set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_dir: Option<String>,
 }
 
 /// Depth (order book) query parameters.

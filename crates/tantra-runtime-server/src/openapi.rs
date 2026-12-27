@@ -2634,8 +2634,9 @@ impl OpenApiDocument {
     fn add_v2_derivatives_lab_paths(&mut self) {
         use tantra_runtime_api::derivatives_lab::{
             BuildupPhaseDto, DerivativesSource, FuturesBuildupCycleResponse, FuturesCycleDto,
-            FuturesCycleRegimeDto, FuturesSessionDto, OptionsOiPointDto,
-            OptionsOiTimeseriesResponse, SmartOiBreakoutDto, SmartOiDto, SmartOiSideDto,
+            FuturesCycleRegimeDto, FuturesHeatmapEntryDto, FuturesHeatmapResponse,
+            FuturesSessionDto, OptionsOiPointDto, OptionsOiTimeseriesResponse,
+            SectorBuildupSummaryDto, SmartOiBreakoutDto, SmartOiDto, SmartOiSideDto,
             SmartOiZoneDto,
         };
         let bearer = || {
@@ -2661,6 +2662,9 @@ impl OpenApiDocument {
         let fut_schema = register_schema::<ResponseEnvelope<FuturesBuildupCycleResponse>>(
             &mut self.components.schemas,
         );
+        let heatmap_schema = register_schema::<ResponseEnvelope<FuturesHeatmapResponse>>(
+            &mut self.components.schemas,
+        );
         for (name, schema) in [
             (
                 "OptionsOiTimeseriesResponse",
@@ -2682,6 +2686,18 @@ impl OpenApiDocument {
             (
                 "FuturesCycleRegimeDto",
                 schema_of::<FuturesCycleRegimeDto>(),
+            ),
+            (
+                "FuturesHeatmapResponse",
+                schema_of::<FuturesHeatmapResponse>(),
+            ),
+            (
+                "FuturesHeatmapEntryDto",
+                schema_of::<FuturesHeatmapEntryDto>(),
+            ),
+            (
+                "SectorBuildupSummaryDto",
+                schema_of::<SectorBuildupSummaryDto>(),
             ),
         ] {
             self.components.schemas.insert(name.to_string(), schema);
@@ -2741,6 +2757,19 @@ impl OpenApiDocument {
                     query_param("sessions"),
                 ],
                 fut_schema,
+            ),
+        );
+        self.paths.insert(
+            "/futures/heatmap".to_string(),
+            get(
+                "Universe-wide futures buildup heatmap and sector aggregation",
+                "getFuturesHeatmap",
+                vec![
+                    query_param("as_of"),
+                    query_param("sector"),
+                    query_param("limit"),
+                ],
+                heatmap_schema,
             ),
         );
     }

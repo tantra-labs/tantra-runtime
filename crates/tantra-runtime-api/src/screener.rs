@@ -40,15 +40,34 @@ pub const MAX_SCREENER_ROWS: usize = 500;
 /// The most bars one scan may read in total across the universe.
 pub const MAX_SCREENER_BARS: usize = 2_000_000;
 
+/// Resolved screener universe: either an explicit list of instruments or a named universe/index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedScreenerUniverse {
+    /// Explicit list of instruments, sorted and de-duplicated.
+    Explicit(Vec<InstrumentId>),
+    /// Named universe or index identifier (optional `"index:"` prefix stripped).
+    Named(String),
+}
+
+/// Sort direction for ranked screener scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenerSortDir {
+    /// Ascending order.
+    Asc,
+    /// Descending order.
+    Desc,
+}
+
 /// A [`ScreenerQuery`] resolved into domain values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedScreenerQuery {
-    /// Instruments to scan, sorted and de-duplicated.
-    pub universe: Vec<InstrumentId>,
+    /// Instruments to scan (explicit list or named universe).
+    pub universe: ResolvedScreenerUniverse,
     /// The parsed canonical filter (empty group when none was given); validated against the
     /// metrics a bar dataset can compute.
     pub filters: ScreenerFilterGroup,
-    /// Every metric key the filter reads, in first-seen order; the keys of a row's `metrics`.
+    /// Every metric key the filter (and optional `sort_by`) reads, in first-seen order; the
+    /// keys of a row's `metrics`.
     pub metric_keys: Vec<String>,
     /// Bar specification evaluated (always last-price).
     pub spec: BarSpecification,
@@ -58,6 +77,10 @@ pub struct ResolvedScreenerQuery {
     pub limit: usize,
     /// Canonical id text after which the page starts (exclusive), when resuming.
     pub cursor: Option<String>,
+    /// Optional metric key to rank matching rows by.
+    pub sort_by: Option<String>,
+    /// Sort direction when `sort_by` is set (defaults to [`ScreenerSortDir::Desc`]).
+    pub sort_dir: ScreenerSortDir,
 }
 
 fn filter_error(error: &ScreenerError) -> ErrorDetail {
@@ -92,15 +115,26 @@ fn timeframe_matches(tf: Timeframe, spec: &BarSpecification) -> bool {
     wanted == Some(unit.saturating_mul(spec.step()))
 }
 
-fn parse_universe(text: Option<&str>) -> Result<Vec<InstrumentId>, ErrorDetail> {
+fn parse_universe(text: Option<&str>) -> Result<ResolvedScreenerUniverse, ErrorDetail> {
     let bad = |message: String| invalid("universe", "invalid_universe", message);
-    let Some(text) = text else {
+    let Some(text) = text.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(invalid(
             "universe",
             "missing_universe",
-            "`universe` must be a JSON array of instrument ids, e.g. [\"TCS.NSE\"]",
+            "`universe` must be a JSON array of instrument ids or a named universe (e.g. \"NIFTY50\")",
         ));
     };
+    if !text.starts_with('[') {
+        let name = text.strip_prefix("index:").unwrap_or(text).trim();
+        if name.is_empty() {
+            return Err(invalid(
+                "universe",
+                "missing_universe",
+                "`universe` must name a non-empty universe",
+            ));
+        }
+        return Ok(ResolvedScreenerUniverse::Named(name.to_owned()));
+    }
     let raw: Vec<serde_json::Value> = serde_json::from_str(text)
         .map_err(|e| bad(format!("`universe` is not a JSON array: {e}")))?;
     if raw.is_empty() {
@@ -138,7 +172,7 @@ fn parse_universe(text: Option<&str>) -> Result<Vec<InstrumentId>, ErrorDetail> 
     // textual form; dedup then drops exact repeats.
     ids.sort_by_key(|id| id.to_string());
     ids.dedup();
-    Ok(ids)
+    Ok(ResolvedScreenerUniverse::Explicit(ids))
 }
 
 fn too_many(field: &str, limit: usize, message: String) -> ErrorDetail {
@@ -252,7 +286,41 @@ impl ScreenerQuery {
                 ));
             }
         }
-        let metric_keys = group_metric_keys(&filters).map_err(|e| filter_error(&e))?;
+        let mut metric_keys = group_metric_keys(&filters).map_err(|e| filter_error(&e))?;
+        let sort_by = match self
+            .sort_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => None,
+            Some(key) => {
+                validate_metric_key(key)
+                    .map_err(|e| invalid("sort_by", e.reason(), e.to_string()))?;
+                let key_owned = key.to_owned();
+                if !metric_keys.contains(&key_owned) {
+                    metric_keys.push(key_owned.clone());
+                }
+                Some(key_owned)
+            }
+        };
+        let sort_dir = match self
+            .sort_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => ScreenerSortDir::Desc,
+            Some(dir) if dir.eq_ignore_ascii_case("asc") => ScreenerSortDir::Asc,
+            Some(dir) if dir.eq_ignore_ascii_case("desc") => ScreenerSortDir::Desc,
+            Some(other) => {
+                return Err(invalid(
+                    "sort_dir",
+                    "invalid_sort_dir",
+                    format!("`sort_dir` {other:?} must be \"asc\" or \"desc\""),
+                ));
+            }
+        };
         let limit = match self.limit {
             None => MAX_SCREENER_ROWS,
             Some(0) => {
@@ -293,6 +361,8 @@ impl ScreenerQuery {
             metric_keys,
             spec,
             to,
+            sort_by,
+            sort_dir,
         })
     }
 }

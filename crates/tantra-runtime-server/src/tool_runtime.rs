@@ -13,6 +13,10 @@ pub struct ToolRuntimeSettings {
     pub jobs_path: Option<std::path::PathBuf>,
     /// Optional decision-audit reader backing MCP `explain_decision` (`tantra-agent` gap 0021).
     pub decision_audit_reader: Option<Arc<dyn tantra_agent_replay::DecisionAuditReader>>,
+    /// Optional intraday option-chain reader backing `options_oi_timeseries` (gap 0046).
+    pub intraday_chain_reader: Option<Arc<dyn tantra_market_store::IntradayChainTimeseriesReader>>,
+    /// Optional continuous futures OI reader backing `futures_buildup_cycle` (gap 0046).
+    pub futures_oi_reader: Option<Arc<dyn tantra_market_store::FuturesContinuousOiReader>>,
 }
 
 impl std::fmt::Debug for ToolRuntimeSettings {
@@ -23,6 +27,14 @@ impl std::fmt::Debug for ToolRuntimeSettings {
             .field(
                 "decision_audit_reader",
                 &self.decision_audit_reader.as_ref().map(|_| "<configured>"),
+            )
+            .field(
+                "intraday_chain_reader",
+                &self.intraday_chain_reader.as_ref().map(|_| "<configured>"),
+            )
+            .field(
+                "futures_oi_reader",
+                &self.futures_oi_reader.as_ref().map(|_| "<configured>"),
             )
             .finish()
     }
@@ -250,22 +262,27 @@ impl ToolRuntime {
             Arc::clone(&session_callers),
             portfolios,
         ));
-        let market: Arc<dyn MarketReader> = Arc::new(
-            FeedMarketReader::new(
-                instruments.clone(),
-                bars.clone(),
-                quotes.clone(),
-                risk_engine.clone(),
-            )
-            .with_block_deals(data_root)
-            .with_corporate_actions(data_root)
-            .with_oi_store(data_root)
-            .with_institutional_flows(data_root)
-            .with_delivery(data_root)
-            .with_economic_calendar(data_root)
-            .with_depth_reader(depth)
-            .with_clock(Arc::clone(&clock)),
-        );
+        let mut feed_market = FeedMarketReader::new(
+            instruments.clone(),
+            bars.clone(),
+            quotes.clone(),
+            risk_engine.clone(),
+        )
+        .with_block_deals(data_root)
+        .with_corporate_actions(data_root)
+        .with_oi_store(data_root)
+        .with_institutional_flows(data_root)
+        .with_delivery(data_root)
+        .with_economic_calendar(data_root)
+        .with_depth_reader(depth)
+        .with_clock(Arc::clone(&clock));
+        if let Some(reader) = settings.intraday_chain_reader {
+            feed_market = feed_market.with_intraday_chain_reader(reader);
+        }
+        if let Some(reader) = settings.futures_oi_reader {
+            feed_market = feed_market.with_futures_oi_reader(reader);
+        }
+        let market: Arc<dyn MarketReader> = Arc::new(feed_market);
         // The market reader deliberately wires no live `TradeReader`: no broker trade feed
         // exists in this runtime yet (real feeds remain `tantra-market` gaps 0001/0002), so
         // `quote` honestly falls back to the bid/ask midpoint until one is attached.
