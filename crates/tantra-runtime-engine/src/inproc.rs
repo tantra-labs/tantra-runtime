@@ -177,9 +177,10 @@ impl InprocDispatcher {
                 respond_result(blocking(move || runs.submit_sweep(DEFAULT_USER_ID, &request)).await)
             }
             ("GET", "/strategies") => {
-                let list = self
+                let mut list = self
                     .strategies
                     .with(DEFAULT_USER_ID, |c| tantra_runtime_api::list_strategies(c));
+                list.builtin = StrategyRegistry::builtin().builtin_dtos();
                 respond_ok(list)
             }
             ("POST", "/strategies/verify") => {

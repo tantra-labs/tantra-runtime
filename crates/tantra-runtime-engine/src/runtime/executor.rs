@@ -313,7 +313,8 @@ impl BacktestExecutor {
         );
         let calendar_for_schedule = calendar.clone();
         let mut engine =
-            BacktestEngine::new(DynStrategy::new(strategy), risk_engine, config, calendar);
+            BacktestEngine::new(DynStrategy::new(strategy), risk_engine, config, calendar)
+                .with_fee_schedule(crate::runtime::quant_adapters::india_fee_schedule());
         if let Some(schedule) = cashflow_schedule {
             engine = engine
                 .with_cashflow_schedule(*schedule, &*calendar_for_schedule)
@@ -451,10 +452,12 @@ impl RunExecutor for BacktestExecutor {
                         assumptions: cached.assumptions,
                     });
                 }
-                let strategy = self
-                    .registry
-                    .build(&strategy_name, &instruments, spec.seed)
-                    .ok_or_else(|| unknown_strategy(&strategy_name))?;
+                let strategy = self.registry.build_with_params(
+                    &strategy_name,
+                    &instruments,
+                    spec.seed,
+                    &spec.params,
+                )?;
                 let fill_model = self.effective_fill_model(spec.fill_model.as_deref())?;
                 let calendar = self.calendar(spec.data_ref.as_deref());
                 let bar_reader: &(dyn BarReader + Send + Sync) = match &pinned_loader {
@@ -545,6 +548,9 @@ fn backtest_cache_key(
             });
             if let Some(schedule) = &spec.cashflow_schedule {
                 params["cashflow_schedule"] = json!(schedule);
+            }
+            if !spec.params.is_empty() {
+                params["params"] = json!(serde_json::to_vec(&spec.params).unwrap_or_default());
             }
             params
         }
@@ -827,8 +833,57 @@ fn metrics_from_result(result: &BacktestResult, has_schedule: bool) -> BacktestM
         twrr: if has_schedule { result.twrr } else { None },
         total_contributed: has_schedule.then_some(result.total_contributed),
         total_fees: Some(result.total_fees.total()),
-        equity_curve: tantra_runtime_api::daily_equity_curve(&result.equity_curve),
+        equity_curve: tantra_runtime_api::daily_equity_curve_with_breakdown(
+            &result.equity_breakdown,
+        ),
+        rebalances: rebalances_from_result(result),
+        final_holdings: result.final_holdings.clone(),
+        ignored_unaffordable: Vec::new(),
+        never_held: result.never_held.clone(),
     }
+}
+
+fn rebalances_from_result(
+    result: &BacktestResult,
+) -> Vec<tantra_runtime_api::BacktestRebalanceDto> {
+    let mut cash_by_date: std::collections::BTreeMap<chrono::NaiveDate, Decimal> =
+        std::collections::BTreeMap::new();
+    for &(ts, _equity, cash, _invested) in &result.equity_breakdown {
+        let date = (ts + chrono::Duration::minutes(330)).date_naive();
+        cash_by_date.insert(date, cash);
+    }
+
+    let mut grouped: std::collections::BTreeMap<
+        chrono::NaiveDate,
+        (Decimal, Decimal, Decimal, Decimal),
+    > = std::collections::BTreeMap::new();
+    for &(date, amount) in &result.contributions {
+        grouped.entry(date).or_default().0 += amount;
+    }
+    for fill in &result.fills {
+        let date = (fill.timestamp + chrono::Duration::minutes(330)).date_naive();
+        let entry = grouped.entry(date).or_default();
+        let notional = fill.price.value() * fill.quantity.value();
+        match fill.side {
+            tantra_core::OrderSide::Sell => entry.1 += notional,
+            tantra_core::OrderSide::Buy => entry.2 += notional,
+        }
+        entry.3 += fill.fee.amount();
+    }
+
+    grouped
+        .into_iter()
+        .map(|(date, (injected_sip, sells_value, buys_value, fees))| {
+            tantra_runtime_api::BacktestRebalanceDto {
+                date: date.to_string(),
+                injected_sip,
+                sells_value,
+                buys_value,
+                fees,
+                cash_after: cash_by_date.get(&date).copied().unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 /// Annualized Sharpe ratio from the engine's per-event equity marks: the mean of the

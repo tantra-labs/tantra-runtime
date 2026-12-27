@@ -138,6 +138,8 @@ pub fn backtest_request(seed: u64) -> ResolvedRequest {
         slippage_bps: dec!(0.0),
         data_ref: None,
         cashflow_schedule: None,
+        params: Default::default(),
+        portfolio_id: None,
     })
 }
 
@@ -228,6 +230,8 @@ pub fn sma_request(seed: u64) -> BacktestRequest {
         slippage_bps: None,
         data_ref: None,
         cashflow_schedule: None,
+        params: Default::default(),
+        portfolio_id: None,
     }
 }
 

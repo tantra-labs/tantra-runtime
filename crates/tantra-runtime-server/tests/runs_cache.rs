@@ -62,6 +62,8 @@ fn job_with(strategy: &str, universe: &str, bar_spec: &str, seed: u64, capital: 
                 slippage_bps: dec!(0.0),
                 data_ref: None,
                 cashflow_schedule: None,
+                params: Default::default(),
+                portfolio_id: None,
             },
         ),
         seed,

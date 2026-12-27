@@ -30,6 +30,9 @@ pub struct PortfolioRebalanceRequest {
     /// Drop universe names that one equal-weight target cannot afford one share of, unless held.
     #[serde(default)]
     pub ignore_unaffordable: bool,
+    /// When true, execute the generated rebalance orders instead of only previewing.
+    #[serde(default)]
+    pub execute: bool,
 }
 
 /// One whole-share trade of the plan, priced at the live mark.
@@ -50,6 +53,25 @@ pub struct RebalanceTargetDto {
     pub instrument: InstrumentId,
     /// Whole shares held after the plan.
     pub quantity: Decimal,
+}
+
+/// Outcome of one executed rebalance order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RebalanceOrderResultDto {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Order side (buy or sell).
+    pub side: tantra_core::OrderSide,
+    /// Order quantity.
+    pub quantity: Decimal,
+    /// Broker or OMS order id, when accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    /// Execution status.
+    pub status: String,
+    /// Error message, if the order failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Dry-run rebalance preview.
@@ -81,4 +103,7 @@ pub struct PortfolioRebalanceResponse {
     pub ignored_unaffordable: Vec<InstrumentId>,
     /// Instruments that end with zero shares.
     pub unaffordable: Vec<InstrumentId>,
+    /// Executed order outcomes when `execute` was true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub executed_orders: Vec<RebalanceOrderResultDto>,
 }

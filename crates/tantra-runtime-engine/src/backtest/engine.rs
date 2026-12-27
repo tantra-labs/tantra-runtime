@@ -34,12 +34,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tantra_core::{
     CashFlowEvent, CashFlowSchedule, CoreError, CountryCode, Currency, Exchange, FeeBreakdown,
-    FillReport, InstrumentId, Money, OrderRequest, OrderSide, OrderType, PortError, Price,
-    Quantity, Tick, TradingCalendar,
+    FeeEstimateRequest, FeeProduct, FeeSchedulePort, FillReport, InstrumentId, InstrumentKind,
+    Money, OrderRequest, OrderSide, OrderType, PortError, Price, Quantity, Tick, TradingCalendar,
 };
 use tantra_ledger::journal::{ProductType, TaxBreakdown, TaxCalculator, Transaction};
 
@@ -102,6 +102,9 @@ pub enum BacktestError {
         /// Underlying ledger error text.
         message: String,
     },
+    /// Attached fee schedule port returned an error.
+    #[error("fee schedule error: {0}")]
+    FeeSchedule(#[from] PortError),
 }
 
 /// Convert a `Decimal` share quantity into the whole-share `u64` required by
@@ -247,6 +250,13 @@ pub struct BacktestResult {
     /// Mark-to-market equity sampled after every processed event, in
     /// chronological order.
     pub equity_curve: Vec<(DateTime<Utc>, Decimal)>,
+    /// Mark-to-market equity breakdown `(ts, equity, cash, invested)` sampled
+    /// after every processed event, in chronological order.
+    pub equity_breakdown: Vec<(DateTime<Utc>, Decimal, Decimal, Decimal)>,
+    /// Final open holdings at the end of the backtest.
+    pub final_holdings: Vec<tantra_runtime_api::BacktestHoldingDto>,
+    /// Universe instruments with 0 fills and 0 final quantity.
+    pub never_held: Vec<InstrumentId>,
     /// Double-entry journal transactions posted to `tantra-ledger-journal`.
     pub ledger_transactions: Vec<Transaction>,
     /// External contributions as `(IST date credited, amount)`: the initial
@@ -344,6 +354,9 @@ pub struct BacktestEngine<S: Strategy> {
     peak_equity: Decimal,
     max_drawdown: Decimal,
     equity_curve: Vec<(DateTime<Utc>, Decimal)>,
+    equity_breakdown: Vec<(DateTime<Utc>, Decimal, Decimal, Decimal)>,
+    seen_instruments: BTreeSet<InstrumentId>,
+    fee_schedule: Option<Arc<dyn FeeSchedulePort>>,
 
     // Event-loop state
     current_date: Option<NaiveDate>,
@@ -449,6 +462,9 @@ impl<S: Strategy> BacktestEngine<S> {
             peak_equity: initial_cash,
             max_drawdown: Decimal::ZERO,
             equity_curve: Vec::new(),
+            equity_breakdown: Vec::new(),
+            seen_instruments: BTreeSet::new(),
+            fee_schedule: None,
             current_date: None,
             latest_prices: HashMap::new(),
             bar_opens: HashMap::new(),
@@ -464,6 +480,13 @@ impl<S: Strategy> BacktestEngine<S> {
             periodic_contributed: Decimal::ZERO,
             dropped_contributions: 0,
         }
+    }
+
+    /// Attaches a custom [`FeeSchedulePort`] for statutory/brokerage fee
+    /// computation, overriding the default [`TaxCalculator`] when set.
+    pub fn with_fee_schedule(mut self, fee_schedule: Arc<dyn FeeSchedulePort>) -> Self {
+        self.fee_schedule = Some(fee_schedule);
+        self
     }
 
     /// Attaches a scheduled cash-contribution (SIP) plan. The schedule's
@@ -672,6 +695,7 @@ impl<S: Strategy> BacktestEngine<S> {
         from: Option<DateTime<Utc>>,
         to: Option<DateTime<Utc>>,
     ) -> Result<BacktestResult, CatalogError> {
+        self.seen_instruments.extend(instruments.iter().cloned());
         let events = loader.load_market_events(instruments, timeframe, from, to)?;
         Ok(self.try_run_events(events)?)
     }
@@ -722,6 +746,43 @@ impl<S: Strategy> BacktestEngine<S> {
             + self.runner.suppressed().len();
         let refused_orders = self.runner.order_rejections().len();
 
+        let mut final_holdings: Vec<tantra_runtime_api::BacktestHoldingDto> = self
+            .account
+            .positions
+            .iter()
+            .filter(|pos| pos.quantity.value() != Decimal::ZERO)
+            .map(|pos| {
+                let signed_qty = match pos.side {
+                    PositionSide::Long => pos.quantity.value(),
+                    PositionSide::Short => -pos.quantity.value(),
+                };
+                let mark = self
+                    .latest_prices
+                    .get(&pos.instrument)
+                    .map(|p| p.value())
+                    .unwrap_or(Decimal::ZERO);
+                tantra_runtime_api::BacktestHoldingDto {
+                    instrument: pos.instrument.clone(),
+                    quantity: signed_qty,
+                    market_value: mark * signed_qty,
+                    avg_price: pos.entry_price.value(),
+                }
+            })
+            .collect();
+        final_holdings.sort_by(|a, b| a.instrument.cmp(&b.instrument));
+
+        let held_or_filled: HashSet<InstrumentId> = fills
+            .iter()
+            .map(|f| f.instrument.clone())
+            .chain(final_holdings.iter().map(|h| h.instrument.clone()))
+            .collect();
+        let never_held: Vec<InstrumentId> = self
+            .seen_instruments
+            .iter()
+            .filter(|id| !held_or_filled.contains(*id))
+            .cloned()
+            .collect();
+
         Ok(BacktestResult {
             initial_cash: self.initial_cash,
             final_equity,
@@ -735,6 +796,9 @@ impl<S: Strategy> BacktestEngine<S> {
             price_impact: self.total_price_impact,
             fills,
             equity_curve: self.equity_curve.clone(),
+            equity_breakdown: self.equity_breakdown.clone(),
+            final_holdings,
+            never_held,
             ledger_transactions: self.ledger_transactions.clone(),
             contributions: self.contributions.clone(),
             total_contributed,
@@ -775,6 +839,7 @@ impl<S: Strategy> BacktestEngine<S> {
         // 2. Update price cache
         match &event {
             MarketEvent::Tick(t) => {
+                self.seen_instruments.insert(t.instrument().clone());
                 if let Some(p) = t.last_price() {
                     self.latest_prices.insert(t.instrument().clone(), p);
                 } else if let Tick::Quote { bid, ask, .. } = t
@@ -789,6 +854,7 @@ impl<S: Strategy> BacktestEngine<S> {
                 }
             }
             MarketEvent::Bar(b) => {
+                self.seen_instruments.insert(b.instrument.clone());
                 // GAP-0002: cache the bar's open price for gap-through stop fills (E2).
                 self.bar_opens.insert(b.instrument.clone(), b.open);
                 self.latest_prices.insert(b.instrument.clone(), b.close);
@@ -1190,19 +1256,53 @@ impl<S: Strategy> BacktestEngine<S> {
             false
         };
 
-        // Compute exact statutory taxes & brokerage via the canonical
+        // Compute exact statutory taxes & brokerage via the attached
+        // `FeeSchedulePort` when configured, or fall back to the canonical
         // `tantra-ledger` TaxCalculator. The exchange is resolved from the
         // instrument's country jurisdiction (Phase 4.4 item 3) and fails
         // closed for unsupported jurisdictions.
         let tax_side = order.side;
-        let fees: TaxBreakdown = TaxCalculator::compute_charges(
-            tax_side,
-            self.product_type,
-            tax_exchange,
-            fill_price.value(),
-            filled_qty,
-            is_first_sell,
-        );
+        let fees: TaxBreakdown = if let Some(port) = &self.fee_schedule {
+            let fee_product = match self.product_type {
+                ProductType::Delivery => FeeProduct::Delivery,
+                ProductType::Intraday => FeeProduct::Intraday,
+                ProductType::Futures | ProductType::Options => FeeProduct::Carryforward,
+            };
+            let instrument_kind = match self.product_type {
+                ProductType::Futures => InstrumentKind::Future,
+                ProductType::Options => InstrumentKind::Option,
+                ProductType::Delivery | ProductType::Intraday => InstrumentKind::Equity,
+            };
+            let qty_typed = Quantity::try_new(filled_qty)
+                .map_err(|_| BacktestError::Quantity(QuantityError::NonPositive(filled_qty)))?;
+            let fb = port.estimate_order_fees(&FeeEstimateRequest {
+                instrument: instrument.clone(),
+                instrument_kind,
+                side: tax_side,
+                price: fill_price,
+                quantity: qty_typed,
+                product: fee_product,
+                commodity_class: None,
+            })?;
+            TaxBreakdown {
+                brokerage: fb.brokerage.amount(),
+                stt: fb.stt.amount(),
+                stamp_duty: fb.stamp_duty.amount(),
+                exchange_turnover: fb.exchange_charges.amount(),
+                sebi_turnover: fb.sebi_charges.amount(),
+                gst: fb.gst.amount(),
+                dp_charge: Decimal::ZERO,
+            }
+        } else {
+            TaxCalculator::compute_charges(
+                tax_side,
+                self.product_type,
+                tax_exchange,
+                fill_price.value(),
+                filled_qty,
+                is_first_sell,
+            )
+        };
         self.total_fees.add_assign(&fees);
 
         // Deterministic fill id: the order's (already deterministic) client order id plus the
@@ -1592,13 +1692,14 @@ impl<S: Strategy> BacktestEngine<S> {
     /// notional until T+1 (and deflated it after a sale), which showed as
     /// spurious drawdowns. Settlement timing still governs spendable cash
     /// (`settled_cash`, `available_trading_cash`).
-    fn current_equity(&self) -> Decimal {
-        let mut equity = self.settled_cash
+    fn current_equity_breakdown(&self) -> (Decimal, Decimal, Decimal) {
+        let cash = self.settled_cash
             + self
                 .pending_settlements
                 .iter()
                 .map(|(_, amount)| *amount)
                 .sum::<Decimal>();
+        let mut invested = Decimal::ZERO;
         for pos in &self.account.positions {
             if pos.quantity.value() == Decimal::ZERO {
                 continue;
@@ -1612,9 +1713,13 @@ impl<S: Strategy> BacktestEngine<S> {
                 PositionSide::Long => pos.quantity.value(),
                 PositionSide::Short => -pos.quantity.value(),
             };
-            equity += mark * signed_qty;
+            invested += mark * signed_qty;
         }
-        equity
+        (cash + invested, cash, invested)
+    }
+
+    fn current_equity(&self) -> Decimal {
+        self.current_equity_breakdown().0
     }
 
     /// Recompute equity, update the running peak/drawdown tracking, and
@@ -1624,7 +1729,7 @@ impl<S: Strategy> BacktestEngine<S> {
     /// `peak_equity - current_equity`, which `run_events` later expresses as
     /// a percentage of the peak.
     fn update_drawdown(&mut self, ts: DateTime<Utc>) {
-        let equity = self.current_equity();
+        let (equity, cash, invested) = self.current_equity_breakdown();
         if equity > self.peak_equity {
             self.peak_equity = equity;
         }
@@ -1633,5 +1738,6 @@ impl<S: Strategy> BacktestEngine<S> {
             self.max_drawdown = drawdown;
         }
         self.equity_curve.push((ts, equity));
+        self.equity_breakdown.push((ts, equity, cash, invested));
     }
 }

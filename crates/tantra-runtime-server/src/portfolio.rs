@@ -141,7 +141,7 @@ async fn document_for(
 
 /// Like [`document_for`], but a named portfolio that is not stored (revision 0) is a 404; the
 /// default portfolio always answers.
-async fn stored_document_for(
+pub(crate) async fn stored_document_for(
     state: &AppState,
     user: &str,
     portfolio_id: &str,
@@ -993,6 +993,17 @@ pub(crate) async fn post_portfolio_rebalance(
         Ok(p) => p,
         Err(err) => return rebalance_failure(&err),
     };
+    if body.execute
+        && doc
+            .accounts
+            .iter()
+            .any(|a| a.mode == tantra_core::PortfolioMode::Live)
+    {
+        return unprocessable(
+            "live rebalance execution is not supported; use paper mode".to_owned(),
+            json!({"reason": "live_execution_unsupported"}),
+        );
+    }
     let leg = |(instrument, qty): (&InstrumentId, &Quantity)| {
         prices.get(instrument).map(|p| RebalanceLegDto {
             instrument: instrument.clone(),
@@ -1000,15 +1011,85 @@ pub(crate) async fn post_portfolio_rebalance(
             price: p.value(),
         })
     };
+    let sells: Vec<RebalanceLegDto> = plan.sells.iter().filter_map(leg).collect();
+    let buys: Vec<RebalanceLegDto> = plan.buys.iter().filter_map(leg).collect();
+
+    let mut executed_orders = Vec::new();
+    if body.execute {
+        let legs = plan
+            .sells
+            .iter()
+            .map(|(inst, qty)| (tantra_core::OrderSide::Sell, "sell", inst, qty))
+            .chain(
+                plan.buys
+                    .iter()
+                    .map(|(inst, qty)| (tantra_core::OrderSide::Buy, "buy", inst, qty)),
+            );
+        for (idx, (side, side_str, instrument, qty)) in legs.enumerate() {
+            let client_order_id = format!("rebalance-{id}-{}-{idx}", doc.revision);
+            let orders_req = tantra_runtime_api::OrdersRequest {
+                instrument_id: Some(instrument.clone()),
+                side: Some(side_str.to_owned()),
+                order_type: Some("market".to_owned()),
+                qty: Some(qty.value()),
+                price: None,
+                tif: Some("day".to_owned()),
+                client_order_id: Some(client_order_id.clone()),
+                product: Some(tantra_core::Product::Delivery),
+            };
+            let resp = crate::orders::post_orders(
+                State(Arc::clone(&state)),
+                crate::ApiJson(orders_req),
+                client_order_id,
+                &caller.0,
+            )
+            .await;
+            let status_code = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let (status, order_id, error) = if status_code.is_success() {
+                let data = payload.get("data").unwrap_or(&serde_json::Value::Null);
+                if data.get("status").and_then(|v| v.as_str()) == Some("queued") {
+                    ("queued".to_owned(), None, None)
+                } else {
+                    let oid = data
+                        .get("id")
+                        .or_else(|| data.get("order_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    ("accepted".to_owned(), oid, None)
+                }
+            } else {
+                let msg = payload
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("order failed with status {status_code}"));
+                ("rejected".to_owned(), None, Some(msg))
+            };
+            executed_orders.push(tantra_runtime_api::rebalance::RebalanceOrderResultDto {
+                instrument: instrument.clone(),
+                side,
+                quantity: qty.value(),
+                order_id,
+                status,
+                error,
+            });
+        }
+    }
+
     success(PortfolioRebalanceResponse {
         revision: doc.revision,
         currency,
-        dry_run: true,
+        dry_run: !body.execute,
         sip_budget: plan.sip_budget.amount(),
         total_equity_before_trades: plan.total_equity_before_trades.amount(),
         per_stock_target: plan.per_stock_target.amount(),
-        sells: plan.sells.iter().filter_map(leg).collect(),
-        buys: plan.buys.iter().filter_map(leg).collect(),
+        sells,
+        buys,
         target_quantities: plan
             .target_quantities
             .iter()
@@ -1021,6 +1102,7 @@ pub(crate) async fn post_portfolio_rebalance(
         cash_after: plan.cash_after.amount(),
         ignored_unaffordable: ignored,
         unaffordable: plan.unaffordable,
+        executed_orders,
     })
 }
 

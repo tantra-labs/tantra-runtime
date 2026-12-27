@@ -85,6 +85,12 @@ pub struct ResolvedBacktest {
     /// round-trip (ADR 0012 rule 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashflow_schedule: Option<tantra_core::CashFlowSchedule>,
+    /// Strategy parameters, if any.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Portfolio id to backtest against, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portfolio_id: Option<String>,
 }
 
 /// A [`SweepRequest`] with every required field present and valid.
@@ -274,6 +280,13 @@ impl BacktestRequest {
             slippage_bps,
             data_ref,
             cashflow_schedule: self.cashflow_schedule,
+            params: self.params.clone(),
+            portfolio_id: self
+                .portfolio_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         })
     }
 }

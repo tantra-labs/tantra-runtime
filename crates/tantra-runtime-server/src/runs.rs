@@ -73,30 +73,108 @@ pub(crate) async fn post_backtests(
 pub(crate) async fn submit_backtest_for(
     state: Arc<AppState>,
     owner: String,
-    request: BacktestRequest,
+    mut request: BacktestRequest,
 ) -> Response {
-    let Some(runs) = state.runs.clone() else {
-        // Nothing can run, but a bad request is still a 422 first.
-        let checked = request.resolve().and_then(|r| {
-            resolve_strategy(
-                &state.strategies,
-                &owner,
-                &StrategyRegistry::builtin(),
-                &r.strategy,
-                &r.universe,
-                &r.bar_spec,
-            )
-        });
-        return match checked {
-            Err(detail) => error(detail),
-            Ok(_) => error(
-                ErrorDetail::new(
-                    ErrorCode::ServiceUnavailable,
-                    "no journals directory is configured",
-                )
-                .with_context(json!({"reason": "no_journals_dir"})),
-            ),
+    if let Some(pid) = request.portfolio_id.as_deref() {
+        let doc = match crate::portfolio::stored_document_for(&state, &owner, pid).await {
+            Ok(doc) => doc,
+            Err(response) => return response,
         };
+        if request
+            .universe
+            .as_deref()
+            .is_none_or(|u| u.trim().is_empty())
+        {
+            let instruments: std::collections::BTreeSet<tantra_core::InstrumentId> = doc
+                .accounts
+                .iter()
+                .flat_map(|a| a.positions.iter().map(|h| h.position.instrument.clone()))
+                .collect();
+            if !instruments.is_empty() {
+                request.universe = Some(
+                    instruments
+                        .iter()
+                        .map(|i| format!("{}.{}", i.symbol(), i.exchange()))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+        }
+        if request.initial_capital.is_none() && request.cashflow_schedule.is_none() {
+            let marks = crate::portfolio::marks_for(&state, &doc).await;
+            let summary =
+                tantra_runtime_engine::portfolio::portfolio_valuation::value_document(&doc, &marks);
+            let equity = if summary.equity > rust_decimal::Decimal::ZERO {
+                summary.equity
+            } else {
+                summary.cash
+            };
+            if equity > rust_decimal::Decimal::ZERO {
+                request.initial_capital = Some(equity);
+            }
+        }
+    }
+
+    if let Some(u) = request.universe.as_deref()
+        && !u.contains(',')
+    {
+        let trimmed = u.trim();
+        if trimmed.starts_with("index:")
+            || tantra_runtime_api::parse_instrument_id(trimmed).is_err()
+        {
+            let name = trimmed.strip_prefix("index:").unwrap_or(trimmed).trim();
+            let as_of = request
+                .end
+                .as_deref()
+                .and_then(|s| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok());
+            let members = state.universes.members(name, as_of);
+            if members.is_empty() {
+                return error(
+                    ErrorDetail::new(
+                        ErrorCode::ValidationInvalidRequest,
+                        format!("unknown universe {u:?}"),
+                    )
+                    .with_context(json!({"field": "universe", "reason": "unknown_universe"})),
+                );
+            }
+            request.universe = Some(
+                members
+                    .iter()
+                    .map(|m| format!("{}.{}", m.instrument.symbol(), m.instrument.exchange()))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+    }
+
+    if let Err(detail) = request.resolve().and_then(|r| {
+        let registry = StrategyRegistry::builtin();
+        resolve_strategy(
+            &state.strategies,
+            &owner,
+            &registry,
+            &r.strategy,
+            &r.universe,
+            &r.bar_spec,
+        )?;
+        if registry.contains(&r.strategy) {
+            let instruments =
+                tantra_runtime_engine::runtime::executor::parse_universe(&r.universe)?;
+            registry.build_with_params(&r.strategy, &instruments, r.seed, &r.params)?;
+        }
+        Ok(())
+    }) {
+        return error(detail);
+    }
+
+    let Some(runs) = state.runs.clone() else {
+        return error(
+            ErrorDetail::new(
+                ErrorCode::ServiceUnavailable,
+                "no journals directory is configured",
+            )
+            .with_context(json!({"reason": "no_journals_dir"})),
+        );
     };
     respond(blocking(move || runs.submit_backtest(&owner, &request)).await)
 }

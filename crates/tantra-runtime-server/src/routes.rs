@@ -61,11 +61,12 @@ pub async fn get_strategies(
     State(state): State<Arc<AppState>>,
     caller: Caller,
 ) -> Json<ResponseEnvelope<StrategiesResponse>> {
-    Json(ApiResponse::success(
-        state
-            .strategies
-            .with(&caller.0, |c| tantra_runtime_api::list_strategies(c)),
-    ))
+    let mut resp = state
+        .strategies
+        .with(&caller.0, |c| tantra_runtime_api::list_strategies(c));
+    resp.builtin =
+        tantra_runtime_engine::runtime::registry::StrategyRegistry::builtin().builtin_dtos();
+    Json(ApiResponse::success(resp))
 }
 
 /// Compiles a manifest (the same step as verify) and keeps it in the session catalog.

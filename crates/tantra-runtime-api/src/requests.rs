@@ -180,6 +180,12 @@ pub struct BacktestRequest {
     /// initial capital is the run's initial capital.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashflow_schedule: Option<tantra_core::CashFlowSchedule>,
+    /// Optional strategy parameters.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Optional portfolio id to backtest against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portfolio_id: Option<String>,
 }
 
 /// Sweep request.

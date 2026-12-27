@@ -40,6 +40,8 @@ fn sample_manifest(id_str: &str, status: RunStatus) -> RunManifest {
         slippage_bps: rust_decimal_macros::dec!(0.0),
         data_ref: None,
         cashflow_schedule: None,
+        params: Default::default(),
+        portfolio_id: None,
     });
 
     let mut manifest = RunManifest::new_pending(

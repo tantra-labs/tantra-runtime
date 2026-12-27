@@ -124,6 +124,7 @@ pub fn compile_strategy(
 pub fn list_strategies(catalog: &StrategyCatalog) -> StrategiesResponse {
     StrategiesResponse {
         strategies: catalog.by_id.values().cloned().collect(),
+        builtin: Vec::new(),
     }
 }
 

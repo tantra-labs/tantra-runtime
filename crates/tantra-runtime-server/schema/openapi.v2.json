@@ -2743,6 +2743,11 @@
                 "description": "`POST /portfolios/{id}/rebalance` request.",
                 "type": "object",
                 "properties": {
+                  "execute": {
+                    "description": "When true, execute the generated rebalance orders instead of only previewing.",
+                    "default": false,
+                    "type": "boolean"
+                  },
                   "ignore_unaffordable": {
                     "description": "Drop universe names that one equal-weight target cannot afford one share of, unless held.",
                     "default": false,
@@ -7288,12 +7293,55 @@
           "equity"
         ],
         "properties": {
+          "cash": {
+            "description": "Settled cash at the session's last mark, when breakdown is available.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
           "date": {
             "description": "IST session date, `YYYY-MM-DD`.",
             "type": "string"
           },
           "equity": {
             "description": "Mark-to-market equity at the session's last mark (settled cash plus open positions).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "invested": {
+            "description": "Market value of invested positions at the session's last mark, when breakdown is available.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "BacktestHoldingDto": {
+        "description": "Holding snapshot at the end of a backtest.",
+        "type": "object",
+        "required": [
+          "avg_price",
+          "instrument",
+          "market_value",
+          "quantity"
+        ],
+        "properties": {
+          "avg_price": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "instrument": {
+            "$ref": "#/definitions/InstrumentId"
+          },
+          "market_value": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "quantity": {
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
@@ -7318,6 +7366,20 @@
               "$ref": "#/definitions/BacktestEquityPoint"
             }
           },
+          "final_holdings": {
+            "description": "Final holdings at the end of the backtest.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/BacktestHoldingDto"
+            }
+          },
+          "ignored_unaffordable": {
+            "description": "Universe instruments ignored because one share was unaffordable.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InstrumentId"
+            }
+          },
           "max_drawdown": {
             "description": "Maximum peak-to-trough drawdown, as a positive fraction.",
             "type": "string",
@@ -7327,6 +7389,20 @@
             "description": "Net profit across the run.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "never_held": {
+            "description": "Instruments that were never held during the backtest.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InstrumentId"
+            }
+          },
+          "rebalances": {
+            "description": "Rebalance events executed during the backtest.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/BacktestRebalanceDto"
+            }
           },
           "sharpe": {
             "description": "Annualized Sharpe ratio.",
@@ -7374,6 +7450,43 @@
               "string",
               "null"
             ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "BacktestRebalanceDto": {
+        "description": "Rebalance event recorded during a backtest.",
+        "type": "object",
+        "required": [
+          "buys_value",
+          "cash_after",
+          "date",
+          "fees",
+          "injected_sip",
+          "sells_value"
+        ],
+        "properties": {
+          "buys_value": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "cash_after": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "date": {
+            "type": "string"
+          },
+          "fees": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "injected_sip": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sells_value": {
+            "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
         }
@@ -14326,6 +14439,11 @@
         "description": "`POST /portfolios/{id}/rebalance` request.",
         "type": "object",
         "properties": {
+          "execute": {
+            "description": "When true, execute the generated rebalance orders instead of only previewing.",
+            "default": false,
+            "type": "boolean"
+          },
           "ignore_unaffordable": {
             "description": "Drop universe names that one equal-weight target cannot afford one share of, unless held.",
             "default": false,
@@ -14396,6 +14514,13 @@
           "dry_run": {
             "description": "Always true: the preview trades nothing.",
             "type": "boolean"
+          },
+          "executed_orders": {
+            "description": "Executed order outcomes when `execute` was true.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/RebalanceOrderResultDto"
+            }
           },
           "fees": {
             "description": "Estimated fees across all trades.",
@@ -14873,6 +14998,57 @@
             "description": "Whole shares.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "RebalanceOrderResultDto": {
+        "description": "Outcome of one executed rebalance order.",
+        "type": "object",
+        "required": [
+          "instrument",
+          "quantity",
+          "side",
+          "status"
+        ],
+        "properties": {
+          "error": {
+            "description": "Error message, if the order failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instrument": {
+            "description": "The instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "order_id": {
+            "description": "Broker or OMS order id, when accepted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "description": "Order quantity.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "side": {
+            "description": "Order side (buy or sell).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/OrderSide"
+              }
+            ]
+          },
+          "status": {
+            "description": "Execution status.",
+            "type": "string"
           }
         }
       },

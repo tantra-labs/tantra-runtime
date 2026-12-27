@@ -98,11 +98,47 @@ pub struct CompiledStrategy {
     pub ir: StrategyIr,
 }
 
+/// Parameter value kind for a built-in strategy parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyParameterKind {
+    Int,
+    Decimal,
+    Bool,
+    String,
+}
+
+/// Specification of one parameter accepted by a built-in strategy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StrategyParameterSpec {
+    pub name: String,
+    pub kind: StrategyParameterKind,
+    pub default: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<serde_json::Value>,
+    pub description: String,
+}
+
+/// Metadata for a built-in strategy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BuiltinStrategyDto {
+    pub name: String,
+    pub multi_instrument: bool,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<StrategyParameterSpec>,
+}
+
 /// Strategies response: the compiled strategies of this process, ordered by id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StrategiesResponse {
     /// Compiled strategies.
     pub strategies: Vec<CompiledStrategy>,
+    /// Built-in strategies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builtin: Vec<BuiltinStrategyDto>,
 }
 
 /// Lifecycle of an asynchronous job.
@@ -170,6 +206,38 @@ pub struct BacktestMetrics {
     /// the run spans more sessions). Empty on runs persisted before this field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equity_curve: Vec<BacktestEquityPoint>,
+    /// Rebalance events executed during the backtest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebalances: Vec<BacktestRebalanceDto>,
+    /// Final holdings at the end of the backtest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_holdings: Vec<BacktestHoldingDto>,
+    /// Universe instruments ignored because one share was unaffordable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_unaffordable: Vec<tantra_core::InstrumentId>,
+    /// Instruments that were never held during the backtest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_held: Vec<tantra_core::InstrumentId>,
+}
+
+/// Rebalance event recorded during a backtest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BacktestRebalanceDto {
+    pub date: String,
+    pub injected_sip: Decimal,
+    pub sells_value: Decimal,
+    pub buys_value: Decimal,
+    pub fees: Decimal,
+    pub cash_after: Decimal,
+}
+
+/// Holding snapshot at the end of a backtest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BacktestHoldingDto {
+    pub instrument: tantra_core::InstrumentId,
+    pub quantity: Decimal,
+    pub market_value: Decimal,
+    pub avg_price: Decimal,
 }
 
 /// Most points of [`BacktestMetrics::equity_curve`] a response carries.
@@ -182,6 +250,24 @@ pub struct BacktestEquityPoint {
     pub date: String,
     /// Mark-to-market equity at the session's last mark (settled cash plus open positions).
     pub equity: Decimal,
+    /// Settled cash at the session's last mark, when breakdown is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash: Option<Decimal>,
+    /// Market value of invested positions at the session's last mark, when breakdown is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invested: Option<Decimal>,
+}
+
+fn thin_indices(n: usize) -> Vec<usize> {
+    if n <= MAX_EQUITY_CURVE_POINTS {
+        (0..n).collect()
+    } else {
+        let mut idx: Vec<usize> = (0..MAX_EQUITY_CURVE_POINTS)
+            .map(|i| i * (n - 1) / (MAX_EQUITY_CURVE_POINTS - 1))
+            .collect();
+        idx.dedup();
+        idx
+    }
 }
 
 /// The last equity mark of each IST session, thinned evenly to at most
@@ -195,20 +281,41 @@ pub fn daily_equity_curve(curve: &[(DateTime<Utc>, Decimal)]) -> Vec<BacktestEqu
             _ => daily.push((date, equity)),
         }
     }
-    let n = daily.len();
-    let keep: Vec<usize> = if n <= MAX_EQUITY_CURVE_POINTS {
-        (0..n).collect()
-    } else {
-        let mut idx: Vec<usize> = (0..MAX_EQUITY_CURVE_POINTS)
-            .map(|i| i * (n - 1) / (MAX_EQUITY_CURVE_POINTS - 1))
-            .collect();
-        idx.dedup();
-        idx
-    };
-    keep.into_iter()
+    thin_indices(daily.len())
+        .into_iter()
         .map(|i| BacktestEquityPoint {
             date: daily[i].0.to_string(),
             equity: daily[i].1,
+            cash: None,
+            invested: None,
+        })
+        .collect()
+}
+
+/// The last equity mark of each IST session with cash and invested breakdown, thinned evenly
+/// to at most [`MAX_EQUITY_CURVE_POINTS`] points (the final point is always kept).
+pub fn daily_equity_curve_with_breakdown(
+    curve: &[(DateTime<Utc>, Decimal, Decimal, Decimal)],
+) -> Vec<BacktestEquityPoint> {
+    let mut daily: Vec<(chrono::NaiveDate, Decimal, Decimal, Decimal)> = Vec::new();
+    for &(ts, equity, cash, invested) in curve {
+        let date = (ts + chrono::Duration::minutes(330)).date_naive();
+        match daily.last_mut() {
+            Some(last) if last.0 == date => {
+                last.1 = equity;
+                last.2 = cash;
+                last.3 = invested;
+            }
+            _ => daily.push((date, equity, cash, invested)),
+        }
+    }
+    thin_indices(daily.len())
+        .into_iter()
+        .map(|i| BacktestEquityPoint {
+            date: daily[i].0.to_string(),
+            equity: daily[i].1,
+            cash: Some(daily[i].2),
+            invested: Some(daily[i].3),
         })
         .collect()
 }
