@@ -16,16 +16,16 @@ use tantra_core::{
     OrderType, Price, Quantity, Tick,
 };
 use tantra_exec_core::{
-    BrokerError, BrokerExecutionEvent, BrokerExecutor, ChannelExecutionStream, ExecutionEventSink,
-    ExecutionStream, OrderSnapshot, Product,
+    BrokerError, BrokerExecutionEvent, BrokerExecutor, BrokerPosition, ChannelExecutionStream,
+    ExecutionEventSink, ExecutionStream, OrderSnapshot, PositionSide, Product,
 };
 use tantra_exec_router::BrokerCostModel;
 #[path = "support/live_routing.rs"]
 mod live_routing;
 use tantra_risk::{GlobalState, RiskEngine, SharedRiskEngine};
 use tantra_runtime_engine::actors::{
-    LiveAccount, LiveExecution, LiveExecutionConfig, LiveStartError, Metering, PortfolioMsg,
-    RiskMsg, Strategy, StreamFactory, SupervisionPolicy,
+    ExistingHoldingsPolicy, LiveAccount, LiveExecution, LiveExecutionConfig, LiveStartError,
+    Metering, MetricsCollector, PortfolioMsg, RiskMsg, Strategy, StreamFactory, SupervisionPolicy,
 };
 use tantra_runtime_persistence::{Database, migrate};
 use tokio::sync::{Semaphore, oneshot};
@@ -41,6 +41,7 @@ const B: &str = "acct-b";
 #[derive(Default)]
 struct BState {
     book: Vec<OrderSnapshot>,
+    positions: Vec<BrokerPosition>,
     calls: Vec<String>,
     next: u32,
     unknown_next: bool,
@@ -155,6 +156,9 @@ impl BrokerExecutor for Broker {
             return Err(BrokerError::Transport("book unavailable".into()));
         }
         Ok(st.book.clone())
+    }
+    async fn fetch_positions(&self) -> Result<Vec<BrokerPosition>, BrokerError> {
+        Ok(self.state.lock().unwrap().positions.clone())
     }
 }
 
@@ -944,5 +948,73 @@ async fn a_losing_round_trip_reaches_the_gate_and_survives_a_restart() {
         fresh.read(|e| e.daily_loss_for_algo("ALGO-1")),
         Decimal::from(100)
     );
+    stop(live).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_refuses_unexpected_broker_holdings_and_allows_when_configured_or_empty() {
+    let db = fresh_db().await;
+    let risk = new_risk();
+    let broker = Broker::new("H-");
+    let hub = Hub::new();
+
+    // 1. Empty broker positions succeed under default Refuse policy.
+    let live = LiveExecution::start(
+        || Some(Idle),
+        risk.clone(),
+        config(&db, vec![account(A, &broker, &hub)]),
+    )
+    .await
+    .expect("empty broker holdings should start");
+    stop(live).await;
+
+    // 2. Non-zero unexpected broker holding is refused under ExistingHoldingsPolicy::Refuse.
+    broker.state.lock().unwrap().positions.push(BrokerPosition {
+        instrument: instr(),
+        product: Product::Delivery,
+        side: PositionSide::Long,
+        quantity: Quantity::from_u64(5),
+        average_price: price(),
+        realized_pnl: None,
+        last_price: None,
+    });
+    let err = LiveExecution::start(
+        || Some(Idle),
+        risk.clone(),
+        config(&db, vec![account(A, &broker, &hub)]),
+    )
+    .await
+    .expect_err("unexpected broker holdings must fail startup");
+    match err {
+        LiveStartError::UnexpectedBrokerHoldings {
+            account,
+            symbol,
+            broker_qty,
+            portfolio_qty,
+        } => {
+            assert_eq!(account, A);
+            assert!(symbol.contains("RELIANCE"), "{symbol}");
+            assert_eq!(broker_qty, Decimal::from(5));
+            assert_eq!(portfolio_qty, Decimal::ZERO);
+        }
+        other => panic!("expected UnexpectedBrokerHoldings, got {other:?}"),
+    }
+
+    // 3. Under ExistingHoldingsPolicy::Allow, startup succeeds and periodic comparison records mismatch.
+    let metrics = Arc::new(MetricsCollector::new().unwrap());
+    let mut allow_cfg = config(&db, vec![account(A, &broker, &hub)]);
+    allow_cfg.existing_holdings_policy = ExistingHoldingsPolicy::Allow;
+    allow_cfg.holdings_check_interval = Some(Duration::from_millis(20));
+    allow_cfg.metrics = Some(Arc::clone(&metrics));
+    let live = LiveExecution::start(|| Some(Idle), risk, allow_cfg)
+        .await
+        .expect("Allow policy should permit startup");
+    eventually("periodic holdings comparison records mismatch", || async {
+        metrics
+            .export_metrics()
+            .unwrap()
+            .contains("tantra_live_holdings_mismatch_total{account=\"acct-a\"}")
+    })
+    .await;
     stop(live).await;
 }

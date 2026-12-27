@@ -1,6 +1,6 @@
 # 0053 — No binary configures live execution
 
-**Status**: partially closed (2026-12-21): the composition exists and is tested; no broker account is connected to it.
+**Status**: partially closed (2026-12-27): `LiveExecution`, `PreparedServer::with_live_execution`, opt-in `server.live` configuration + `TANTRA_{BROKER}_{FIELD}` / `_FILE` credential wiring, and startup holdings refusal + periodic holdings comparison (`ExistingHoldingsPolicy`, `holdings_check_interval`) are implemented and tested; operator credentials/accounts/opening cash (Dhan) and watched live trial remain.
 **Filed**: 2026-12-02 — follow-up to gap 0052 (closed) and root gap 0010 · **Severity**: medium
 **Area**: `tantra-runtime-server` (`bootstrap.rs`), the operator binary (`tantra serve` in `tantra-ui`)
 
@@ -13,10 +13,12 @@
 - A failed stream reopens with backoff. After a stream or execution-actor restart the queued events are applied and saved first (`ExecutionMsg::SyncFills`), then the stream is re-seeded and reconciled against the order book.
 - Repeated failure of a stream, feeder or portfolio halts trading, and so does a broker fill that cannot be recorded or an order that can no longer be tracked. The halt replaces one the supervisor would lift by itself. Only an operator resumes it, and a resume while the part is still broken halts again.
 - `PreparedServer::with_live_execution` runs it beside REST on one `SharedRiskEngine`. Off by default; refused without a database (a halt would not survive a restart) or with a permissive risk gate.
+- Opt-in `server.live` configuration (`ServeLiveConfig`, `LiveAccountServeConfig`, `LiveBrokerKind` in `bootstrap.rs`; `LiveFile`, `LiveAccountFile` in `serve_config.rs`) resolves `TANTRA_{BROKER}_{FIELD}` with `_FILE` precedence for Zerodha, Upstox, and Angel One, constructs `LiveAccount` with `ResilientRouter` + `Metering::Preset`, and wires `PreparedServer::with_live_execution` in `prepare_server_with_database` (fail-closed on empty accounts, missing/blank credentials, or invalid `Decimal` opening cash).
+- Startup holdings check & periodic comparison (`actors/live.rs`, `serve_config.rs`, `bootstrap.rs`): `ExistingHoldingsPolicy` (`Refuse` [default] / `Allow`, `server.live.existing_holdings_policy`) checks `executor.fetch_positions()` against the restored portfolio at startup and fails with `LiveStartError::UnexpectedBrokerHoldings` on unexpected non-zero holdings under `Refuse`; `holdings_check_interval` (`server.live.holdings_check_interval_secs`, default 60s) periodically compares broker positions with the portfolio snapshot, logging `tracing::warn!` and incrementing `tantra_live_holdings_mismatch_total`.
 
 ## What's missing
 
-- No binary calls `with_live_execution`. The operator must choose the broker, the credentials, the accounts and their opening cash. Injected parts: `Arc<dyn BrokerExecutor>` plus a stream factory (`KiteTickerOrderStream`, `UpstoxOrderStream`, `AngelOneOrderStream`, or postbacks).
+- Operator-only: provide live broker credentials (e.g. Dhan), accounts, and opening cash in `tantra.jsonc` (`server.live`) + `TANTRA_{BROKER}_{FIELD}` env/files.
 - REST and Python orders still go to the paper account (gap 0055, item 2).
 - Opening positions held at the broker before the first start are not imported: a portfolio starts from its opening cash and its own fills.
 - A fill of an order the runtime cannot attribute is only logged and counted: it may be an order placed by hand on the same account. The portfolio then differs from the broker's holdings. Use a dedicated account until holdings are reconciled.
@@ -30,9 +32,9 @@
 
 ## How to close it
 
-1. Add an opt-in live section to the serve configuration that builds the chosen broker from `TANTRA_{BROKER}_{FIELD}` credentials and calls `with_live_execution`.
-2. Import or refuse existing broker holdings on the first start of an account, and compare holdings with the portfolio regularly.
-3. Trial with one account and minimal quantities, watched by a person, before anything else.
+1. ~~Add an opt-in live section to the serve configuration that builds the chosen broker from `TANTRA_{BROKER}_{FIELD}` credentials and calls `with_live_execution`.~~ **Done (2026-12-27)**.
+2. ~~Import or refuse existing broker holdings on the first start of an account, and compare holdings with the portfolio regularly.~~ **Done (2026-12-27)** (`ExistingHoldingsPolicy::{Refuse, Allow}` + `holdings_check_interval`).
+3. Trial with one account and minimal quantities, watched by a person, before anything else (operator-only: Dhan credentials/accounts/opening cash).
 
 **Verification**: `actors_live_execution_tests`, `actors_account_router_tests`, `live_execution_serve`; `make prod`.
 

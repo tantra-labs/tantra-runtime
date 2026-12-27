@@ -8,7 +8,7 @@
 Gap 0039 landed (`7b3fe61`) without these checks:
 
 - (a) No real run of the NSE price-band ingest followed by `tantra serve`.
-- (b) `risk_reference_tests` case (d) only checks that a *configured* freeze limit survives; the "smaller loaded freeze wins" rule is not exercised (no instruments-catalog fixture).
+- ~~(b) `risk_reference_tests` case (d) only checks that a *configured* freeze limit survives; the "smaller loaded freeze wins" rule is not exercised (no instruments-catalog fixture).~~ — **Done (2026-12-27)**: `risk_reference_tests::a_loaded_freeze_limit_never_raises_a_smaller_configured_one` now writes an `instruments/2026-01-05.parquet` fixture and asserts both that a larger loaded freeze (500) does not raise a smaller configured one (10) and that a smaller loaded freeze (500) tightens a larger configured one (1000).
 - (c) F&O contracts with "No Band" get a 10% dynamic stand-in (`tantra-data` `DYNAMIC_BAND_PCT`), which is not NSE's real dynamic price range.
 - (d) `ingest-price-bands` must run daily before market open; no scheduler exists (operational gap).
 
@@ -34,7 +34,4 @@ real lakehouse):
   in `tantra-data` (file the gap there if it needs a new feed).
 - [ ] (d) Schedule `ingest-price-bands` daily pre-open (jobs registry / cron, gap 0032 IST cron) and
   alert when bands age past `max_reference_age`.
-
-Code-only remainder (agent-doable, no network): (b) add an instruments-catalog fixture to
-`risk_reference_tests` so a smaller loaded freeze limit beating a larger configured one is
-asserted.
+- [x] (b) Instruments-catalog fixture in `risk_reference_tests` asserting that a smaller loaded freeze limit beats a larger configured one (done 2026-12-27).

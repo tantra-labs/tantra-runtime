@@ -12,7 +12,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use tantra_core::secret::SecretString;
 
-use crate::bootstrap::{ALLOW_INSECURE_BIND_ENV, ServeConfig, parse_allow_insecure_bind_flag};
+use crate::bootstrap::{
+    ALLOW_INSECURE_BIND_ENV, LiveAccountServeConfig, LiveBrokerKind, ServeConfig, ServeLiveConfig,
+    ServeTelemetryConfig, parse_allow_insecure_bind_flag,
+};
 
 /// Environment variable naming the bind address.
 pub const SERVE_ADDR_ENV: &str = "TANTRA_SERVE_ADDR";
@@ -156,6 +159,44 @@ pub struct LimitsFile {
     pub drain_timeout_ms: Option<u64>,
 }
 
+/// One account entry in `server.live.accounts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveAccountFile {
+    /// Account identifier (`OrderRequest::client_id`).
+    pub account: String,
+    /// Broker adapter (`zerodha`, `upstox`, or `angelone`).
+    pub broker: String,
+    /// Product (`delivery`, `intraday`, `normal`, or `mtf`; defaults to `delivery`).
+    pub product: Option<String>,
+    /// Opening cash in INR as an exact decimal string (no JSON floats).
+    pub opening_cash: String,
+}
+
+/// `live` keys of the `server` block (opt-in live execution).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveFile {
+    /// Enable live execution beside the REST server (default `false`).
+    pub enabled: Option<bool>,
+    /// Accounts to trade.
+    pub accounts: Option<Vec<LiveAccountFile>>,
+    /// Policy for existing non-zero broker holdings at startup (`"refuse"` or `"allow"`).
+    pub existing_holdings_policy: Option<String>,
+    /// Periodic holdings comparison interval in seconds (`0` disables; default `60`).
+    pub holdings_check_interval_secs: Option<u64>,
+}
+
+/// `telemetry` keys of the `server` block (gap 0074 item 3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryFile {
+    /// Optional OTLP collector endpoint (`http://...` or `https://...`).
+    pub otlp_endpoint: Option<String>,
+    /// Optional OpenTelemetry service name.
+    pub service_name: Option<String>,
+}
+
 /// The operator-settable parts of the `server` block of `tantra.jsonc`.
 ///
 /// Skipped (not file-settable): `trading_state`, `ingest`, `orders`, `fill`, raw JWT secret.
@@ -180,6 +221,10 @@ pub struct ServeFile {
     pub audit: Option<AuditFile>,
     /// Request limits.
     pub limits: Option<LimitsFile>,
+    /// Opt-in live execution configuration.
+    pub live: Option<LiveFile>,
+    /// OpenTelemetry / OTLP export configuration.
+    pub telemetry: Option<TelemetryFile>,
     /// Directory of the originating file; relative paths were resolved against it.
     #[serde(skip)]
     pub base_dir: Option<PathBuf>,
@@ -264,6 +309,14 @@ impl ServeFile {
             self.limits.unwrap_or_default(),
             lower.limits.unwrap_or_default(),
         );
+        let (lv, llv) = (
+            self.live.unwrap_or_default(),
+            lower.live.unwrap_or_default(),
+        );
+        let (tl, ltl) = (
+            self.telemetry.unwrap_or_default(),
+            lower.telemetry.unwrap_or_default(),
+        );
         ServeFile {
             addr: or(self.addr, lower.addr),
             data_dir: or(self.data_dir, lower.data_dir),
@@ -304,6 +357,22 @@ impl ServeFile {
                 compute_slots: or(l.compute_slots, ll.compute_slots),
                 drain_grace_ms: or(l.drain_grace_ms, ll.drain_grace_ms),
                 drain_timeout_ms: or(l.drain_timeout_ms, ll.drain_timeout_ms),
+            }),
+            live: Some(LiveFile {
+                enabled: or(lv.enabled, llv.enabled),
+                accounts: or(lv.accounts, llv.accounts),
+                existing_holdings_policy: or(
+                    lv.existing_holdings_policy,
+                    llv.existing_holdings_policy,
+                ),
+                holdings_check_interval_secs: or(
+                    lv.holdings_check_interval_secs,
+                    llv.holdings_check_interval_secs,
+                ),
+            }),
+            telemetry: Some(TelemetryFile {
+                otlp_endpoint: or(tl.otlp_endpoint, ltl.otlp_endpoint),
+                service_name: or(tl.service_name, ltl.service_name),
             }),
             base_dir: or(self.base_dir, lower.base_dir),
         }
@@ -701,6 +770,121 @@ pub fn resolve(
             ),
             "must be >= 1",
         ));
+    }
+    if let Some(live) = file.live {
+        let mut resolved_accounts = Vec::new();
+        for acct in live.accounts.unwrap_or_default() {
+            if acct.account.trim().is_empty() {
+                return Err(invalid(
+                    "live.accounts[].account",
+                    &acct.account,
+                    "must not be empty",
+                ));
+            }
+            let broker = match acct.broker.trim().to_ascii_lowercase().as_str() {
+                "zerodha" => LiveBrokerKind::Zerodha,
+                "upstox" => LiveBrokerKind::Upstox,
+                "angelone" => LiveBrokerKind::AngelOne,
+                _ => {
+                    return Err(invalid(
+                        "live.accounts[].broker",
+                        &acct.broker,
+                        "expected zerodha, upstox, or angelone",
+                    ));
+                }
+            };
+            let product = match acct.product.as_deref().map(str::trim) {
+                None => tantra_exec_core::Product::Delivery,
+                Some(p) => match p.to_ascii_lowercase().as_str() {
+                    "delivery" | "cnc" => tantra_exec_core::Product::Delivery,
+                    "intraday" | "mis" => tantra_exec_core::Product::Intraday,
+                    "normal" | "nrml" => tantra_exec_core::Product::Normal,
+                    "mtf" => tantra_exec_core::Product::Mtf,
+                    _ => {
+                        return Err(invalid(
+                            "live.accounts[].product",
+                            p,
+                            "expected delivery, intraday, normal, or mtf",
+                        ));
+                    }
+                },
+            };
+            let opening_cash = rust_decimal::Decimal::from_str_exact(acct.opening_cash.trim())
+                .map_err(|e| {
+                    invalid(
+                        "live.accounts[].opening_cash",
+                        &acct.opening_cash,
+                        format!("expected exact decimal string: {e}"),
+                    )
+                })?;
+            if opening_cash < rust_decimal::Decimal::ZERO {
+                return Err(invalid(
+                    "live.accounts[].opening_cash",
+                    &acct.opening_cash,
+                    "must be non-negative",
+                ));
+            }
+            resolved_accounts.push(LiveAccountServeConfig {
+                account: acct.account.trim().to_string(),
+                broker,
+                product,
+                opening_cash,
+            });
+        }
+        let existing_holdings_policy = match live.existing_holdings_policy.as_deref().map(str::trim)
+        {
+            None => tantra_runtime_engine::actors::ExistingHoldingsPolicy::Refuse,
+            Some(p) => match p.to_ascii_lowercase().as_str() {
+                "refuse" => tantra_runtime_engine::actors::ExistingHoldingsPolicy::Refuse,
+                "allow" => tantra_runtime_engine::actors::ExistingHoldingsPolicy::Allow,
+                _ => {
+                    return Err(invalid(
+                        "live.existing_holdings_policy",
+                        p,
+                        "expected refuse or allow",
+                    ));
+                }
+            },
+        };
+        let holdings_check_interval = match live.holdings_check_interval_secs {
+            None => Some(Duration::from_secs(60)),
+            Some(0) => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
+        };
+        c.live = ServeLiveConfig {
+            enabled: live.enabled.unwrap_or(false),
+            accounts: resolved_accounts,
+            existing_holdings_policy,
+            holdings_check_interval,
+        };
+    }
+    if let Some(telemetry) = file.telemetry {
+        let mut resolved = ServeTelemetryConfig::default();
+        if let Some(endpoint) = telemetry.otlp_endpoint {
+            let trimmed = endpoint.trim();
+            if trimmed.is_empty()
+                || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+            {
+                return Err(invalid(
+                    "telemetry.otlp_endpoint",
+                    &endpoint,
+                    "expected an http:// or https:// URL",
+                ));
+            }
+            resolved.otlp_endpoint = Some(trimmed.to_string());
+        }
+        if let Some(service_name) = telemetry.service_name {
+            let trimmed = service_name.trim();
+            if trimmed.is_empty() {
+                return Err(invalid(
+                    "telemetry.service_name",
+                    &service_name,
+                    "must not be empty",
+                ));
+            }
+            resolved.service_name = Some(trimmed.to_string());
+        }
+        c.telemetry = resolved;
     }
     Ok(c)
 }

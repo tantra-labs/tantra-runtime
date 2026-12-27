@@ -461,6 +461,67 @@ pub struct ServeConfig {
     pub egress: EgressServeConfig,
     /// Single-session broker lease settings (Plan 0028 Phase D4).
     pub lease: LeaseServeConfig,
+    /// Opt-in live broker execution configuration (gap 0053).
+    pub live: ServeLiveConfig,
+    /// OpenTelemetry / OTLP export settings (`server.telemetry`, gap 0074).
+    pub telemetry: ServeTelemetryConfig,
+}
+
+/// OpenTelemetry / OTLP export configuration (`server.telemetry` in `tantra.jsonc`, gap 0074).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeTelemetryConfig {
+    /// Optional OTLP collector endpoint (`http://...` or `https://...`).
+    pub otlp_endpoint: Option<String>,
+    /// Optional OpenTelemetry service name.
+    pub service_name: Option<String>,
+}
+
+/// Supported live broker adapters for `server.live` configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveBrokerKind {
+    /// Zerodha Kite Connect v3.
+    Zerodha,
+    /// Upstox v2.
+    Upstox,
+    /// Angel One SmartAPI 2.0.
+    AngelOne,
+}
+
+/// One account entry in [`ServeLiveConfig`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveAccountServeConfig {
+    /// Account identifier; matches `OrderRequest::client_id`.
+    pub account: String,
+    /// Broker adapter to connect.
+    pub broker: LiveBrokerKind,
+    /// Product for orders of this account.
+    pub product: tantra_exec_core::Product,
+    /// Opening cash in INR (`Decimal`, non-negative).
+    pub opening_cash: rust_decimal::Decimal,
+}
+
+/// Opt-in live execution configuration (`server.live` in `tantra.jsonc`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeLiveConfig {
+    /// Whether live execution is enabled (default `false`).
+    pub enabled: bool,
+    /// Configured live accounts.
+    pub accounts: Vec<LiveAccountServeConfig>,
+    /// Policy for existing non-zero broker holdings at startup.
+    pub existing_holdings_policy: tantra_runtime_engine::actors::ExistingHoldingsPolicy,
+    /// Periodic holdings comparison interval (`None` disables; default `Some(60s)`).
+    pub holdings_check_interval: Option<Duration>,
+}
+
+impl Default for ServeLiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            accounts: Vec::new(),
+            existing_holdings_policy: tantra_runtime_engine::actors::ExistingHoldingsPolicy::Refuse,
+            holdings_check_interval: Some(Duration::from_secs(60)),
+        }
+    }
 }
 
 /// Outbound HTTP egress binding and IP verification settings (Plan 0028 Phase D4).
@@ -563,6 +624,8 @@ impl ServeConfig {
             extras: ServeExtrasConfig::default(),
             egress: EgressServeConfig::default(),
             lease: LeaseServeConfig::default(),
+            live: ServeLiveConfig::default(),
+            telemetry: ServeTelemetryConfig::default(),
         }
     }
 }
@@ -1189,7 +1252,20 @@ pub async fn prepare_server_with_database(
         }
     }
 
-    Ok(PreparedServer {
+    if let Some(ref endpoint) = config.telemetry.otlp_endpoint {
+        tracing::warn!(
+            otlp_endpoint = %endpoint,
+            service_name = config
+                .telemetry
+                .service_name
+                .as_deref()
+                .unwrap_or("tantra-runtime"),
+            gap = "0074",
+            "server.telemetry.otlp_endpoint is configured, but OTLP trace export is not yet compiled in"
+        );
+    }
+
+    let mut prepared = PreparedServer {
         addr: config.addr,
         auth_enabled: config.auth.is_enabled(),
         allow_insecure_bind: config.allow_insecure_bind,
@@ -1199,7 +1275,226 @@ pub async fn prepare_server_with_database(
         token_store,
         state,
         live: None,
-    })
+    };
+    if config.live.enabled {
+        let db = prepared
+            .state
+            .database
+            .as_deref()
+            .cloned()
+            .context("live execution needs a database (TANTRA_DATABASE_URL)")?;
+        let live_cfg = build_live_execution_config(&config.live, db).await?;
+        prepared = prepared.with_live_execution(
+            || Some(ServerIdleStrategy),
+            move |_| live_cfg,
+            Duration::from_secs(config.runs.shutdown_grace_secs.max(5)),
+        )?;
+    }
+    Ok(prepared)
+}
+
+struct ServerIdleStrategy;
+
+#[async_trait::async_trait]
+impl Strategy for ServerIdleStrategy {
+    fn name(&self) -> &str {
+        "idle"
+    }
+
+    fn algo_id(&self) -> &str {
+        "SERVER-LIVE"
+    }
+
+    async fn on_tick(&mut self, _tick: &tantra_core::Tick) -> Vec<tantra_core::OrderRequest> {
+        Vec::new()
+    }
+}
+
+fn resolve_secret_from_lookup(
+    var_name: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<tantra_core::SecretString> {
+    let file_var = format!("{var_name}_FILE");
+    if let Some(path) = lookup(&file_var).filter(|v| !v.trim().is_empty()) {
+        let raw = std::fs::read_to_string(path.trim())
+            .with_context(|| format!("reading credential file named by {file_var}"))?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            bail!("credential file named by {file_var} is empty");
+        }
+        return Ok(tantra_core::SecretString::new(trimmed.to_string()));
+    }
+    if let Some(val) = lookup(var_name).filter(|v| !v.trim().is_empty()) {
+        return Ok(tantra_core::SecretString::new(val.trim().to_string()));
+    }
+    bail!("missing required credential {var_name} (or {file_var})");
+}
+
+/// Builds a [`LiveExecutionConfig`] from [`ServeLiveConfig`] using process environment
+/// credentials (`TANTRA_{BROKER}_{FIELD}_FILE` > `TANTRA_{BROKER}_{FIELD}`).
+pub async fn build_live_execution_config(
+    live: &ServeLiveConfig,
+    db: tantra_runtime_persistence::Database,
+) -> Result<LiveExecutionConfig> {
+    build_live_execution_config_with(live, db, &|k| std::env::var(k).ok()).await
+}
+
+/// Builds a [`LiveExecutionConfig`] from [`ServeLiveConfig`] using a custom credential lookup
+/// function (useful for deterministic offline testing).
+pub async fn build_live_execution_config_with(
+    live: &ServeLiveConfig,
+    db: tantra_runtime_persistence::Database,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<LiveExecutionConfig> {
+    if live.accounts.is_empty() {
+        bail!("live execution is enabled but server.live.accounts is empty");
+    }
+
+    let mut accounts = Vec::with_capacity(live.accounts.len());
+    for acct in &live.accounts {
+        if acct.account.trim().is_empty() {
+            bail!("live execution account name must not be empty");
+        }
+        if acct.opening_cash < rust_decimal::Decimal::ZERO {
+            bail!(
+                "live execution account {:?} opening_cash must be non-negative",
+                acct.account
+            );
+        }
+
+        let (executor, stream, cost): (
+            Arc<dyn tantra_exec_core::BrokerExecutor>,
+            tantra_runtime_engine::actors::StreamFactory,
+            tantra_exec_router::BrokerCostModel,
+        ) = match acct.broker {
+            LiveBrokerKind::Zerodha => {
+                let api_key = resolve_secret_from_lookup("TANTRA_ZERODHA_API_KEY", lookup)?;
+                let access_token =
+                    resolve_secret_from_lookup("TANTRA_ZERODHA_ACCESS_TOKEN", lookup)?;
+                let executor: Arc<dyn tantra_exec_core::BrokerExecutor> =
+                    Arc::new(tantra_exec_zerodha::ZerodhaExecutor::new(
+                        api_key.expose_secret(),
+                        access_token.expose_secret(),
+                    ));
+                let api_key_s = api_key.clone();
+                let access_token_s = access_token.clone();
+                let stream: tantra_runtime_engine::actors::StreamFactory = Arc::new(move || {
+                    let api_key_s = api_key_s.clone();
+                    let access_token_s = access_token_s.clone();
+                    Box::pin(async move {
+                        let s = tantra_exec_zerodha::spawn_order_updates(
+                            api_key_s.expose_secret(),
+                            access_token_s.expose_secret(),
+                        )
+                        .await?;
+                        Ok(Box::new(s) as Box<dyn tantra_exec_core::ExecutionStream>)
+                    })
+                });
+                (
+                    executor,
+                    stream,
+                    tantra_exec_router::BrokerCostModel::ZeroDelivery {
+                        intraday_bps: rust_decimal::Decimal::from(3),
+                    },
+                )
+            }
+            LiveBrokerKind::Upstox => {
+                let api_key = resolve_secret_from_lookup("TANTRA_UPSTOX_API_KEY", lookup)?;
+                let access_token =
+                    resolve_secret_from_lookup("TANTRA_UPSTOX_ACCESS_TOKEN", lookup)?;
+                let executor: Arc<dyn tantra_exec_core::BrokerExecutor> =
+                    Arc::new(tantra_exec_upstox::UpstoxExecutor::new(
+                        api_key.expose_secret(),
+                        access_token.expose_secret(),
+                    ));
+                let access_token_s = access_token.clone();
+                let stream: tantra_runtime_engine::actors::StreamFactory = Arc::new(move || {
+                    let access_token_s = access_token_s.clone();
+                    Box::pin(async move {
+                        let s =
+                            tantra_exec_upstox::spawn_order_updates(access_token_s.expose_secret())
+                                .await?;
+                        Ok(Box::new(s) as Box<dyn tantra_exec_core::ExecutionStream>)
+                    })
+                });
+                (
+                    executor,
+                    stream,
+                    tantra_exec_router::BrokerCostModel::ZeroDelivery {
+                        intraday_bps: rust_decimal::Decimal::from(5),
+                    },
+                )
+            }
+            LiveBrokerKind::AngelOne => {
+                let api_key = resolve_secret_from_lookup("TANTRA_ANGELONE_API_KEY", lookup)?;
+                let client_code =
+                    resolve_secret_from_lookup("TANTRA_ANGELONE_CLIENT_CODE", lookup)?;
+                let password = resolve_secret_from_lookup("TANTRA_ANGELONE_PASSWORD", lookup)?;
+                let totp_secret =
+                    resolve_secret_from_lookup("TANTRA_ANGELONE_TOTP_SECRET", lookup)?;
+                let http = Arc::new(
+                    tantra_exec_auth::ReqwestAuthHttpClient::new()
+                        .context("building Angel One auth HTTP client")?,
+                );
+                let login = tantra_exec_auth::AngelOneSmartLogin::new(http);
+                let creds = tantra_exec_auth::BrokerCredentials {
+                    broker: "angelone".to_string(),
+                    api_key: api_key.expose_secret().to_string(),
+                    api_secret: tantra_core::SecretString::new(""),
+                    user_id: client_code.expose_secret().to_string(),
+                    password,
+                    totp_seed: totp_secret,
+                    tpin: tantra_core::SecretString::new(""),
+                    redirect_uri: String::new(),
+                };
+                let tokens = tantra_exec_auth::LoginFlow::login(&login, &creds, chrono::Utc::now())
+                    .await
+                    .context("Angel One SmartAPI login failed")?;
+                let executor: Arc<dyn tantra_exec_core::BrokerExecutor> =
+                    Arc::new(tantra_exec_angelone::AngelOneExecutor::new(
+                        client_code.expose_secret(),
+                        api_key.expose_secret(),
+                        &tokens,
+                    ));
+                let feed_token = tokens
+                    .feed_token
+                    .clone()
+                    .unwrap_or_else(|| tokens.access_token.clone());
+                let stream: tantra_runtime_engine::actors::StreamFactory = Arc::new(move || {
+                    let feed_token_s = feed_token.clone();
+                    Box::pin(async move {
+                        let s = tantra_exec_angelone::ws::spawn_order_updates(
+                            feed_token_s.expose_secret(),
+                        )
+                        .await?;
+                        Ok(Box::new(s) as Box<dyn tantra_exec_core::ExecutionStream>)
+                    })
+                });
+                (
+                    executor,
+                    stream,
+                    tantra_exec_router::BrokerCostModel::ZeroDelivery {
+                        intraday_bps: rust_decimal::Decimal::from(5),
+                    },
+                )
+            }
+        };
+
+        accounts.push(tantra_runtime_engine::actors::LiveAccount {
+            account: acct.account.clone(),
+            executor,
+            stream,
+            route: crate::live_routing::resilient_route_builder(cost),
+            product: acct.product,
+            opening_cash: tantra_core::Money::inr(acct.opening_cash),
+            metering: tantra_runtime_engine::actors::Metering::Preset,
+        });
+    }
+
+    let mut cfg = LiveExecutionConfig::new(db, accounts, Arc::new(chrono::Utc::now));
+    cfg.existing_holdings_policy = live.existing_holdings_policy;
+    cfg.holdings_check_interval = live.holdings_check_interval;
+    Ok(cfg)
 }
 
 /// How long shutdown waits for queued closed trades to be saved.

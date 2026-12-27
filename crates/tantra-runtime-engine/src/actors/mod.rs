@@ -44,8 +44,8 @@ pub use day_end::{DEFAULT_ORDER_RETENTION, DayEndReport, DayEndRolloverJob, run_
 pub use execution::ExecutionActor;
 pub use exit_check::ExitCheck;
 pub use live::{
-    LiveAccount, LiveExecution, LiveExecutionConfig, LiveShutdownError, LiveStartError, Metering,
-    StreamFactory,
+    ExistingHoldingsPolicy, LiveAccount, LiveExecution, LiveExecutionConfig, LiveShutdownError,
+    LiveStartError, Metering, StreamFactory,
 };
 pub use loss_reporter::LossReporter;
 pub use market_data::{BackpressurePolicy, MarketDataActor, SharedSubscriptions};

@@ -34,6 +34,7 @@ pub struct MetricsCollector {
     actor_backpressure_drops: CounterVec,
     actor_errors: CounterVec,
     audit_chain_ok: IntGauge,
+    holdings_mismatch_total: CounterVec,
 }
 
 impl MetricsCollector {
@@ -150,6 +151,14 @@ impl MetricsCollector {
         audit_chain_ok.set(1);
         registry.register(Box::new(audit_chain_ok.clone()))?;
 
+        // 13. Periodic live holdings comparison mismatches
+        let holdings_mismatch_opts = Opts::new(
+            "tantra_live_holdings_mismatch_total",
+            "Total broker vs portfolio holdings quantity mismatches observed on periodic checks",
+        );
+        let holdings_mismatch_total = CounterVec::new(holdings_mismatch_opts, &["account"])?;
+        registry.register(Box::new(holdings_mismatch_total.clone()))?;
+
         Ok(Self {
             registry,
             otr_gauge,
@@ -164,6 +173,7 @@ impl MetricsCollector {
             actor_backpressure_drops,
             actor_errors,
             audit_chain_ok,
+            holdings_mismatch_total,
         })
     }
 
@@ -281,6 +291,13 @@ impl MetricsCollector {
     /// Update audit hash-chain verification gauge (`1` when intact, `0` on a chain break).
     pub fn set_audit_chain_ok(&self, ok: bool) {
         self.audit_chain_ok.set(i64::from(ok));
+    }
+
+    /// Increment the live holdings mismatch counter for an account.
+    pub fn record_holdings_mismatch(&self, account: &str) {
+        self.holdings_mismatch_total
+            .with_label_values(&[account])
+            .inc();
     }
 
     /// Export all collected metrics in Prometheus plain text format.

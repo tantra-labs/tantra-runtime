@@ -1,6 +1,6 @@
 # 0074 — Readiness knows nothing of the broker session, the feed or the actors; open streams hold the drain
 
-**Status**: open
+**Status**: partially closed (2026-12-27): items 1 (`Supervisor::health()`, `LiveHealth`, `/readyz` checks) and 2 (SSE `event: shutdown` on drain) are implemented; `server.telemetry` (`TelemetryFile`, `ServeTelemetryConfig`) config parsing, URL validation, and startup warning are wired (`opentelemetry-otlp` crate export awaits `Cargo.lock` addition).
 **Filed**: 2026-12-25 — remainder of gap 0022 (closed in root plan 0027 step 18) · **Kind**: missing-wiring · **Severity**: low
 
 ## What's stubbed or hardcoded
@@ -17,7 +17,7 @@ None of these matter until a broker is connected (gap 0053): with no live sessio
 
 1. `Supervisor::health()` returning per-actor state; keep a `LiveHealth` handle in `AppState` when live execution starts; `/readyz` reports `live_execution` and `broker_session` (from the adapter's session probe) and the age of the last bar or tick against a configured bound.
 2. End SSE streams when `AppState::is_draining()` turns true (a final `event: shutdown`).
-3. An optional OTLP exporter behind a `server.telemetry` block.
+3. `server.telemetry` (`TelemetryFile` / `ServeTelemetryConfig`) parses and validates `otlp_endpoint` (`http://` / `https://`) and `service_name` and logs a structured warning when configured; wire `opentelemetry-otlp` exporter once `opentelemetry-otlp` is added to `Cargo.lock`.
 
 **Verification**: `/readyz` 503 with a failed actor and with a stale feed; an SSE client open during drain does not delay shutdown past `drain_grace`; targeted `cargo test -p tantra-runtime-server --profile prod --test drain_metrics`.
 

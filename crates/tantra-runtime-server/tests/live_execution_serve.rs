@@ -256,3 +256,117 @@ async fn http_get(url: &str) -> String {
     sock.read_to_string(&mut out).await.unwrap();
     out
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_config_builder_fails_closed_on_empty_accounts_and_missing_credentials() {
+    use tantra_runtime_server::{
+        LiveAccountServeConfig, LiveBrokerKind, ServeLiveConfig, build_live_execution_config_with,
+    };
+
+    let db = memory_db().await;
+    let empty_cfg = ServeLiveConfig {
+        enabled: true,
+        accounts: Vec::new(),
+        ..Default::default()
+    };
+    let err = build_live_execution_config_with(&empty_cfg, db.clone(), &|_| None)
+        .await
+        .err()
+        .expect("empty accounts must fail");
+    assert!(err.to_string().contains("empty"), "{err}");
+
+    let zerodha_cfg = ServeLiveConfig {
+        enabled: true,
+        accounts: vec![LiveAccountServeConfig {
+            account: "z-acct".into(),
+            broker: LiveBrokerKind::Zerodha,
+            product: Product::Delivery,
+            opening_cash: rust_decimal::Decimal::from(100_000),
+        }],
+        ..Default::default()
+    };
+    let err = build_live_execution_config_with(&zerodha_cfg, db.clone(), &|k| {
+        (k == "TANTRA_ZERODHA_API_KEY").then(|| "k1".into())
+    })
+    .await
+    .err()
+    .expect("missing access token must fail");
+    assert!(
+        err.to_string().contains("TANTRA_ZERODHA_ACCESS_TOKEN"),
+        "{err}"
+    );
+
+    let upstox_cfg = ServeLiveConfig {
+        enabled: true,
+        accounts: vec![LiveAccountServeConfig {
+            account: "u-acct".into(),
+            broker: LiveBrokerKind::Upstox,
+            product: Product::Intraday,
+            opening_cash: rust_decimal::Decimal::from(50_000),
+        }],
+        ..Default::default()
+    };
+    let err = build_live_execution_config_with(&upstox_cfg, db.clone(), &|k| {
+        (k == "TANTRA_UPSTOX_API_KEY").then(|| "   ".into())
+    })
+    .await
+    .err()
+    .expect("blank api key must fail");
+    assert!(err.to_string().contains("TANTRA_UPSTOX_API_KEY"), "{err}");
+
+    let angelone_cfg = ServeLiveConfig {
+        enabled: true,
+        accounts: vec![LiveAccountServeConfig {
+            account: "a-acct".into(),
+            broker: LiveBrokerKind::AngelOne,
+            product: Product::Delivery,
+            opening_cash: rust_decimal::Decimal::from(75_000),
+        }],
+        ..Default::default()
+    };
+    let err = build_live_execution_config_with(&angelone_cfg, db.clone(), &|k| match k {
+        "TANTRA_ANGELONE_API_KEY" => Some("ak".into()),
+        "TANTRA_ANGELONE_CLIENT_CODE" => Some("cc".into()),
+        "TANTRA_ANGELONE_PASSWORD" => Some("pw".into()),
+        _ => None,
+    })
+    .await
+    .err()
+    .expect("missing totp secret must fail");
+    assert!(
+        err.to_string().contains("TANTRA_ANGELONE_TOTP_SECRET"),
+        "{err}"
+    );
+
+    // _FILE precedence over direct env var builds Zerodha & Upstox LiveAccount offline.
+    let dir = tempfile::tempdir().unwrap();
+    let tok_file = dir.path().join("z_tok");
+    std::fs::write(&tok_file, "file-token\n").unwrap();
+    let tok_path = tok_file.to_string_lossy().to_string();
+    let built = build_live_execution_config_with(&zerodha_cfg, db.clone(), &|k| match k {
+        "TANTRA_ZERODHA_API_KEY" => Some("zk".into()),
+        "TANTRA_ZERODHA_ACCESS_TOKEN_FILE" => Some(tok_path.clone()),
+        "TANTRA_ZERODHA_ACCESS_TOKEN" => Some("env-token".into()),
+        _ => None,
+    })
+    .await
+    .expect("valid zerodha config builds");
+    assert_eq!(built.accounts.len(), 1);
+    assert_eq!(built.accounts[0].account, "z-acct");
+    assert_eq!(built.accounts[0].product, Product::Delivery);
+    assert_eq!(built.accounts[0].opening_cash, Money::inr(100_000.into()));
+    assert!(matches!(built.accounts[0].metering, Metering::Preset));
+
+    // prepare_server_with_database fails closed when live.enabled=true and accounts is empty.
+    let srv_dir = tempfile::tempdir().unwrap();
+    let mut srv_cfg = serve_config(srv_dir.path(), true);
+    srv_cfg.live.enabled = true;
+    let err = format!(
+        "{:#}",
+        prepare_server_with_database(&srv_cfg, Some(db))
+            .await
+            .err()
+            .expect("empty live accounts must fail server prepare")
+    );
+    assert!(err.contains("empty"), "{err}");
+}

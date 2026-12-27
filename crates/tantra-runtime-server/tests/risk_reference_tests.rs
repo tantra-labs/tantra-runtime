@@ -63,6 +63,41 @@ fn dec128(values: Vec<i128>) -> ArrayRef {
     )
 }
 
+fn opt_dec128(values: Vec<Option<i128>>) -> ArrayRef {
+    Arc::new(
+        Decimal128Array::from(values)
+            .with_precision_and_scale(18, 4)
+            .unwrap(),
+    )
+}
+
+/// Writes `{root}/instruments/{file_date}.parquet` with `(symbol, freeze_qty_scaled)` rows.
+fn write_instruments(root: &Path, file_date: &str, rows: &[(&str, i128)]) {
+    let dir = root.join("instruments");
+    std::fs::create_dir_all(&dir).unwrap();
+    let strings = |values: Vec<Option<&str>>| -> ArrayRef { Arc::new(StringArray::from(values)) };
+    let schema = Arc::new(tantra_market_store::snapshot_schema());
+    let columns: Vec<ArrayRef> = vec![
+        strings(rows.iter().map(|(sym, _)| Some(*sym)).collect()),
+        strings(rows.iter().map(|_| Some("NSE")).collect()),
+        strings(rows.iter().map(|_| Some("equity")).collect()),
+        strings(rows.iter().map(|_| Some("INR")).collect()),
+        opt_dec128(rows.iter().map(|_| Some(10_000)).collect()), // 1.0000
+        opt_dec128(rows.iter().map(|_| Some(500)).collect()),    // 0.0500
+        opt_dec128(rows.iter().map(|(_, freeze)| Some(*freeze)).collect()),
+        strings(rows.iter().map(|_| None).collect()),
+        opt_dec128(rows.iter().map(|_| None).collect()),
+        strings(rows.iter().map(|_| None).collect()),
+        strings(rows.iter().map(|_| None).collect()),
+        strings(rows.iter().map(|_| None).collect()),
+    ];
+    let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+    let file = std::fs::File::create(dir.join(format!("{file_date}.parquet"))).unwrap();
+    let mut w = ArrowWriter::try_new(file, schema, None).unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+}
+
 /// Writes `price_bands/{file_date}.parquet` with one RELIANCE EQ row for `D1`.
 fn write_bands(root: &Path, file_date: &str) {
     let d = DataType::Decimal128(18, 4);
@@ -149,18 +184,36 @@ async fn is_none_without_a_lakehouse_root() {
 #[tokio::test]
 async fn a_loaded_freeze_limit_never_raises_a_smaller_configured_one() {
     let dir = tempfile::tempdir().unwrap();
+    write_instruments(
+        dir.path(),
+        "2026-01-05",
+        &[("RELIANCE", 5_000_000), ("INFY", 5_000_000)], // 500.0000
+    );
     let s = state(Some(dir.path()));
-    let id = reliance();
+    let reliance_id = reliance();
+    let infy_id = InstrumentId::try_new(Exchange::Nse, "INFY").unwrap();
     s.risk_engine.with(|e| {
-        e.set_freeze_limit(id.clone(), Quantity::from_u64(10));
+        e.set_freeze_limit(reliance_id.clone(), Quantity::from_u64(10));
+        e.set_freeze_limit(infy_id.clone(), Quantity::from_u64(1_000));
     });
-    // No catalog under the root: nothing loaded, the configured entry stays.
     let report = s.load_risk_reference(day(5)).await.unwrap().unwrap();
-    assert_eq!(report.freeze_limits_loaded, 0);
-    let kept = s
-        .risk_engine
-        .read(|e| e.limits().freeze_limits.get(&id).copied());
-    assert_eq!(kept, Some(Quantity::from_u64(10)));
+    assert_eq!(report.freeze_limits_loaded, 1);
+    let (reliance_kept, infy_tightened) = s.risk_engine.read(|e| {
+        (
+            e.limits().freeze_limits.get(&reliance_id).copied(),
+            e.limits().freeze_limits.get(&infy_id).copied(),
+        )
+    });
+    assert_eq!(
+        reliance_kept,
+        Some(Quantity::from_u64(10)),
+        "larger loaded freeze (500) must not raise smaller configured (10)"
+    );
+    assert_eq!(
+        infy_tightened,
+        Some(Quantity::from_u64(500)),
+        "smaller loaded freeze (500) must tighten larger configured (1000)"
+    );
 }
 
 fn market_order(id: &InstrumentId) -> OrderRequest {

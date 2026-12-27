@@ -97,13 +97,15 @@ pub use auth::{
 };
 pub use bar_pump::BarPumpReport;
 pub use bootstrap::{
-    ALLOW_INSECURE_BIND_ENV, EgressServeConfig, LeaseServeConfig, LiveExecutionHandle,
-    PreparedServer, ServeAuditConfig, ServeAuthConfig, ServeConfig, ServeExtrasConfig,
-    ServeFillConfig, ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig,
-    ServeRunsConfig, StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
-    parse_allow_insecure_bind_flag, parse_fill_model, parse_trading_state,
-    parse_trading_state_command, prepare_server, prepare_server_with_database, run_server_blocking,
-    to_api_trading_state, validate_bind_security,
+    ALLOW_INSECURE_BIND_ENV, EgressServeConfig, LeaseServeConfig, LiveAccountServeConfig,
+    LiveBrokerKind, LiveExecutionHandle, PreparedServer, ServeAuditConfig, ServeAuthConfig,
+    ServeConfig, ServeExtrasConfig, ServeFillConfig, ServeIngestConfig, ServeLiveConfig,
+    ServeOrdersConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig, ServeTelemetryConfig,
+    StartupError, TickSource, allow_insecure_bind_from_env, build_live_execution_config,
+    build_live_execution_config_with, load_risk_limits, parse_allow_insecure_bind_flag,
+    parse_fill_model, parse_trading_state, parse_trading_state_command, prepare_server,
+    prepare_server_with_database, run_server_blocking, to_api_trading_state,
+    validate_bind_security,
 };
 pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,

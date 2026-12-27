@@ -267,3 +267,179 @@ fn tantra_home_defaults_the_state_dirs_and_flag_or_file_still_wins() {
     assert_eq!(c.runs.profiles_dir, PathBuf::from("/f/p"));
     assert_eq!(c.runs.portfolios_dir, PathBuf::from("/h/state/portfolios"));
 }
+
+#[test]
+fn live_section_parses_and_validates_brokers_products_and_decimal_cash() {
+    let dir = Path::new("/etc/t");
+    let f = file(
+        r#"{"live":{
+            "enabled": true,
+            "accounts": [
+                {"account":"z1","broker":"zerodha","opening_cash":"250000.50"},
+                {"account":"u1","broker":"Upstox","product":"intraday","opening_cash":"100000"},
+                {"account":"a1","broker":"angelone","product":"normal","opening_cash":"0"}
+            ]
+        }}"#,
+        dir,
+    );
+    let c = resolve(Some(f), &ServeEnv::default(), &ServeOverrides::default()).unwrap();
+    assert!(c.live.enabled);
+    assert_eq!(c.live.accounts.len(), 3);
+    assert_eq!(
+        c.live.accounts[0].broker,
+        tantra_runtime_server::LiveBrokerKind::Zerodha
+    );
+    assert_eq!(
+        c.live.accounts[0].product,
+        tantra_exec_core::Product::Delivery
+    );
+    assert_eq!(
+        c.live.accounts[0].opening_cash,
+        rust_decimal::Decimal::from_str_exact("250000.50").unwrap()
+    );
+    assert_eq!(
+        c.live.accounts[1].broker,
+        tantra_runtime_server::LiveBrokerKind::Upstox
+    );
+    assert_eq!(
+        c.live.accounts[1].product,
+        tantra_exec_core::Product::Intraday
+    );
+    assert_eq!(
+        c.live.accounts[2].broker,
+        tantra_runtime_server::LiveBrokerKind::AngelOne
+    );
+    assert_eq!(
+        c.live.accounts[2].product,
+        tantra_exec_core::Product::Normal
+    );
+
+    // Invalid broker is rejected.
+    let bad_broker = file(
+        r#"{"live":{"enabled":true,"accounts":[{"account":"x","broker":"dhan","opening_cash":"100"}]}}"#,
+        dir,
+    );
+    let err = resolve(
+        Some(bad_broker),
+        &ServeEnv::default(),
+        &ServeOverrides::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("broker"), "{err}");
+
+    // Negative opening_cash is rejected.
+    let neg_cash = file(
+        r#"{"live":{"enabled":true,"accounts":[{"account":"x","broker":"zerodha","opening_cash":"-1"}]}}"#,
+        dir,
+    );
+    let err = resolve(
+        Some(neg_cash),
+        &ServeEnv::default(),
+        &ServeOverrides::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("opening_cash"), "{err}");
+
+    // Float / JSON number opening_cash is rejected.
+    let v: serde_json::Value = serde_json::from_str(
+        r#"{"live":{"enabled":true,"accounts":[{"account":"x","broker":"zerodha","opening_cash":100.5}]}}"#,
+    )
+    .unwrap();
+    assert!(ServeFile::from_value(v, &dir.join("tantra.jsonc"), dir).is_err());
+
+    // Scientific notation opening_cash is rejected.
+    let sci_cash = file(
+        r#"{"live":{"enabled":true,"accounts":[{"account":"x","broker":"zerodha","opening_cash":"1e5"}]}}"#,
+        dir,
+    );
+    assert!(
+        resolve(
+            Some(sci_cash),
+            &ServeEnv::default(),
+            &ServeOverrides::default(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn telemetry_and_live_holdings_policy_parse_and_validate() {
+    let dir = Path::new("/etc/t");
+    let f = file(
+        r#"{
+            "live": {
+                "enabled": true,
+                "existing_holdings_policy": "allow",
+                "holdings_check_interval_secs": 15,
+                "accounts": [{"account":"z1","broker":"zerodha","opening_cash":"1000"}]
+            },
+            "telemetry": {
+                "otlp_endpoint": "https://otel.example.com:4318/v1/traces",
+                "service_name": "tantra-prod"
+            }
+        }"#,
+        dir,
+    );
+    let c = resolve(Some(f), &ServeEnv::default(), &ServeOverrides::default()).unwrap();
+    assert_eq!(
+        c.live.existing_holdings_policy,
+        tantra_runtime_engine::actors::ExistingHoldingsPolicy::Allow
+    );
+    assert_eq!(
+        c.live.holdings_check_interval,
+        Some(std::time::Duration::from_secs(15))
+    );
+    assert_eq!(
+        c.telemetry.otlp_endpoint.as_deref(),
+        Some("https://otel.example.com:4318/v1/traces")
+    );
+    assert_eq!(c.telemetry.service_name.as_deref(), Some("tantra-prod"));
+
+    // holdings_check_interval_secs = 0 disables periodic check; default policy is Refuse.
+    let f_zero = file(
+        r#"{"live":{"enabled":true,"holdings_check_interval_secs":0,"accounts":[]}}"#,
+        dir,
+    );
+    let c_zero = resolve(
+        Some(f_zero),
+        &ServeEnv::default(),
+        &ServeOverrides::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_zero.live.existing_holdings_policy,
+        tantra_runtime_engine::actors::ExistingHoldingsPolicy::Refuse
+    );
+    assert_eq!(c_zero.live.holdings_check_interval, None);
+
+    // Invalid existing_holdings_policy is rejected.
+    let bad_policy = file(
+        r#"{"live":{"enabled":true,"existing_holdings_policy":"ignore","accounts":[]}}"#,
+        dir,
+    );
+    let err = resolve(
+        Some(bad_policy),
+        &ServeEnv::default(),
+        &ServeOverrides::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("existing_holdings_policy"),
+        "{err}"
+    );
+
+    // Invalid otlp_endpoint is rejected.
+    let bad_otlp = file(r#"{"telemetry":{"otlp_endpoint":"localhost:4317"}}"#, dir);
+    let err = resolve(
+        Some(bad_otlp),
+        &ServeEnv::default(),
+        &ServeOverrides::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("otlp_endpoint"), "{err}");
+
+    // Unknown key in telemetry block is rejected.
+    let v: serde_json::Value =
+        serde_json::from_str(r#"{"telemetry":{"unknown_field":"x"}}"#).unwrap();
+    assert!(ServeFile::from_value(v, &dir.join("tantra.jsonc"), dir).is_err());
+}

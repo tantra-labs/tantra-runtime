@@ -18,10 +18,11 @@ use std::time::Duration;
 
 use chrono::TimeDelta;
 use futures::future::BoxFuture;
-use tantra_core::{FillReport, Money};
+use rust_decimal::Decimal;
+use tantra_core::{FillReport, InstrumentId, Money, PositionSide};
 use tantra_exec_core::audit::AuditSink;
 use tantra_exec_core::{
-    BrokerError, BrokerExecutor, ExecutionStream, OrderCorrelationStore, Product,
+    BrokerError, BrokerExecutor, BrokerPosition, ExecutionStream, OrderCorrelationStore, Product,
     RateLimitedBroker, ReconcilingStream,
 };
 use tantra_risk::SharedRiskEngine;
@@ -77,6 +78,17 @@ pub enum Metering {
     AlreadyApplied,
 }
 
+/// How [`LiveExecution::start`] handles existing non-zero broker holdings that do
+/// not match the restored portfolio's net quantity for an instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExistingHoldingsPolicy {
+    /// Fail startup if any non-zero broker position differs from the restored portfolio.
+    #[default]
+    Refuse,
+    /// Log a warning and allow startup to proceed even when broker holdings differ.
+    Allow,
+}
+
 /// One broker account of a live deployment.
 pub struct LiveAccount {
     /// Account name; matches `OrderRequest::client_id`.
@@ -128,6 +140,10 @@ pub struct LiveExecutionConfig {
     pub metrics: Option<Arc<MetricsCollector>>,
     /// Audit sink for the risk, execution and portfolio actors.
     pub audit_ledger: Option<Arc<dyn AuditSink>>,
+    /// Policy for non-zero broker holdings at startup (default [`ExistingHoldingsPolicy::Refuse`]).
+    pub existing_holdings_policy: ExistingHoldingsPolicy,
+    /// Period for comparing broker positions against portfolio holdings (`None` disables).
+    pub holdings_check_interval: Option<Duration>,
 }
 
 impl LiveExecutionConfig {
@@ -149,6 +165,8 @@ impl LiveExecutionConfig {
             stream_open_timeout: Duration::from_secs(30),
             metrics: None,
             audit_ledger: None,
+            existing_holdings_policy: ExistingHoldingsPolicy::Refuse,
+            holdings_check_interval: Some(Duration::from_secs(60)),
         }
     }
 }
@@ -194,6 +212,20 @@ pub enum LiveStartError {
     /// The day-end schedule is invalid.
     #[error("day-end schedule: {0}")]
     Schedule(#[source] CronScheduleError),
+    /// Broker holds non-zero positions that do not match the restored portfolio.
+    #[error(
+        "unexpected broker holdings on account {account} for {symbol}: broker={broker_qty}, portfolio={portfolio_qty}"
+    )]
+    UnexpectedBrokerHoldings {
+        /// The account.
+        account: String,
+        /// The instrument symbol.
+        symbol: String,
+        /// Net signed quantity at the broker.
+        broker_qty: Decimal,
+        /// Net signed quantity in the restored portfolio.
+        portfolio_qty: Decimal,
+    },
 }
 
 /// Why [`LiveExecution::shutdown`] did not finish cleanly.
@@ -807,6 +839,251 @@ async fn correlation_writer_task(
 }
 
 // ---------------------------------------------------------------------------
+// Holdings check (startup & periodic comparison).
+// ---------------------------------------------------------------------------
+
+fn signed_qty(side: PositionSide, qty: Decimal) -> Decimal {
+    match side {
+        PositionSide::Long => qty,
+        PositionSide::Short => -qty,
+    }
+}
+
+fn signed_broker_qty(side: tantra_exec_core::PositionSide, qty: Decimal) -> Decimal {
+    match side {
+        tantra_exec_core::PositionSide::Long => qty,
+        tantra_exec_core::PositionSide::Short => -qty,
+        tantra_exec_core::PositionSide::Flat => Decimal::ZERO,
+    }
+}
+
+fn is_unimplemented_positions_err(err: &BrokerError) -> bool {
+    matches!(err, BrokerError::InvalidRequest(msg) if msg.contains("is not implemented"))
+}
+
+fn aggregate_broker_positions(positions: &[BrokerPosition]) -> BTreeMap<InstrumentId, Decimal> {
+    let mut map = BTreeMap::new();
+    for pos in positions {
+        *map.entry(pos.instrument.clone()).or_insert(Decimal::ZERO) +=
+            signed_broker_qty(pos.side, pos.quantity.value());
+    }
+    map
+}
+
+fn aggregate_portfolio_positions(
+    snapshot: &crate::actors::messages::PortfolioSnapshot,
+) -> BTreeMap<InstrumentId, Decimal> {
+    let mut map = BTreeMap::new();
+    for pos in snapshot.positions.values().flatten() {
+        *map.entry(pos.instrument.clone()).or_insert(Decimal::ZERO) +=
+            signed_qty(pos.side, pos.quantity.value());
+    }
+    map
+}
+
+async fn fetch_portfolio_snapshot(
+    account: &str,
+    portfolio: &mpsc::Sender<PortfolioMsg>,
+    timeout: Duration,
+) -> Result<crate::actors::messages::PortfolioSnapshot, String> {
+    let (reply_to, rx) = oneshot::channel();
+    portfolio
+        .send(PortfolioMsg::GetSnapshot { reply_to })
+        .await
+        .map_err(|_| format!("portfolio mailbox closed for account {account}"))?;
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(Ok(snap))) => Ok(snap),
+        Ok(Ok(Err(e))) => Err(format!("portfolio snapshot error for {account}: {e}")),
+        Ok(Err(_)) => Err(format!("portfolio dropped snapshot reply for {account}")),
+        Err(_) => Err(format!("portfolio snapshot timed out for {account}")),
+    }
+}
+
+async fn check_startup_holdings(
+    account: &str,
+    executor: &dyn BrokerExecutor,
+    portfolio: &mpsc::Sender<PortfolioMsg>,
+    timeout: Duration,
+    policy: ExistingHoldingsPolicy,
+) -> Result<(), LiveStartError> {
+    let positions = match tokio::time::timeout(timeout, executor.fetch_positions()).await {
+        Ok(Ok(pos)) => pos,
+        Ok(Err(ref err)) if is_unimplemented_positions_err(err) => {
+            debug!(%account, "broker adapter does not implement fetch_positions; skipping startup holdings check");
+            return Ok(());
+        }
+        Ok(Err(source)) => {
+            if policy == ExistingHoldingsPolicy::Refuse {
+                return Err(LiveStartError::Broker {
+                    account: Some(account.to_string()),
+                    source,
+                });
+            }
+            warn!(%account, error = %source, "failed to fetch broker positions at startup; continuing per policy");
+            return Ok(());
+        }
+        Err(_) => {
+            let source = BrokerError::Transport("reading broker positions timed out".into());
+            if policy == ExistingHoldingsPolicy::Refuse {
+                return Err(LiveStartError::Broker {
+                    account: Some(account.to_string()),
+                    source,
+                });
+            }
+            warn!(%account, error = %source, "timed out fetching broker positions at startup; continuing per policy");
+            return Ok(());
+        }
+    };
+
+    let snapshot = fetch_portfolio_snapshot(account, portfolio, timeout)
+        .await
+        .map_err(|reason| LiveStartError::Feed {
+            account: account.to_string(),
+            reason,
+        })?;
+
+    let broker_map = aggregate_broker_positions(&positions);
+    let portfolio_map = aggregate_portfolio_positions(&snapshot);
+    let all_instruments: BTreeSet<InstrumentId> = broker_map
+        .keys()
+        .chain(portfolio_map.keys())
+        .cloned()
+        .collect();
+
+    for instrument in all_instruments {
+        let broker_qty = broker_map
+            .get(&instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        let portfolio_qty = portfolio_map
+            .get(&instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        if broker_qty != Decimal::ZERO && broker_qty != portfolio_qty {
+            if policy == ExistingHoldingsPolicy::Refuse {
+                return Err(LiveStartError::UnexpectedBrokerHoldings {
+                    account: account.to_string(),
+                    symbol: instrument.to_string(),
+                    broker_qty,
+                    portfolio_qty,
+                });
+            }
+            warn!(
+                %account,
+                symbol = %instrument,
+                %broker_qty,
+                %portfolio_qty,
+                "unexpected broker holdings at startup; continuing per policy"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn check_account_holdings(
+    account: &str,
+    executor: &dyn BrokerExecutor,
+    portfolio: &mpsc::Sender<PortfolioMsg>,
+    timeout: Duration,
+    metrics: Option<&MetricsCollector>,
+    cancel: &CancellationToken,
+) {
+    let positions = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        res = tokio::time::timeout(timeout, executor.fetch_positions()) => match res {
+            Ok(Ok(pos)) => pos,
+            Ok(Err(ref err)) if is_unimplemented_positions_err(err) => return,
+            Ok(Err(err)) => {
+                warn!(%account, error = %err, "periodic holdings check: fetch_positions failed");
+                return;
+            }
+            Err(_) => {
+                warn!(%account, "periodic holdings check: fetch_positions timed out");
+                return;
+            }
+        }
+    };
+
+    let snapshot = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        res = fetch_portfolio_snapshot(account, portfolio, timeout) => match res {
+            Ok(snap) => snap,
+            Err(reason) => {
+                warn!(%account, %reason, "periodic holdings check: portfolio snapshot failed");
+                return;
+            }
+        }
+    };
+
+    let broker_map = aggregate_broker_positions(&positions);
+    let portfolio_map = aggregate_portfolio_positions(&snapshot);
+    let all_instruments: BTreeSet<InstrumentId> = broker_map
+        .keys()
+        .chain(portfolio_map.keys())
+        .cloned()
+        .collect();
+
+    for instrument in all_instruments {
+        let broker_qty = broker_map
+            .get(&instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        let portfolio_qty = portfolio_map
+            .get(&instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        if broker_qty != portfolio_qty {
+            warn!(
+                %account,
+                symbol = %instrument,
+                %broker_qty,
+                %portfolio_qty,
+                "periodic holdings comparison mismatch"
+            );
+            if let Some(m) = metrics {
+                m.record_holdings_mismatch(account);
+            }
+        }
+    }
+}
+
+async fn holdings_check_task(
+    accounts: Vec<(String, Arc<dyn BrokerExecutor>, mpsc::Sender<PortfolioMsg>)>,
+    interval: Duration,
+    request_timeout: Duration,
+    metrics: Option<Arc<MetricsCollector>>,
+    cancel: CancellationToken,
+) {
+    let period = interval.max(Duration::from_millis(1));
+    let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {
+                for (account, executor, portfolio) in &accounts {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    check_account_holdings(
+                        account,
+                        executor.as_ref(),
+                        portfolio,
+                        request_timeout,
+                        metrics.as_deref(),
+                        &cancel,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // LiveExecution.
 // ---------------------------------------------------------------------------
 
@@ -902,6 +1179,8 @@ impl LiveExecution {
             stream_open_timeout,
             metrics,
             audit_ledger,
+            existing_holdings_policy,
+            holdings_check_interval,
         } = config;
 
         // 1. Validate accounts, meter the executors, migrate.
@@ -1060,6 +1339,30 @@ impl LiveExecution {
             cursors.insert(name.clone(), cursor);
         }
 
+        // 6b. Verify existing broker holdings against restored portfolios.
+        for (name, _, _) in &plans {
+            let executor = router
+                .executor(name)
+                .ok_or_else(|| LiveStartError::Broker {
+                    account: Some(name.clone()),
+                    source: BrokerError::InvalidRequest("account missing from router".into()),
+                })?;
+            let portfolio = portfolio_senders
+                .get(name)
+                .ok_or_else(|| LiveStartError::Feed {
+                    account: name.clone(),
+                    reason: "internal: portfolio sender missing".into(),
+                })?;
+            check_startup_holdings(
+                name,
+                executor.as_ref(),
+                portfolio,
+                stream_open_timeout,
+                existing_holdings_policy,
+            )
+            .await?;
+        }
+
         // 7. Open every account's stream.
         let mut opened = Vec::with_capacity(plans.len());
         // Futures first: a borrow of the factories held across an await is not provably `Send`.
@@ -1088,6 +1391,7 @@ impl LiveExecution {
             .map(|(name, _, _)| (name.clone(), Arc::new(Notify::new())))
             .collect();
         let starts = Arc::new(watch::Sender::new(0u64));
+        let metrics_for_holdings = metrics.clone();
         let mut sup_cfg = SupervisorConfig::new(channel_capacity, restart_strategy);
         sup_cfg.policy = policy.clone();
         sup_cfg.metrics = metrics;
@@ -1186,6 +1490,26 @@ impl LiveExecution {
                 tasks.pump_token.clone(),
             )),
         ));
+        if let Some(interval) = holdings_check_interval {
+            let mut check_accounts = Vec::with_capacity(names.len());
+            for name in &names {
+                if let (Some(executor), Some(portfolio)) =
+                    (router.executor(name), portfolio_senders.get(name))
+                {
+                    check_accounts.push((name.clone(), executor, portfolio.clone()));
+                }
+            }
+            tasks.aux.push(Task::new(
+                "holdings_comparison",
+                tokio::spawn(holdings_check_task(
+                    check_accounts,
+                    interval,
+                    stream_open_timeout,
+                    metrics_for_holdings,
+                    tasks.pump_token.clone(),
+                )),
+            ));
+        }
         info!(accounts = ?names, "live execution started");
         Ok(Started {
             supervisor,
