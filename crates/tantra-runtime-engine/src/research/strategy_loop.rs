@@ -662,6 +662,10 @@ pub fn build_overlay_scene_and_bars(
                 index: vis_entry,
                 side,
                 kind,
+                shape: None,
+                location: None,
+                text: None,
+                color: None,
             });
 
             if trade.exit_bar_index >= offset {
@@ -672,6 +676,10 @@ pub fn build_overlay_scene_and_bars(
                         index: vis_exit,
                         side,
                         kind: MarkerKindDto::TargetHit,
+                        shape: None,
+                        location: None,
+                        text: None,
+                        color: None,
                     });
                 }
                 if vis_entry <= vis_exit {
@@ -857,6 +865,12 @@ pub fn build_overlay_scene_and_bars(
                     y: *y,
                 })
                 .collect(),
+            style: None,
+            color: None,
+            point_colors: Vec::new(),
+            line_width: None,
+            dashed: None,
+            pane_id: None,
         });
     }
     if indicators.rsi.len() == total {
@@ -870,6 +884,12 @@ pub fn build_overlay_scene_and_bars(
                     y: *y,
                 })
                 .collect(),
+            style: None,
+            color: None,
+            point_colors: Vec::new(),
+            line_width: None,
+            dashed: None,
+            pane_id: None,
         });
     }
     if indicators.atr.len() == total {
@@ -883,6 +903,12 @@ pub fn build_overlay_scene_and_bars(
                     y: *y,
                 })
                 .collect(),
+            style: None,
+            color: None,
+            point_colors: Vec::new(),
+            line_width: None,
+            dashed: None,
+            pane_id: None,
         });
     }
 
@@ -906,6 +932,10 @@ pub fn build_overlay_scene_and_bars(
         indicators: scene_indicators,
         hints: scene_hints,
         hedges: scene_hedges,
+        bar_colors: Vec::new(),
+        bg_spans: Vec::new(),
+        fills: Vec::new(),
+        tables: Vec::new(),
     };
 
     (scene, loop_bars)

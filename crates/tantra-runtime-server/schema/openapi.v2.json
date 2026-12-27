@@ -9120,6 +9120,41 @@
           }
         ]
       },
+      "BackgroundSpanDto": {
+        "description": "Vertical background highlight span (`bgcolor` primitive).",
+        "type": "object",
+        "required": [
+          "color",
+          "opacity",
+          "x0",
+          "x1"
+        ],
+        "properties": {
+          "color": {
+            "description": "Fill color.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              }
+            ]
+          },
+          "opacity": {
+            "description": "Opacity in `[0, 1]`.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "x0": {
+            "description": "Left bar coordinate (`<= x1`).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "x1": {
+            "description": "Right bar coordinate (`>= x0`).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
       "BacktestEquityPoint": {
         "title": "BacktestEquityPoint",
         "description": "One daily point of a backtest equity curve.",
@@ -9374,6 +9409,61 @@
             ]
           }
         ]
+      },
+      "BarColorOverrideDto": {
+        "description": "Per-bar candlestick color override (`barcolor` primitive).",
+        "type": "object",
+        "required": [
+          "bar_index"
+        ],
+        "properties": {
+          "bar_index": {
+            "description": "0-based candle index.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "body": {
+            "description": "Optional candle body color.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "border": {
+            "description": "Optional candle border color.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "description": "Priority when multiple overrides target the same bar (higher wins).",
+            "default": 0,
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          },
+          "wick": {
+            "description": "Optional candle wick color.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "BreakevenTrigger": {
         "description": "Trigger that moves the stop to breakeven.",
@@ -9665,9 +9755,57 @@
           "points"
         ],
         "properties": {
+          "color": {
+            "description": "Optional series-level color override.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dashed": {
+            "description": "Optional dashed stroke flag.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "line_width": {
+            "description": "Optional stroke width (`1..=8`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint8",
+            "minimum": 0.0
+          },
           "name": {
             "description": "Series name (e.g. `\"EMA(20)\"`, `\"RSI(14)\"`, `\"ATR(14)\"`).",
             "type": "string"
+          },
+          "pane_id": {
+            "description": "Optional target pane identifier (e.g. `\"price\"` or `\"rsi\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "point_colors": {
+            "description": "Optional per-point color overrides aligned with `points`.",
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ColorSpecDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
           "points": {
             "description": "Ordered points across visible bars.",
@@ -9675,6 +9813,17 @@
             "items": {
               "$ref": "#/definitions/ChartPointDto"
             }
+          },
+          "style": {
+            "description": "Optional visual plot style.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PlotStyleDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -9817,6 +9966,9 @@
             }
           }
         }
+      },
+      "ColorSpecDto": {
+        "type": "string"
       },
       "CreateAlertRuleRequest": {
         "title": "CreateAlertRuleRequest",
@@ -13762,6 +13914,82 @@
           }
         ]
       },
+      "HudTableCellDto": {
+        "description": "Single cell inside a [`HudTableRowDto`].",
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "bg_color": {
+            "description": "Optional background fill color.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "description": "Optional foreground text color.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "description": "Cell display text.",
+            "type": "string"
+          }
+        }
+      },
+      "HudTableDto": {
+        "description": "On-chart summary HUD table (`table.new` primitive).",
+        "type": "object",
+        "required": [
+          "position",
+          "rows"
+        ],
+        "properties": {
+          "position": {
+            "description": "Corner anchor position.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/TablePositionDto"
+              }
+            ]
+          },
+          "rows": {
+            "description": "Ordered table rows.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/HudTableRowDto"
+            }
+          }
+        }
+      },
+      "HudTableRowDto": {
+        "description": "Single row inside a [`HudTableDto`].",
+        "type": "object",
+        "required": [
+          "cells"
+        ],
+        "properties": {
+          "cells": {
+            "description": "Ordered cells in this row.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/HudTableCellDto"
+            }
+          }
+        }
+      },
       "Instrument": {
         "title": "Instrument",
         "description": "The reference-data read model (`GET /instruments`).",
@@ -14694,6 +14922,93 @@
             "type": "string",
             "enum": [
               "elephant_bar"
+            ]
+          }
+        ]
+      },
+      "MarkerLocationDto": {
+        "description": "Vertical anchor placement for a signal marker.",
+        "oneOf": [
+          {
+            "description": "Place above the bar high.",
+            "type": "string",
+            "enum": [
+              "above_bar"
+            ]
+          },
+          {
+            "description": "Place below the bar low.",
+            "type": "string",
+            "enum": [
+              "below_bar"
+            ]
+          },
+          {
+            "description": "Place at the exact marker price.",
+            "type": "string",
+            "enum": [
+              "price"
+            ]
+          }
+        ]
+      },
+      "MarkerShapeDto": {
+        "description": "Explicit glyph shape for a signal marker.",
+        "oneOf": [
+          {
+            "description": "Upward arrow.",
+            "type": "string",
+            "enum": [
+              "arrow_up"
+            ]
+          },
+          {
+            "description": "Downward arrow.",
+            "type": "string",
+            "enum": [
+              "arrow_down"
+            ]
+          },
+          {
+            "description": "Filled circle.",
+            "type": "string",
+            "enum": [
+              "circle"
+            ]
+          },
+          {
+            "description": "Cross / X mark.",
+            "type": "string",
+            "enum": [
+              "cross"
+            ]
+          },
+          {
+            "description": "Diamond.",
+            "type": "string",
+            "enum": [
+              "diamond"
+            ]
+          },
+          {
+            "description": "Upward triangle.",
+            "type": "string",
+            "enum": [
+              "triangle_up"
+            ]
+          },
+          {
+            "description": "Downward triangle.",
+            "type": "string",
+            "enum": [
+              "triangle_down"
+            ]
+          },
+          {
+            "description": "Text label badge.",
+            "type": "string",
+            "enum": [
+              "label"
             ]
           }
         ]
@@ -16356,12 +16671,33 @@
               "$ref": "#/definitions/ZoneBandDto"
             }
           },
+          "bar_colors": {
+            "description": "Per-bar candlestick color overrides (`barcolor`).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/BarColorOverrideDto"
+            }
+          },
+          "bg_spans": {
+            "description": "Vertical background highlight spans (`bgcolor`).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/BackgroundSpanDto"
+            }
+          },
           "connectors": {
             "description": "Layer 1b: Entry-to-exit connector rays.",
             "default": [],
             "type": "array",
             "items": {
               "$ref": "#/definitions/TradeConnectorRayDto"
+            }
+          },
+          "fills": {
+            "description": "Shaded fills between indicator series (`fill`).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SeriesFillDto"
             }
           },
           "hedges": {
@@ -16435,6 +16771,13 @@
           "symbol": {
             "description": "Canonical instrument symbol.",
             "type": "string"
+          },
+          "tables": {
+            "description": "On-chart summary HUD tables (`table.new`).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/HudTableDto"
+            }
           },
           "timeframe": {
             "description": "Timeframe label (`\"1d\"`, `\"5m\"`, etc.).",
@@ -16883,6 +17226,60 @@
             "type": "string"
           }
         }
+      },
+      "PlotStyleDto": {
+        "description": "Visual plot style for an indicator or overlay series.",
+        "oneOf": [
+          {
+            "description": "Continuous line connecting consecutive points.",
+            "type": "string",
+            "enum": [
+              "line"
+            ]
+          },
+          {
+            "description": "Line with breaks (gaps on missing values).",
+            "type": "string",
+            "enum": [
+              "line_br"
+            ]
+          },
+          {
+            "description": "Stepped horizontal-then-vertical line.",
+            "type": "string",
+            "enum": [
+              "step"
+            ]
+          },
+          {
+            "description": "Vertical histogram bars from baseline.",
+            "type": "string",
+            "enum": [
+              "histogram"
+            ]
+          },
+          {
+            "description": "Vertical column bars.",
+            "type": "string",
+            "enum": [
+              "column"
+            ]
+          },
+          {
+            "description": "Filled area beneath/above the series.",
+            "type": "string",
+            "enum": [
+              "area"
+            ]
+          },
+          {
+            "description": "Discrete circular markers at each point.",
+            "type": "string",
+            "enum": [
+              "circles"
+            ]
+          }
+        ]
       },
       "PolarityStats": {
         "description": "Descriptive stats for Green (`r > 0`) or Red (`r < 0`) periods.",
@@ -19925,6 +20322,50 @@
         },
         "additionalProperties": false
       },
+      "SeriesFillDto": {
+        "description": "Shaded fill between two named indicator series (`fill` primitive).",
+        "type": "object",
+        "required": [
+          "color_up",
+          "lower_series",
+          "opacity",
+          "upper_series"
+        ],
+        "properties": {
+          "color_down": {
+            "description": "Optional fill color when `upper < lower`.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color_up": {
+            "description": "Fill color when `upper >= lower`.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              }
+            ]
+          },
+          "lower_series": {
+            "description": "Name of the lower series.",
+            "type": "string"
+          },
+          "opacity": {
+            "description": "Opacity in `[0, 1]`.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "upper_series": {
+            "description": "Name of the upper series.",
+            "type": "string"
+          }
+        }
+      },
       "SideStreakStats": {
         "description": "Descriptive distribution stats for one streak polarity side.",
         "type": "object",
@@ -20014,6 +20455,17 @@
           "side"
         ],
         "properties": {
+          "color": {
+            "description": "Optional color override.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ColorSpecDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "index": {
             "description": "0-based candle index anchoring x coordinate.",
             "type": "integer",
@@ -20028,10 +20480,32 @@
               }
             ]
           },
+          "location": {
+            "description": "Optional vertical placement.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MarkerLocationDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "price": {
             "description": "Marker price.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "shape": {
+            "description": "Optional explicit glyph shape.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MarkerShapeDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "side": {
             "description": "Buy or sell.",
@@ -20039,6 +20513,13 @@
               {
                 "$ref": "#/definitions/MarkerSideDto"
               }
+            ]
+          },
+          "text": {
+            "description": "Optional short display text.",
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -22079,6 +22560,39 @@
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           }
         }
+      },
+      "TablePositionDto": {
+        "description": "Corner placement for an on-chart HUD table (`table.new` primitive).",
+        "oneOf": [
+          {
+            "description": "Top-left corner.",
+            "type": "string",
+            "enum": [
+              "top_left"
+            ]
+          },
+          {
+            "description": "Top-right corner.",
+            "type": "string",
+            "enum": [
+              "top_right"
+            ]
+          },
+          {
+            "description": "Bottom-left corner.",
+            "type": "string",
+            "enum": [
+              "bottom_left"
+            ]
+          },
+          {
+            "description": "Bottom-right corner.",
+            "type": "string",
+            "enum": [
+              "bottom_right"
+            ]
+          }
+        ]
       },
       "TimeInForce": {
         "title": "TimeInForce",

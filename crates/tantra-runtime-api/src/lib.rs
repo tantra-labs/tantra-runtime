@@ -138,17 +138,19 @@ pub use strategy_ir::{
     Universe,
 };
 pub use strategy_loop::{
-    ChartPointDto, ChartSeriesDto, ExpiryHedgeRequest, ExpiryHedgeResponse, HedgeLegDto,
-    HedgeLegSideDto, HedgeLevelOverlayDto, HedgeOptionKindDto, HedgeRecommendationDto,
-    HedgeStructureKindDto, HintAnnotationDto, HintMetricDto, HintSeverityDto, LevelLineDto,
+    BackgroundSpanDto, BarColorOverrideDto, ChartPointDto, ChartSeriesDto, ColorSpecDto,
+    ExpiryHedgeRequest, ExpiryHedgeResponse, HedgeLegDto, HedgeLegSideDto, HedgeLevelOverlayDto,
+    HedgeOptionKindDto, HedgeRecommendationDto, HedgeStructureKindDto, HintAnnotationDto,
+    HintMetricDto, HintSeverityDto, HudTableCellDto, HudTableDto, HudTableRowDto, LevelLineDto,
     LevelLineStyleDto, LoopBarDto, LoopEntryTriggerMode, LoopExpiryHorizon, LoopPipelineSpecDto,
     LoopSessionPreset, LoopSessionSnapshotSummaryDto, LoopStopPolicyMode, LoopTimeframe,
-    MarkerKindDto, MarkerSideDto, OverlaySceneDto, PenetrationDistributionDto, SceneLayerGroupDto,
-    SceneLayerMaskDto, SignalDirectionDto, SignalMarkerDto, StopComparisonRowDto,
+    MarkerKindDto, MarkerLocationDto, MarkerShapeDto, MarkerSideDto, OverlaySceneDto,
+    PenetrationDistributionDto, PlotStyleDto, SEMANTIC_COLOR_TOKENS, SceneLayerGroupDto,
+    SceneLayerMaskDto, SeriesFillDto, SignalDirectionDto, SignalMarkerDto, StopComparisonRowDto,
     StopComparisonSummaryDto, StopKindDto, StopLineDto, StrategyLoopKpisDto, StrategyLoopRequest,
     StrategyLoopResponse, StrategyParameterBoundsDto, StrategySweepRequest, StrategySweepResponse,
-    StrategyTradeSummaryDto, SweepCandidateResultDto, SweepKpiDeltaDto, TradeConnectorRayDto,
-    ZoneBandDto,
+    StrategyTradeSummaryDto, SweepCandidateResultDto, SweepKpiDeltaDto, TablePositionDto,
+    TradeConnectorRayDto, ZoneBandDto,
 };
 pub use trade_plan::{TradePlanPreviewRequest, TradePlanPreviewResponse};
 pub use universes::{

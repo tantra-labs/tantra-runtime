@@ -7,9 +7,11 @@
 //! Canvas, TUI `ratatui::widgets::Canvas`, CLI exports, and Python strategies
 //! share one unified visual contract.
 
+use core::fmt;
+use core::str::FromStr;
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::experimental_analysis::{RollBasisMode, StudyAssetClass};
 
@@ -105,8 +107,111 @@ pub enum MarkerKindDto {
     ElephantBar,
 }
 
+/// Canonical semantic palette tokens accepted by [`ColorSpecDto`].
+pub const SEMANTIC_COLOR_TOKENS: &[&str] = &[
+    "bull", "bear", "accent", "warning", "neutral", "muted", "info", "positive", "critical",
+];
+
+/// Validated color specification: semantic palette token or `#RRGGBB`/`#RRGGBBAA` hex.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ColorSpecDto(String);
+
+impl ColorSpecDto {
+    /// Parse and validate a semantic color token or `#RRGGBB` / `#RRGGBBAA` hex string.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if SEMANTIC_COLOR_TOKENS.contains(&raw) {
+            return Ok(Self(raw.to_string()));
+        }
+        if let Some(hex) = raw.strip_prefix('#')
+            && (hex.len() == 6 || hex.len() == 8)
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Ok(Self(raw.to_string()));
+        }
+        Err(format!(
+            "invalid ColorSpecDto '{raw}': expected semantic token or #RRGGBB/#RRGGBBAA hex"
+        ))
+    }
+
+    /// Return the underlying validated color string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ColorSpecDto {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl fmt::Display for ColorSpecDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for ColorSpecDto {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ColorSpecDto {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for ColorSpecDto {
+    fn schema_name() -> String {
+        "ColorSpecDto".to_string()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        String::json_schema(generator)
+    }
+}
+
+/// Explicit glyph shape for a signal marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerShapeDto {
+    /// Upward arrow.
+    ArrowUp,
+    /// Downward arrow.
+    ArrowDown,
+    /// Filled circle.
+    Circle,
+    /// Cross / X mark.
+    Cross,
+    /// Diamond.
+    Diamond,
+    /// Upward triangle.
+    TriangleUp,
+    /// Downward triangle.
+    TriangleDown,
+    /// Text label badge.
+    Label,
+}
+
+/// Vertical anchor placement for a signal marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerLocationDto {
+    /// Place above the bar high.
+    AboveBar,
+    /// Place below the bar low.
+    BelowBar,
+    /// Place at the exact marker price.
+    Price,
+}
+
 /// Signal marker anchored at a bar index and exact price.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SignalMarkerDto {
     /// Marker price.
     pub price: Decimal,
@@ -116,6 +221,18 @@ pub struct SignalMarkerDto {
     pub side: MarkerSideDto,
     /// Signal kind.
     pub kind: MarkerKindDto,
+    /// Optional explicit glyph shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<MarkerShapeDto>,
+    /// Optional vertical placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<MarkerLocationDto>,
+    /// Optional short display text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorSpecDto>,
 }
 
 /// Entry-to-exit connector ray showing realized outcome of a simulated trade.
@@ -234,6 +351,26 @@ pub struct ChartPointDto {
     pub y: Decimal,
 }
 
+/// Visual plot style for an indicator or overlay series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotStyleDto {
+    /// Continuous line connecting consecutive points.
+    Line,
+    /// Line with breaks (gaps on missing values).
+    LineBr,
+    /// Stepped horizontal-then-vertical line.
+    Step,
+    /// Vertical histogram bars from baseline.
+    Histogram,
+    /// Vertical column bars.
+    Column,
+    /// Filled area beneath/above the series.
+    Area,
+    /// Discrete circular markers at each point.
+    Circles,
+}
+
 /// Named technical indicator series aligned with chart bars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChartSeriesDto {
@@ -241,6 +378,24 @@ pub struct ChartSeriesDto {
     pub name: String,
     /// Ordered points across visible bars.
     pub points: Vec<ChartPointDto>,
+    /// Optional visual plot style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<PlotStyleDto>,
+    /// Optional series-level color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorSpecDto>,
+    /// Optional per-point color overrides aligned with `points`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_colors: Vec<Option<ColorSpecDto>>,
+    /// Optional stroke width (`1..=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<u8>,
+    /// Optional dashed stroke flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashed: Option<bool>,
+    /// Optional target pane identifier (e.g. `"price"` or `"rsi"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
 }
 
 /// Visual severity for a [`HintAnnotationDto`].
@@ -334,6 +489,97 @@ pub struct HedgeLevelOverlayDto {
     pub summary: Option<String>,
 }
 
+/// Per-bar candlestick color override (`barcolor` primitive).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BarColorOverrideDto {
+    /// 0-based candle index.
+    pub bar_index: usize,
+    /// Optional candle body color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<ColorSpecDto>,
+    /// Optional candle wick color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wick: Option<ColorSpecDto>,
+    /// Optional candle border color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<ColorSpecDto>,
+    /// Priority when multiple overrides target the same bar (higher wins).
+    #[serde(default)]
+    pub priority: u8,
+}
+
+/// Vertical background highlight span (`bgcolor` primitive).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackgroundSpanDto {
+    /// Left bar coordinate (`<= x1`).
+    pub x0: Decimal,
+    /// Right bar coordinate (`>= x0`).
+    pub x1: Decimal,
+    /// Fill color.
+    pub color: ColorSpecDto,
+    /// Opacity in `[0, 1]`.
+    pub opacity: Decimal,
+}
+
+/// Shaded fill between two named indicator series (`fill` primitive).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SeriesFillDto {
+    /// Name of the upper series.
+    pub upper_series: String,
+    /// Name of the lower series.
+    pub lower_series: String,
+    /// Fill color when `upper >= lower`.
+    pub color_up: ColorSpecDto,
+    /// Optional fill color when `upper < lower`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_down: Option<ColorSpecDto>,
+    /// Opacity in `[0, 1]`.
+    pub opacity: Decimal,
+}
+
+/// Corner placement for an on-chart HUD table (`table.new` primitive).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePositionDto {
+    /// Top-left corner.
+    TopLeft,
+    /// Top-right corner.
+    TopRight,
+    /// Bottom-left corner.
+    BottomLeft,
+    /// Bottom-right corner.
+    BottomRight,
+}
+
+/// Single cell inside a [`HudTableRowDto`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HudTableCellDto {
+    /// Cell display text.
+    pub text: String,
+    /// Optional foreground text color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorSpecDto>,
+    /// Optional background fill color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<ColorSpecDto>,
+}
+
+/// Single row inside a [`HudTableDto`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HudTableRowDto {
+    /// Ordered cells in this row.
+    pub cells: Vec<HudTableCellDto>,
+}
+
+/// On-chart summary HUD table (`table.new` primitive).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HudTableDto {
+    /// Corner anchor position.
+    pub position: TablePositionDto,
+    /// Ordered table rows.
+    pub rows: Vec<HudTableRowDto>,
+}
+
 /// Unified 6-layer interactive overlay scene shared across REST, Web, TUI, and CLI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OverlaySceneDto {
@@ -370,6 +616,112 @@ pub struct OverlaySceneDto {
     /// Layer 6: F&O / Commodity hedge strike overlays.
     #[serde(default)]
     pub hedges: Vec<HedgeLevelOverlayDto>,
+    /// Per-bar candlestick color overrides (`barcolor`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bar_colors: Vec<BarColorOverrideDto>,
+    /// Vertical background highlight spans (`bgcolor`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_spans: Vec<BackgroundSpanDto>,
+    /// Shaded fills between indicator series (`fill`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<SeriesFillDto>,
+    /// On-chart summary HUD tables (`table.new`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<HudTableDto>,
+}
+
+impl OverlaySceneDto {
+    /// Maximum number of `bar_colors` overrides allowed per scene.
+    pub const MAX_BAR_COLORS: usize = 5000;
+    /// Maximum number of `bg_spans` allowed per scene.
+    pub const MAX_BG_SPANS: usize = 1000;
+    /// Maximum number of `fills` allowed per scene.
+    pub const MAX_FILLS: usize = 64;
+    /// Maximum number of `tables` allowed per scene.
+    pub const MAX_TABLES: usize = 8;
+    /// Maximum total cells across all `tables` in a scene.
+    pub const MAX_TABLE_CELLS: usize = 256;
+
+    /// Validate bounded payload caps and field invariants on the scene.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.bar_colors.len() > Self::MAX_BAR_COLORS {
+            return Err(format!(
+                "bar_colors length {} exceeds maximum {}",
+                self.bar_colors.len(),
+                Self::MAX_BAR_COLORS
+            ));
+        }
+        if self.bg_spans.len() > Self::MAX_BG_SPANS {
+            return Err(format!(
+                "bg_spans length {} exceeds maximum {}",
+                self.bg_spans.len(),
+                Self::MAX_BG_SPANS
+            ));
+        }
+        if self.fills.len() > Self::MAX_FILLS {
+            return Err(format!(
+                "fills length {} exceeds maximum {}",
+                self.fills.len(),
+                Self::MAX_FILLS
+            ));
+        }
+        if self.tables.len() > Self::MAX_TABLES {
+            return Err(format!(
+                "tables length {} exceeds maximum {}",
+                self.tables.len(),
+                Self::MAX_TABLES
+            ));
+        }
+        let total_cells: usize = self
+            .tables
+            .iter()
+            .flat_map(|t| t.rows.iter())
+            .map(|r| r.cells.len())
+            .sum();
+        if total_cells > Self::MAX_TABLE_CELLS {
+            return Err(format!(
+                "total table cells {total_cells} exceeds maximum {}",
+                Self::MAX_TABLE_CELLS
+            ));
+        }
+        for (idx, span) in self.bg_spans.iter().enumerate() {
+            if span.x0 > span.x1 {
+                return Err(format!(
+                    "bg_spans[{idx}] has x0 ({}) > x1 ({})",
+                    span.x0, span.x1
+                ));
+            }
+            if span.opacity < Decimal::ZERO || span.opacity > Decimal::ONE {
+                return Err(format!(
+                    "bg_spans[{idx}] opacity {} must be in [0, 1]",
+                    span.opacity
+                ));
+            }
+        }
+        for (idx, fill) in self.fills.iter().enumerate() {
+            if fill.upper_series.trim().is_empty() || fill.lower_series.trim().is_empty() {
+                return Err(format!(
+                    "fills[{idx}] upper_series and lower_series must be non-empty"
+                ));
+            }
+            if fill.opacity < Decimal::ZERO || fill.opacity > Decimal::ONE {
+                return Err(format!(
+                    "fills[{idx}] opacity {} must be in [0, 1]",
+                    fill.opacity
+                ));
+            }
+        }
+        for (idx, series) in self.indicators.iter().enumerate() {
+            if let Some(width) = series.line_width
+                && !(1..=8).contains(&width)
+            {
+                return Err(format!(
+                    "indicators[{idx}] line_width {width} must be in 1..=8"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
