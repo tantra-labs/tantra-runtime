@@ -111,11 +111,11 @@ pub use responses::{
     PortfolioValueChartResponse, PortfoliosListResponse, PositionAuditTrailResponse,
     PositionsResponse, QuotesResponse, ResearchDossierMetaDto, ResearchDossierResponse,
     ResearchDossiersListResponse, RiskRangeDto, RunStatus, ScreenerResponse, ScreenerResultRow,
-    SnapshotEntry, StrategiesResponse, StrategyParameterKind, StrategyParameterSpec, StreamFrame,
-    SweepReportResponse, SweepResponse, SweepStatus, TaxReportResponse, TaxReportSummary,
-    TaxTransaction, TimeSeriesRiskDto, TradesResponse, TradingStateChange, TradingStateResponse,
-    UnderlyingWeightDto, WACEntry, WeightedAverageCostResponse, daily_equity_curve,
-    daily_equity_curve_with_breakdown,
+    SessionStatusDto, SnapshotEntry, StrategiesResponse, StrategyParameterKind,
+    StrategyParameterSpec, StreamFrame, SweepReportResponse, SweepResponse, SweepStatus,
+    TaxReportResponse, TaxReportSummary, TaxTransaction, TimeSeriesRiskDto, TradesResponse,
+    TradingStateChange, TradingStateResponse, UnderlyingWeightDto, WACEntry,
+    WeightedAverageCostResponse, daily_equity_curve, daily_equity_curve_with_breakdown,
 };
 pub use run_id::{RunId, RunIdError, RunIdGenerator};
 pub use run_ports::{JournalWriter, RunExecutor, RunJob, RunOutcome};

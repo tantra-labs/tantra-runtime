@@ -97,13 +97,13 @@ pub use auth::{
 };
 pub use bar_pump::BarPumpReport;
 pub use bootstrap::{
-    ALLOW_INSECURE_BIND_ENV, LiveExecutionHandle, PreparedServer, ServeAuditConfig,
-    ServeAuthConfig, ServeConfig, ServeExtrasConfig, ServeFillConfig, ServeIngestConfig,
-    ServeOrdersConfig, ServeOutcome, ServeRiskConfig, ServeRunsConfig, StartupError, TickSource,
-    allow_insecure_bind_from_env, load_risk_limits, parse_allow_insecure_bind_flag,
-    parse_fill_model, parse_trading_state, parse_trading_state_command, prepare_server,
-    prepare_server_with_database, run_server_blocking, to_api_trading_state,
-    validate_bind_security,
+    ALLOW_INSECURE_BIND_ENV, EgressServeConfig, LeaseServeConfig, LiveExecutionHandle,
+    PreparedServer, ServeAuditConfig, ServeAuthConfig, ServeConfig, ServeExtrasConfig,
+    ServeFillConfig, ServeIngestConfig, ServeOrdersConfig, ServeOutcome, ServeRiskConfig,
+    ServeRunsConfig, StartupError, TickSource, allow_insecure_bind_from_env, load_risk_limits,
+    parse_allow_insecure_bind_flag, parse_fill_model, parse_trading_state,
+    parse_trading_state_command, prepare_server, prepare_server_with_database, run_server_blocking,
+    to_api_trading_state, validate_bind_security,
 };
 pub use chat::{
     ChatAttachmentInput, ChatClientMessage, ChatRuntime, LlmProviderRegistry, acp_ws_handler,
@@ -119,7 +119,7 @@ pub use mcp_route::{MAX_MCP_SESSIONS_PER_CALLER, McpSessions};
 pub use orders::OrderLedger;
 pub use route_table::{RouteEntry, RouteMeta, SchemaRegisterFn, brace_path};
 pub use routes::{
-    get_capabilities, get_health, get_orders, get_strategies, get_sweep_by_id,
+    get_capabilities, get_health, get_orders, get_session_status, get_strategies, get_sweep_by_id,
     post_close_positions, post_orders, post_strategies, post_sweeps, post_verify_strategy,
 };
 pub use state::{

@@ -421,6 +421,11 @@ pub struct AppState {
     metrics: Arc<tantra_runtime_engine::actors::metrics::MetricsCollector>,
     /// Set when shutdown begins; `/readyz` then answers 503 `draining` (gap 0022).
     draining: Arc<std::sync::atomic::AtomicBool>,
+    /// Single-session broker lease gateway (Plan 0028 Phase D4); `None` in paper mode or when
+    /// another runtime holds the lease.
+    pub session_gateway: Option<Arc<tantra_exec_auth::SessionGateway>>,
+    /// Live session lease and egress status reported by `GET /api/v2/session`.
+    pub session_status: Arc<tokio::sync::RwLock<tantra_runtime_api::SessionStatusDto>>,
 }
 
 /// A daily-loss or order-to-trade limit halt blocks a request to `active` or `reducing`.
@@ -545,7 +550,49 @@ impl AppState {
                     .expect("fresh prometheus registry accepts the fixed metric set"),
             ),
             draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            session_gateway: None,
+            session_status: Arc::new(tokio::sync::RwLock::new(
+                tantra_runtime_api::SessionStatusDto::default(),
+            )),
         }
+    }
+
+    /// Attach a live single-session [`SessionGateway`](tantra_exec_auth::SessionGateway).
+    pub fn with_session_gateway(mut self, gateway: Arc<tantra_exec_auth::SessionGateway>) -> Self {
+        self.session_gateway = Some(gateway);
+        self
+    }
+
+    /// Set the initial [`SessionStatusDto`](tantra_runtime_api::SessionStatusDto).
+    pub fn with_session_status(mut self, status: tantra_runtime_api::SessionStatusDto) -> Self {
+        self.session_status = Arc::new(tokio::sync::RwLock::new(status));
+        self
+    }
+
+    /// Snapshot the current session lease and egress status, reflecting live
+    /// [`GatewayState`](tantra_exec_auth::GatewayState) transitions.
+    pub async fn current_session_status(&self) -> tantra_runtime_api::SessionStatusDto {
+        let mut status = self.session_status.read().await.clone();
+        if let Some(gw) = &self.session_gateway {
+            match gw.state() {
+                tantra_exec_auth::GatewayState::Active(g) => {
+                    status.active = true;
+                    status.epoch = Some(g.epoch);
+                    status.state = "active".to_string();
+                }
+                tantra_exec_auth::GatewayState::RenewFailed(g) => {
+                    status.active = false;
+                    status.epoch = Some(g.epoch);
+                    status.state = "renew_failed".to_string();
+                }
+                tantra_exec_auth::GatewayState::Expired => {
+                    status.active = false;
+                    status.epoch = None;
+                    status.state = "expired".to_string();
+                }
+            }
+        }
+        status
     }
 
     /// The metrics collector `GET /metrics` serves.

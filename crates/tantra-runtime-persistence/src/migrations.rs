@@ -231,6 +231,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/029_group_alerts.up.sql"),
         down: include_str!("../migrations/postgres/029_group_alerts.down.sql"),
     },
+    EmbeddedMigration {
+        version: 30,
+        name: "030_session_lease_and_rate_limits",
+        up: include_str!("../migrations/postgres/030_session_lease_and_rate_limits.up.sql"),
+        down: include_str!("../migrations/postgres/030_session_lease_and_rate_limits.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -409,6 +415,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "029_group_alerts",
         up: include_str!("../migrations/sqlite/029_group_alerts.up.sql"),
         down: include_str!("../migrations/sqlite/029_group_alerts.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 30,
+        name: "030_session_lease_and_rate_limits",
+        up: include_str!("../migrations/sqlite/030_session_lease_and_rate_limits.up.sql"),
+        down: include_str!("../migrations/sqlite/030_session_lease_and_rate_limits.down.sql"),
     },
 ];
 

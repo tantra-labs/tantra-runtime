@@ -5052,6 +5052,70 @@
       "patch": null,
       "delete": null
     },
+    "/session": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Current broker session lease and outbound egress status",
+        "operationId": "getSessionStatus",
+        "parameters": [],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Current broker session lease and outbound egress status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_SessionStatusDto",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/SessionStatusDto"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/strategies": {
       "get": {
         "tags": [
@@ -10638,6 +10702,13 @@
             "type": "string",
             "enum": [
               "service_unavailable"
+            ]
+          },
+          {
+            "description": "The broker session lease is held by another runtime instance.",
+            "type": "string",
+            "enum": [
+              "session_held_by_other"
             ]
           },
           {
@@ -18168,6 +18239,45 @@
           }
         }
       },
+      "ResponseEnvelope_for_SessionStatusDto": {
+        "title": "ResponseEnvelope_for_SessionStatusDto",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v1",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SessionStatusDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
       "ResponseEnvelope_for_TradingStateChange": {
         "title": "ResponseEnvelope_for_TradingStateChange",
         "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
@@ -20362,6 +20472,55 @@
           },
           "upper_series": {
             "description": "Name of the upper series.",
+            "type": "string"
+          }
+        }
+      },
+      "SessionStatusDto": {
+        "description": "Status of the single-session broker lease and outbound egress verification.",
+        "type": "object",
+        "required": [
+          "active",
+          "egress_ok",
+          "held_by_other",
+          "state",
+          "ticker_state"
+        ],
+        "properties": {
+          "active": {
+            "description": "True when this runtime holds an active, non-expired broker session lease.",
+            "type": "boolean"
+          },
+          "egress_ok": {
+            "description": "True when outbound egress verification succeeded or is not required.",
+            "type": "boolean"
+          },
+          "epoch": {
+            "description": "Current fencing epoch when a lease is held by this runtime.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "held_by_other": {
+            "description": "True when another runtime instance currently holds the session lease.",
+            "type": "boolean"
+          },
+          "holder": {
+            "description": "Current lease holder identifier (this runtime or the competing holder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "Lifecycle state (`\"inactive\"`, `\"active\"`, `\"renew_failed\"`, `\"expired\"`, `\"held_by_other\"`).",
+            "type": "string"
+          },
+          "ticker_state": {
+            "description": "Market ticker/feed state (`\"inactive\"`, `\"active\"`).",
             "type": "string"
           }
         }

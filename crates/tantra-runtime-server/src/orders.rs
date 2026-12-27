@@ -414,6 +414,9 @@ pub(crate) async fn post_orders_basket(
     req: OrdersBasketRequest,
     owner: &str,
 ) -> Response {
+    if let Err(resp) = check_session_for_new_order(&state).await {
+        return resp;
+    }
     let Some(queue) = &state.approval_queue else {
         return error(
             ErrorDetail::new(
@@ -687,6 +690,9 @@ pub(crate) async fn post_orders(
     order_id: OrderId,
     owner: &str,
 ) -> Response {
+    if let Err(resp) = check_session_for_new_order(&state).await {
+        return resp;
+    }
     if let Err(detail) = parse_order(&req) {
         return failure(StatusCode::UNPROCESSABLE_ENTITY, detail);
     }
@@ -853,6 +859,9 @@ pub(crate) async fn delete_order(
     caller: Caller,
     Path(id): Path<String>,
 ) -> Response {
+    if let Err(resp) = check_session_for_cancel(&state).await {
+        return resp;
+    }
     let account = match state.paper_accounts.for_caller(&caller.0) {
         Ok(acct) => acct,
         Err(detail) => return crate::market::error(detail),
@@ -1030,6 +1039,69 @@ pub(crate) async fn post_reject_order_by_id(
     Path(id): Path<String>,
 ) -> Response {
     reject_with(state, id).await
+}
+
+async fn check_session_for_new_order(state: &AppState) -> Result<(), Response> {
+    let status = state.session_status.read().await;
+    if status.held_by_other {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorDetail::new(
+                ErrorCode::SessionHeldByOther,
+                "broker session lease is held by another runtime instance",
+            ),
+        ));
+    }
+    drop(status);
+    if let Some(gw) = &state.session_gateway {
+        let allowed = match gw.state() {
+            tantra_exec_auth::GatewayState::Active(g) => {
+                gw.check_new_order(chrono::Utc::now(), g.epoch).is_ok()
+            }
+            tantra_exec_auth::GatewayState::RenewFailed(_)
+            | tantra_exec_auth::GatewayState::Expired => false,
+        };
+        if !allowed {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorDetail::new(
+                    ErrorCode::ServiceUnavailable,
+                    "broker session lease is not active for new orders",
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn check_session_for_cancel(state: &AppState) -> Result<(), Response> {
+    let status = state.session_status.read().await;
+    if status.held_by_other {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorDetail::new(
+                ErrorCode::SessionHeldByOther,
+                "broker session lease is held by another runtime instance",
+            ),
+        ));
+    }
+    drop(status);
+    if let Some(gw) = &state.session_gateway {
+        let allowed = match gw.current_grant() {
+            Some(g) => gw.check_cancel(chrono::Utc::now(), g.epoch).is_ok(),
+            None => false,
+        };
+        if !allowed {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorDetail::new(
+                    ErrorCode::ServiceUnavailable,
+                    "broker session lease has expired",
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 // Internal version of post_orders that bypasses the approval queue (for approved orders)

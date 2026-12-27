@@ -21,6 +21,7 @@ const ALL: &[ErrorCode] = &[
     ErrorCode::RiskInstrumentUnknown,
     ErrorCode::RateLimited,
     ErrorCode::ServiceUnavailable,
+    ErrorCode::SessionHeldByOther,
     ErrorCode::BadGateway,
 ];
 
@@ -44,7 +45,7 @@ fn expected(code: ErrorCode) -> u16 {
         ErrorCode::InternalError => 500,
         ErrorCode::NotImplemented => 501,
         ErrorCode::BadGateway => 502,
-        ErrorCode::ServiceUnavailable => 503,
+        ErrorCode::ServiceUnavailable | ErrorCode::SessionHeldByOther => 503,
         ErrorCode::Timeout => 504,
     }
 }
@@ -59,10 +60,17 @@ fn every_code_has_its_status() {
 #[test]
 fn from_status_round_trips_except_many_to_one() {
     for c in ALL {
-        let many_to_one = *c == ErrorCode::Unsupported || c.as_str().starts_with("risk_");
+        let many_to_one = *c == ErrorCode::Unsupported
+            || *c == ErrorCode::SessionHeldByOther
+            || c.as_str().starts_with("risk_");
         let back = ErrorCode::from_status(c.http_status());
         if many_to_one {
-            assert_eq!(back, ErrorCode::ValidationInvalidRequest, "{c}");
+            let expected_back = if *c == ErrorCode::SessionHeldByOther {
+                ErrorCode::ServiceUnavailable
+            } else {
+                ErrorCode::ValidationInvalidRequest
+            };
+            assert_eq!(back, expected_back, "{c}");
         } else {
             assert_eq!(back, *c, "{c}");
         }

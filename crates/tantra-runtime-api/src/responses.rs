@@ -26,6 +26,39 @@ use crate::wire::{
 /// Capabilities response.
 pub type CapabilitiesResponse = Capabilities;
 
+/// Status of the single-session broker lease and outbound egress verification.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionStatusDto {
+    /// True when this runtime holds an active, non-expired broker session lease.
+    pub active: bool,
+    /// Current lease holder identifier (this runtime or the competing holder).
+    pub holder: Option<String>,
+    /// Current fencing epoch when a lease is held by this runtime.
+    pub epoch: Option<u64>,
+    /// Lifecycle state (`"inactive"`, `"active"`, `"renew_failed"`, `"expired"`, `"held_by_other"`).
+    pub state: String,
+    /// Market ticker/feed state (`"inactive"`, `"active"`).
+    pub ticker_state: String,
+    /// True when outbound egress verification succeeded or is not required.
+    pub egress_ok: bool,
+    /// True when another runtime instance currently holds the session lease.
+    pub held_by_other: bool,
+}
+
+impl Default for SessionStatusDto {
+    fn default() -> Self {
+        Self {
+            active: false,
+            holder: None,
+            epoch: None,
+            state: "inactive".to_string(),
+            ticker_state: "inactive".to_string(),
+            egress_ok: true,
+            held_by_other: false,
+        }
+    }
+}
+
 /// Instruments response.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InstrumentsResponse {

@@ -8,8 +8,8 @@ use axum::http::StatusCode;
 use axum::response::{Json, Response};
 use tantra_runtime_api::{
     ApiResponse, Capabilities, CapabilitiesResponse, CompiledStrategy, OrdersBasketRequest,
-    OrdersRequest, ResponseEnvelope, StrategiesResponse, SweepRequest, VerifyStrategyRequest,
-    VerifyStrategyResponse,
+    OrdersRequest, ResponseEnvelope, SessionStatusDto, StrategiesResponse, SweepRequest,
+    VerifyStrategyRequest, VerifyStrategyResponse,
 };
 
 use crate::caller::Caller;
@@ -30,13 +30,20 @@ use crate::{
     portfolio, profile, runs, strategy_loop, streams::get_backtest_events, trading_state,
 };
 
-/// Get API capabilities.
+/// Get capabilities.
 pub async fn get_capabilities(
     State(_state): State<Arc<AppState>>,
 ) -> Json<ResponseEnvelope<CapabilitiesResponse>> {
     Json(ApiResponse::success(Capabilities {
         capabilities: capability_manifest(),
     }))
+}
+
+/// Get current broker session lease and outbound egress status.
+pub async fn get_session_status(
+    State(state): State<Arc<AppState>>,
+) -> Json<ResponseEnvelope<SessionStatusDto>> {
+    Json(ApiResponse::success(state.current_session_status().await))
 }
 
 /// Get health status.
@@ -217,6 +224,13 @@ fn table() -> RouteTable {
     RouteTable::new()
         .get("/capabilities", get_capabilities, PUBLIC)
         .get("/health", get_health, PUBLIC)
+        .get("/session", get_session_status, PUBLIC)
+        .with_op_id("getSessionStatus")
+        .with_summary("Current broker session lease and outbound egress status")
+        .with_tag("meta")
+        .with_response_schema::<ResponseEnvelope<SessionStatusDto>>(
+            "Current broker session lease and outbound egress status",
+        )
         .get("/openapi.json", openapi::get_openapi, PUBLIC)
         .get("/instruments", market::get_instruments, READ)
         .get("/instruments/:id", market::get_instrument_by_id, READ)

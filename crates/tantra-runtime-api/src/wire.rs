@@ -176,6 +176,8 @@ pub enum ErrorCode {
     RateLimited,
     /// A required backing service is down or not configured; retrying later may succeed.
     ServiceUnavailable,
+    /// The broker session lease is held by another runtime instance.
+    SessionHeldByOther,
     /// A backing service answered with something this API cannot use.
     BadGateway,
 }
@@ -202,6 +204,7 @@ impl ErrorCode {
             Self::RiskInstrumentUnknown => "risk_instrument_unknown",
             Self::RateLimited => "rate_limited",
             Self::ServiceUnavailable => "service_unavailable",
+            Self::SessionHeldByOther => "session_held_by_other",
             Self::BadGateway => "bad_gateway",
         }
     }
@@ -226,7 +229,7 @@ impl ErrorCode {
             Self::InternalError => 500,
             Self::NotImplemented => 501,
             Self::BadGateway => 502,
-            Self::ServiceUnavailable => 503,
+            Self::ServiceUnavailable | Self::SessionHeldByOther => 503,
             Self::Timeout => 504,
         }
     }
@@ -252,7 +255,7 @@ impl ErrorCode {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Timeout | Self::RateLimited | Self::ServiceUnavailable
+            Self::Timeout | Self::RateLimited | Self::ServiceUnavailable | Self::SessionHeldByOther
         )
     }
 }

@@ -26,7 +26,9 @@ pub mod paper_fills;
 pub mod portfolio_events;
 pub mod portfolios;
 pub mod positions;
+pub mod rate_limits;
 pub mod risk_snapshots;
+pub mod session_lease;
 pub mod sessions;
 pub mod trade_journal;
 pub mod traders;
@@ -81,7 +83,9 @@ pub use portfolios::{
     check_counts,
 };
 pub use positions::{PersistedPosition, PersistedPositionLot, PositionStore, PositionStoreError};
+pub use rate_limits::SqlxRateLimitStore;
 pub use risk_snapshots::{DEFAULT_GATE_ID, RiskSnapshotStore, RiskSnapshotStoreError};
+pub use session_lease::SqlxSessionLease;
 pub use sessions::SqlxSessionStore;
 pub use trade_journal::{
     AnnotationPatch, MAX_JOURNAL_ACCOUNTS, MAX_JOURNAL_NOTES, MAX_JOURNAL_TRADES_PER_QUERY,

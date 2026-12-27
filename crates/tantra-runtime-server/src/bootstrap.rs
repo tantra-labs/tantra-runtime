@@ -457,6 +457,51 @@ pub struct ServeConfig {
     pub limits: crate::limits::RequestLimits,
     /// Library MCP subprocess, jobs file and regime instrument settings.
     pub extras: ServeExtrasConfig,
+    /// Outbound HTTP egress binding and IP verification settings (Plan 0028 Phase D4).
+    pub egress: EgressServeConfig,
+    /// Single-session broker lease settings (Plan 0028 Phase D4).
+    pub lease: LeaseServeConfig,
+}
+
+/// Outbound HTTP egress binding and IP verification settings (Plan 0028 Phase D4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EgressServeConfig {
+    /// Optional local interface IP to bind outbound broker HTTP requests to.
+    pub bind_addr: Option<IpAddr>,
+    /// Optional outbound HTTP/HTTPS/SOCKS proxy URL (redacted in `Debug`).
+    pub proxy_url: Option<tantra_core::SecretString>,
+    /// Hostnames or CIDR suffixes that bypass `proxy_url`.
+    pub no_proxy: Vec<String>,
+    /// Allowlisted public egress IP addresses verified at startup when `live_egress_check` is true.
+    pub allowed_egress_ips: Vec<IpAddr>,
+    /// When true, verify outbound egress IP against `allowed_egress_ips` at startup (fail-closed).
+    pub live_egress_check: bool,
+    /// Optional IP-echo endpoint URL overriding the default (`https://api.ipify.org`).
+    pub egress_check_url: Option<String>,
+}
+
+/// Single-session broker lease settings (Plan 0028 Phase D4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseServeConfig {
+    /// Broker identifier (both `broker` and `api_key_id` must be set to enable leasing).
+    pub broker: Option<String>,
+    /// Non-secret API key identifier.
+    pub api_key_id: Option<String>,
+    /// Optional holder identifier for this runtime instance (defaults to a generated UUID).
+    pub holder_id: Option<String>,
+    /// Lease TTL in seconds (default: `30`).
+    pub ttl_secs: u64,
+}
+
+impl Default for LeaseServeConfig {
+    fn default() -> Self {
+        Self {
+            broker: None,
+            api_key_id: None,
+            holder_id: None,
+            ttl_secs: 30,
+        }
+    }
 }
 
 /// Registered optional settings that were once read straight from the environment:
@@ -516,6 +561,8 @@ impl ServeConfig {
             fill: ServeFillConfig::default(),
             limits: crate::limits::RequestLimits::default(),
             extras: ServeExtrasConfig::default(),
+            egress: EgressServeConfig::default(),
+            lease: LeaseServeConfig::default(),
         }
     }
 }
@@ -1047,6 +1094,99 @@ pub async fn prepare_server_with_database(
             .context("configuring chat agent")?
     {
         state = state.with_chat_agent(chat);
+    }
+
+    if config.egress.live_egress_check {
+        let egress_cfg = tantra_core::EgressConfig {
+            bind_addr: config.egress.bind_addr,
+            proxy_url: config.egress.proxy_url.clone(),
+            no_proxy: config.egress.no_proxy.clone(),
+        };
+        let client =
+            tantra_exec_auth::build_http_client(&egress_cfg, std::time::Duration::from_secs(5))
+                .map_err(|e| anyhow::anyhow!("invalid egress config: {e}"))?;
+        let url = config
+            .egress
+            .egress_check_url
+            .as_deref()
+            .unwrap_or("https://api.ipify.org");
+        let check = tantra_exec_auth::HttpEgressCheck::with_endpoint(client, url);
+        tantra_exec_auth::verify_live_egress(&check, &config.egress.allowed_egress_ips)
+            .await
+            .map_err(|e| anyhow::anyhow!("live egress IP verification failed: {e}"))?;
+    }
+
+    if let (Some(broker), Some(api_key_id)) = (
+        config.lease.broker.as_deref(),
+        config.lease.api_key_id.as_deref(),
+    ) {
+        let db = state
+            .database
+            .as_ref()
+            .context("session lease requires a configured database")?;
+        let key = tantra_core::SessionKey::try_new(broker, api_key_id)
+            .map_err(|e| anyhow::anyhow!("invalid session lease key: {e}"))?;
+        let holder_str = config
+            .lease
+            .holder_id
+            .clone()
+            .unwrap_or_else(|| format!("tantra-runtime-{}", uuid::Uuid::new_v4()));
+        let holder = tantra_core::HolderId::try_new(holder_str.clone())
+            .map_err(|e| anyhow::anyhow!("invalid session lease holder_id: {e}"))?;
+        let ttl = std::time::Duration::from_secs(config.lease.ttl_secs.max(1));
+
+        #[derive(Debug)]
+        struct SystemCoreClock;
+        impl tantra_core::Clock for SystemCoreClock {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                chrono::Utc::now()
+            }
+        }
+
+        let lease_store = Arc::new(tantra_runtime_persistence::SqlxSessionLease::new(
+            db,
+            Arc::new(SystemCoreClock),
+            tokio::runtime::Handle::current(),
+        ));
+        match tantra_exec_auth::SessionGateway::acquire_and_start(lease_store, key, holder, ttl)
+            .await
+        {
+            Ok(gw) => {
+                let epoch = gw.current_grant().map(|g| g.epoch);
+                let gw = Arc::new(gw);
+                state = state.with_session_gateway(gw).with_session_status(
+                    tantra_runtime_api::SessionStatusDto {
+                        active: true,
+                        holder: Some(holder_str),
+                        epoch,
+                        state: "active".to_string(),
+                        ticker_state: "active".to_string(),
+                        egress_ok: true,
+                        held_by_other: false,
+                    },
+                );
+            }
+            Err(tantra_core::LeaseError::HeldByOther { holder: other, .. }) => {
+                tracing::warn!(
+                    other_holder = %other,
+                    "broker session lease held by another runtime; starting in read-only order mode"
+                );
+                state = state.with_session_status(tantra_runtime_api::SessionStatusDto {
+                    active: false,
+                    holder: Some(other.to_string()),
+                    epoch: None,
+                    state: "held_by_other".to_string(),
+                    ticker_state: "inactive".to_string(),
+                    egress_ok: true,
+                    held_by_other: true,
+                });
+            }
+            Err(err) => {
+                return Err(anyhow::anyhow!(
+                    "failed to acquire broker session lease: {err}"
+                ));
+            }
+        }
     }
 
     Ok(PreparedServer {
