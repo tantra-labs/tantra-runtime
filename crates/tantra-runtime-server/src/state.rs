@@ -421,11 +421,51 @@ pub struct AppState {
     metrics: Arc<tantra_runtime_engine::actors::metrics::MetricsCollector>,
     /// Set when shutdown begins; `/readyz` then answers 503 `draining` (gap 0022).
     draining: Arc<std::sync::atomic::AtomicBool>,
+    /// Broadcasts `true` when `begin_drain` is called so open SSE streams close cleanly (gap 0074).
+    drain_tx: tokio::sync::watch::Sender<bool>,
+    /// Optional live-execution health snapshot checked by `/readyz` (gap 0074).
+    live_health: Option<Arc<tokio::sync::RwLock<LiveHealth>>>,
     /// Single-session broker lease gateway (Plan 0028 Phase D4); `None` in paper mode or when
     /// another runtime holds the lease.
     pub session_gateway: Option<Arc<tantra_exec_auth::SessionGateway>>,
     /// Live session lease and egress status reported by `GET /api/v2/session`.
     pub session_status: Arc<tokio::sync::RwLock<tantra_runtime_api::SessionStatusDto>>,
+}
+
+/// Snapshot of live-execution health checked by `GET /readyz` (gap 0074).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveHealth {
+    /// Whether the live execution supervision tree is healthy.
+    pub supervisor_healthy: bool,
+    /// Optional feed lag in milliseconds, if a live feed is configured.
+    pub feed_lag_ms: Option<u64>,
+    /// Maximum allowed feed lag in milliseconds before `/readyz` reports unhealthy.
+    pub max_feed_lag_ms: Option<u64>,
+}
+
+impl Default for LiveHealth {
+    fn default() -> Self {
+        Self {
+            supervisor_healthy: true,
+            feed_lag_ms: None,
+            max_feed_lag_ms: None,
+        }
+    }
+}
+
+impl LiveHealth {
+    /// Whether live execution is healthy (supervisor healthy and feed lag within limit).
+    pub fn is_healthy(&self) -> bool {
+        if !self.supervisor_healthy {
+            return false;
+        }
+        if let (Some(lag), Some(max)) = (self.feed_lag_ms, self.max_feed_lag_ms)
+            && lag > max
+        {
+            return false;
+        }
+        true
+    }
 }
 
 /// A daily-loss or order-to-trade limit halt blocks a request to `active` or `reducing`.
@@ -550,11 +590,24 @@ impl AppState {
                     .expect("fresh prometheus registry accepts the fixed metric set"),
             ),
             draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            drain_tx: tokio::sync::watch::channel(false).0,
+            live_health: None,
             session_gateway: None,
             session_status: Arc::new(tokio::sync::RwLock::new(
                 tantra_runtime_api::SessionStatusDto::default(),
             )),
         }
+    }
+
+    /// Attach a live-execution health snapshot handle checked by `GET /readyz` (gap 0074).
+    pub fn with_live_health(mut self, health: Arc<tokio::sync::RwLock<LiveHealth>>) -> Self {
+        self.live_health = Some(health);
+        self
+    }
+
+    /// Borrow the live-execution health snapshot handle, if attached.
+    pub fn live_health(&self) -> Option<&Arc<tokio::sync::RwLock<LiveHealth>>> {
+        self.live_health.as_ref()
     }
 
     /// Attach a live single-session [`SessionGateway`](tantra_exec_auth::SessionGateway).
@@ -600,16 +653,22 @@ impl AppState {
         &self.metrics
     }
 
-    /// Marks the server as draining: `/readyz` turns 503. Open SSE streams do not end yet and
-    /// hold the drain until `drain_timeout` (gap 0074).
+    /// Marks the server as draining: `/readyz` turns 503 and open SSE streams emit
+    /// `event: shutdown` and close cleanly (gap 0074).
     pub fn begin_drain(&self) {
         self.draining
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.drain_tx.send(true);
     }
 
     /// Whether shutdown has begun.
     pub fn is_draining(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Subscribe to the drain signal; resolves when [`Self::begin_drain`] is called.
+    pub fn subscribe_drain(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.drain_tx.subscribe()
     }
 
     /// Attach the live market data broadcast channel from MarketDataActor / Supervisor.

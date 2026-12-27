@@ -18,7 +18,7 @@ use crate::strategy_loop::{
 };
 use crate::{
     BacktestRequest, BacktestResponse, ErrorCode, ResearchDossierResponse,
-    ResearchDossiersListResponse, ScreenerQuery,
+    ResearchDossiersListResponse, ScreenerQuery, SessionStatusDto,
 };
 
 /// Version prefix of every path the client calls.
@@ -44,6 +44,7 @@ pub const ROUTES: &[(&str, &str)] = &[
         ops::POST_STRATEGY_LOOP_RECOMMEND_HEDGE.path,
     ),
     (ops::GET_HEALTH.method, ops::GET_HEALTH.path),
+    (ops::GET_SESSION_STATUS.method, ops::GET_SESSION_STATUS.path),
     (ops::POST_BACKTESTS.method, ops::POST_BACKTESTS.path),
     (ops::GET_BACKTEST_BY_ID.method, ops::GET_BACKTEST_BY_ID.path),
     (
@@ -86,6 +87,9 @@ pub enum ClientError {
     /// The base URL is not an `http(s)://` URL.
     #[error("invalid base url: {0}")]
     InvalidBase(String),
+    /// The egress configuration is invalid.
+    #[error("invalid egress config: {0}")]
+    InvalidEgress(String),
 }
 
 fn fmt_code(code: &Option<ErrorCode>) -> String {
@@ -236,6 +240,36 @@ impl RuntimeClient {
         Ok(Self { base, token, http })
     }
 
+    /// New client configured with explicit outbound [`tantra_core::EgressConfig`].
+    pub fn with_egress(
+        base: &str,
+        token: Option<String>,
+        egress: &tantra_core::EgressConfig,
+    ) -> Result<Self, ClientError> {
+        egress
+            .validate()
+            .map_err(|e| ClientError::InvalidEgress(e.to_string()))?;
+        let base = normalize_base(base)?;
+        let mut builder = reqwest::Client::builder().timeout(DEFAULT_TIMEOUT);
+        if let Some(ip) = egress.bind_addr {
+            builder = builder.local_address(ip);
+        }
+        builder = match &egress.proxy_url {
+            Some(proxy_url) => {
+                let mut proxy = reqwest::Proxy::all(proxy_url.expose_secret())
+                    .map_err(|e| ClientError::InvalidEgress(e.to_string()))?;
+                if !egress.no_proxy.is_empty() {
+                    let joined = egress.no_proxy.join(",");
+                    proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&joined));
+                }
+                builder.proxy(proxy)
+            }
+            None => builder.no_proxy(),
+        };
+        let http = builder.build().map_err(transport)?;
+        Ok(Self { base, token, http })
+    }
+
     /// `ws(s)://…/api/v2/acp`.
     pub fn acp_ws_url(&self) -> String {
         ws_url_for(&self.base, "/acp")
@@ -347,6 +381,14 @@ impl RuntimeClient {
         self.get_value("/health", &[]).await
     }
 
+    /// `GET /api/v2/session`.
+    pub async fn get_session_status(&self) -> Result<SessionStatusDto, ClientError> {
+        let (status, text) = self
+            .send(self.http.get(url_for(&self.base, "/session")))
+            .await?;
+        decode(status, &text)
+    }
+
     /// `GET /api/v2/research/dossiers`: the caller's dossiers, newest first.
     pub async fn research_dossiers(
         &self,
@@ -429,6 +471,36 @@ mod blocking {
                 .timeout(timeout)
                 .build()
                 .map_err(transport)?;
+            Ok(Self { base, token, http })
+        }
+
+        /// New client configured with explicit outbound [`tantra_core::EgressConfig`].
+        pub fn with_egress(
+            base: &str,
+            token: Option<String>,
+            egress: &tantra_core::EgressConfig,
+        ) -> Result<Self, ClientError> {
+            egress
+                .validate()
+                .map_err(|e| ClientError::InvalidEgress(e.to_string()))?;
+            let base = normalize_base(base)?;
+            let mut builder = reqwest::blocking::Client::builder().timeout(DEFAULT_TIMEOUT);
+            if let Some(ip) = egress.bind_addr {
+                builder = builder.local_address(ip);
+            }
+            builder = match &egress.proxy_url {
+                Some(proxy_url) => {
+                    let mut proxy = reqwest::Proxy::all(proxy_url.expose_secret())
+                        .map_err(|e| ClientError::InvalidEgress(e.to_string()))?;
+                    if !egress.no_proxy.is_empty() {
+                        let joined = egress.no_proxy.join(",");
+                        proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&joined));
+                    }
+                    builder.proxy(proxy)
+                }
+                None => builder.no_proxy(),
+            };
+            let http = builder.build().map_err(transport)?;
             Ok(Self { base, token, http })
         }
 
@@ -540,6 +612,12 @@ mod blocking {
         pub fn health(&self) -> Result<Value, ClientError> {
             let (status, text) = self.send(self.http.get(url_for(&self.base, "/health")))?;
             decode_value(status, &text)
+        }
+
+        /// `GET /api/v2/session`.
+        pub fn get_session_status(&self) -> Result<SessionStatusDto, ClientError> {
+            let (status, text) = self.send(self.http.get(url_for(&self.base, "/session")))?;
+            decode(status, &text)
         }
 
         /// `GET /api/v2/research/dossiers`: the caller's dossiers, newest first.

@@ -1,12 +1,18 @@
 //! Gap 0022: `/metrics` (admin scope), the draining readiness check and the drain sequence.
 
+mod support;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use sha2::{Digest, Sha256};
-use tantra_runtime_server::{ApiConfig, AppState, api_router_with, api_router_with_config};
+use tantra_runtime_api::SessionStatusDto;
+use tantra_runtime_server::{
+    ApiConfig, AppState, LiveHealth, api_router_with, api_router_with_config,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::util::ServiceExt;
 
@@ -172,4 +178,127 @@ async fn open_connection_past_the_deadline_fails_the_drain() {
     let err = done.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
     drop(held);
+}
+
+#[tokio::test]
+async fn readyz_reports_unhealthy_live_health_and_broker_session() {
+    let lh = Arc::new(tokio::sync::RwLock::new(LiveHealth {
+        supervisor_healthy: true,
+        feed_lag_ms: Some(100),
+        max_feed_lag_ms: Some(500),
+    }));
+    let state = AppState::default()
+        .with_live_health(Arc::clone(&lh))
+        .with_session_status(SessionStatusDto {
+            active: true,
+            holder: Some("node-1".to_string()),
+            epoch: Some(1),
+            state: "active".to_string(),
+            ticker_state: "active".to_string(),
+            egress_ok: true,
+            held_by_other: false,
+        });
+    let router = api_router_with(state.clone());
+
+    let (status, body) = get(&router, "/readyz", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"live_execution\":\"ok\""), "{body}");
+    assert!(body.contains("\"feed_lag\":\"ok\""), "{body}");
+    assert!(body.contains("\"broker_session\":\"ok\""), "{body}");
+
+    lh.write().await.supervisor_healthy = false;
+    let (status, body) = get(&router, "/readyz", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("\"live_execution\":\"failing\""), "{body}");
+
+    lh.write().await.supervisor_healthy = true;
+    lh.write().await.feed_lag_ms = Some(1_000);
+    let (status, body) = get(&router, "/readyz", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("\"feed_lag\":\"failing\""), "{body}");
+
+    lh.write().await.feed_lag_ms = Some(100);
+    {
+        let mut sess = state.session_status.write().await;
+        sess.active = false;
+        sess.state = "renew_failed".to_string();
+    }
+    let (status, body) = get(&router, "/readyz", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("\"broker_session\":\"failing\""), "{body}");
+}
+
+#[tokio::test]
+async fn sse_stream_emits_shutdown_and_closes_on_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = support::FakeClock::at(support::T0);
+    let store = Arc::new(support::store(dir.path().to_path_buf(), &clock));
+    let service = support::start_service(
+        Arc::clone(&store),
+        support::real_executor(),
+        tantra_runtime_server::RunServiceConfig::default(),
+    );
+    let c = support::compiled();
+    let manifest = store
+        .submit(
+            tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID,
+            c.id,
+            c.ir,
+            support::backtest_request(1),
+        )
+        .unwrap();
+    let run_id = manifest.run_id.as_str().to_string();
+    let state = AppState::default().with_run_service(service);
+    let drain_handle = state.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let cfg = config(200, 1_500);
+    let server = tokio::spawn(async move {
+        tantra_runtime_server::serve_with_config(listener, state, &cfg, async {
+            let _ = rx.await;
+        })
+        .await
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/v2/backtests/{run_id}/events HTTP/1.1\r\nHost: t\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    // Wait for initial SSE status frame to arrive.
+    let mut buf = vec![0u8; 4096];
+    let mut acc = String::new();
+    let read_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !acc.contains("\"status\"") && tokio::time::Instant::now() < read_deadline {
+        let n = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "unexpected EOF before initial SSE frame");
+        acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    assert!(acc.starts_with("HTTP/1.1 200"), "{acc}");
+    assert!(acc.contains("\"status\""), "{acc}");
+
+    // Trigger drain: SSE stream should emit `event: shutdown` and close cleanly so server returns Ok(()).
+    drain_handle.begin_drain();
+    tx.send(()).unwrap();
+
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest))
+        .await
+        .expect("SSE stream should close on drain")
+        .unwrap();
+    let tail = String::from_utf8_lossy(&rest);
+    assert!(tail.contains("event: shutdown"), "{tail}");
+    assert!(tail.contains("data: draining"), "{tail}");
+
+    let done = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(done.is_ok(), "{done:?}");
 }

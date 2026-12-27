@@ -6,7 +6,7 @@ use crate::{Database, numeric_param, with_executor};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
-    InstrumentId, OrderRequest, OrderSide, OrderStatus, OrderType, Price, TimeInForce,
+    InstrumentId, OrderRequest, OrderSide, OrderStatus, OrderType, Price, Quantity, TimeInForce,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -38,6 +38,7 @@ pub(crate) const SELECT_ORDERS: &str = "SELECT id, client_order_id, broker_order
      order_type, tif, CAST(quantity AS TEXT) AS quantity, status, algo_id, client_id, \
      CAST(filled_quantity AS TEXT) AS filled_quantity, \
      CAST(avg_fill_price AS TEXT) AS avg_fill_price, \
+     cancel_requested_at, pending_replace_qty, \
      created_at, updated_at \
      FROM orders";
 
@@ -71,6 +72,10 @@ pub struct PersistedOrder {
     pub filled_quantity: String,
     /// Volume-weighted average fill price, if any fills exist.
     pub avg_fill_price: Option<String>,
+    /// RFC 3339 timestamp when a cancel request was sent to the broker, if pending.
+    pub cancel_requested_at: Option<String>,
+    /// Requested new quantity (exact decimal string) of a pending replace, if any.
+    pub pending_replace_qty: Option<String>,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
     /// Last update timestamp.
@@ -102,6 +107,8 @@ impl PersistedOrder {
             client_id: row.try_get("client_id")?,
             filled_quantity: row.try_get("filled_quantity")?,
             avg_fill_price: row.try_get("avg_fill_price")?,
+            cancel_requested_at: row.try_get("cancel_requested_at")?,
+            pending_replace_qty: row.try_get("pending_replace_qty")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
         })
@@ -429,6 +436,62 @@ impl OrderStore {
             .ok_or_else(|| OrderStoreError::NotFound(client_order_id.to_string()))
     }
 
+    /// Record or clear the pending cancel request timestamp on an order.
+    pub async fn set_cancel_requested(
+        &self,
+        client_order_id: &str,
+        cancel_requested_at: Option<DateTime<Utc>>,
+        ts: DateTime<Utc>,
+    ) -> Result<PersistedOrder, OrderStoreError> {
+        let cancel_str = cancel_requested_at.map(|t| t.to_rfc3339());
+        let affected = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "UPDATE orders SET cancel_requested_at = $1, updated_at = $2
+                 WHERE client_order_id = $3",
+            )
+            .bind(cancel_str)
+            .bind(ts)
+            .bind(client_order_id)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?;
+        if affected == 0 {
+            return Err(OrderStoreError::NotFound(client_order_id.to_string()));
+        }
+        self.get_by_client_order_id(client_order_id)
+            .await?
+            .ok_or_else(|| OrderStoreError::NotFound(client_order_id.to_string()))
+    }
+
+    /// Record or clear the pending replace quantity on an order.
+    pub async fn set_pending_replace_qty(
+        &self,
+        client_order_id: &str,
+        pending_replace_qty: Option<Quantity>,
+        ts: DateTime<Utc>,
+    ) -> Result<PersistedOrder, OrderStoreError> {
+        let qty_str = pending_replace_qty.map(|q| q.value().to_string());
+        let affected = with_executor!(&self.db, |ex| {
+            sqlx::query(
+                "UPDATE orders SET pending_replace_qty = $1, updated_at = $2
+                 WHERE client_order_id = $3",
+            )
+            .bind(qty_str)
+            .bind(ts)
+            .bind(client_order_id)
+            .execute(ex)
+            .await
+            .map(|r| r.rows_affected())
+        })?;
+        if affected == 0 {
+            return Err(OrderStoreError::NotFound(client_order_id.to_string()));
+        }
+        self.get_by_client_order_id(client_order_id)
+            .await?
+            .ok_or_else(|| OrderStoreError::NotFound(client_order_id.to_string()))
+    }
+
     /// Look up an order by its client-generated UUID.
     pub async fn get_by_client_order_id(
         &self,
@@ -452,20 +515,13 @@ impl OrderStore {
         broker_order_id: &str,
     ) -> Result<Option<PersistedOrder>, OrderStoreError> {
         let row = with_executor!(&self.db, |ex| {
-            sqlx::query(
-                "SELECT id, client_order_id, broker_order_id, instrument, side, \
-                     order_type, tif, CAST(quantity AS TEXT) AS quantity, status, algo_id, client_id, \
-                     CAST(filled_quantity AS TEXT) AS filled_quantity, \
-                     CAST(avg_fill_price AS TEXT) AS avg_fill_price, \
-                     created_at, updated_at \
-                 FROM orders WHERE broker_order_id = $1",
-            )
-            .bind(broker_order_id)
-            .fetch_optional(ex)
-            .await?
-            .as_ref()
-            .map(PersistedOrder::from_row)
-            .transpose()
+            sqlx::query(&format!("{SELECT_ORDERS} WHERE broker_order_id = $1"))
+                .bind(broker_order_id)
+                .fetch_optional(ex)
+                .await?
+                .as_ref()
+                .map(PersistedOrder::from_row)
+                .transpose()
         })?;
         Ok(row)
     }

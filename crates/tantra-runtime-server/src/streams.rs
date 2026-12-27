@@ -214,13 +214,20 @@ pub async fn get_backtest_events(
     let keep_alive_secs = KEEP_ALIVE_SECS;
 
     // Build the stream: start with the current manifest status, then replay records,
-    // then follow new records and status changes until terminal.
+    // then follow new records and status changes until terminal or server drain.
+    let mut drain_rx = state.subscribe_drain();
     let stream = async_stream::stream! {
         let mut delivered_seq = resume_from_seq;
         let mut last_status = manifest.status;
         let mut eof_reached = false;
+        let mut drained = false;
 
         type EventResult = Result<Event, axum::Error>;
+
+        if state.is_draining() {
+            yield EventResult::Ok(Event::default().event("shutdown").data("draining"));
+            return;
+        }
 
         // 1. Initial status frame (acknowledgment with current seq).
         let initial_frame = make_status_frame(&manifest, delivered_seq);
@@ -330,16 +337,25 @@ pub async fn get_backtest_events(
                     yield EventResult::Ok(Event::default().comment("keep-alive"));
                     next_keep_alive += keep_alive_interval;
                 }
+                changed = drain_rx.changed() => {
+                    if changed.is_err() || *drain_rx.borrow() {
+                        yield EventResult::Ok(Event::default().event("shutdown").data("draining"));
+                        drained = true;
+                        break;
+                    }
+                }
             }
         }
 
         // 4. Ensure a terminal status frame if we haven't sent one yet.
-        let final_manifest = store.load(run_id.as_str(), RunKind::Backtest).unwrap_or(manifest);
-        if final_manifest.status.is_terminal() && last_status != final_manifest.status {
-            let frame = make_status_frame(&final_manifest, delivered_seq);
-            yield EventResult::Ok(Event::default()
-                .id(delivered_seq.to_string())
-                .json_data(frame)?);
+        if !drained {
+            let final_manifest = store.load(run_id.as_str(), RunKind::Backtest).unwrap_or(manifest);
+            if final_manifest.status.is_terminal() && last_status != final_manifest.status {
+                let frame = make_status_frame(&final_manifest, delivered_seq);
+                yield EventResult::Ok(Event::default()
+                    .id(delivered_seq.to_string())
+                    .json_data(frame)?);
+            }
         }
     };
 

@@ -150,7 +150,44 @@ pub async fn restore_oms(
                 .unacknowledged
                 .push((entry.client_order_id(), row.client_id.clone()));
         }
+        let cid = entry.client_order_id();
+        let is_terminal = entry.is_terminal();
         restored.oms.register_order(entry)?;
+        if !is_terminal {
+            if let Some(cancel_at) = row.cancel_requested_at.as_deref() {
+                let parsed = DateTime::parse_from_rfc3339(cancel_at)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .map_err(|_| OmsRestoreError::CorruptOrder {
+                        client_order_id: row.client_order_id.clone(),
+                        field: "cancel_requested_at",
+                    })?;
+                restored.oms.request_cancel(&cid, parsed).map_err(|e| {
+                    OmsRestoreError::InconsistentOrder {
+                        client_order_id: row.client_order_id.clone(),
+                        detail: e.to_string(),
+                    }
+                })?;
+            }
+            if let Some(replace_qty_str) = row.pending_replace_qty.as_deref() {
+                let dec: Decimal =
+                    replace_qty_str
+                        .parse()
+                        .map_err(|_| OmsRestoreError::CorruptOrder {
+                            client_order_id: row.client_order_id.clone(),
+                            field: "pending_replace_qty",
+                        })?;
+                let qty = Quantity::try_new(dec).map_err(|_| OmsRestoreError::CorruptOrder {
+                    client_order_id: row.client_order_id.clone(),
+                    field: "pending_replace_qty",
+                })?;
+                restored.oms.request_replace(&cid, qty).map_err(|e| {
+                    OmsRestoreError::InconsistentOrder {
+                        client_order_id: row.client_order_id.clone(),
+                        detail: e.to_string(),
+                    }
+                })?;
+            }
+        }
     }
     Ok(restored)
 }

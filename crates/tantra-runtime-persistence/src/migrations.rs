@@ -237,6 +237,12 @@ const POSTGRES_MIGRATIONS: &[EmbeddedMigration] = &[
         up: include_str!("../migrations/postgres/030_session_lease_and_rate_limits.up.sql"),
         down: include_str!("../migrations/postgres/030_session_lease_and_rate_limits.down.sql"),
     },
+    EmbeddedMigration {
+        version: 31,
+        name: "031_oms_pending_flags",
+        up: include_str!("../migrations/postgres/031_oms_pending_flags.up.sql"),
+        down: include_str!("../migrations/postgres/031_oms_pending_flags.down.sql"),
+    },
 ];
 
 /// SQLite migration set. Versions and names are identical to the PostgreSQL set (asserted by
@@ -421,6 +427,12 @@ const SQLITE_MIGRATIONS: &[EmbeddedMigration] = &[
         name: "030_session_lease_and_rate_limits",
         up: include_str!("../migrations/sqlite/030_session_lease_and_rate_limits.up.sql"),
         down: include_str!("../migrations/sqlite/030_session_lease_and_rate_limits.down.sql"),
+    },
+    EmbeddedMigration {
+        version: 31,
+        name: "031_oms_pending_flags",
+        up: include_str!("../migrations/sqlite/031_oms_pending_flags.up.sql"),
+        down: include_str!("../migrations/sqlite/031_oms_pending_flags.down.sql"),
     },
 ];
 

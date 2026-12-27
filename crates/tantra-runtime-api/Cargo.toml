@@ -50,3 +50,8 @@ required-features = ["client"]
 name = "client_backtests"
 path = "tests/client_backtests.rs"
 required-features = ["client-blocking"]
+
+[[test]]
+name = "egress_builder"
+path = "tests/egress_builder.rs"
+required-features = ["client-blocking"]

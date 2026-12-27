@@ -123,8 +123,8 @@ pub use routes::{
     post_close_positions, post_orders, post_strategies, post_sweeps, post_verify_strategy,
 };
 pub use state::{
-    AppState, DownloadedBars, LoopSessionStore, MAX_BARS_PER_SERIES, MAX_DOWNLOADED_SERIES,
-    OverlayBarReader,
+    AppState, DownloadedBars, LiveHealth, LoopSessionStore, MAX_BARS_PER_SERIES,
+    MAX_DOWNLOADED_SERIES, OverlayBarReader,
 };
 pub use strategy_loop::RuntimeStrategyLoopPort;
 pub use streams::get_backtest_events;

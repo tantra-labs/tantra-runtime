@@ -255,3 +255,32 @@ async fn restored_seed_carries_the_stored_algo_id() {
     assert_eq!(seeds.len(), 1);
     assert_eq!(seeds[0].algo_id, "ALGO-1");
 }
+
+#[tokio::test]
+async fn pending_cancel_and_replace_flags_survive_restart() {
+    let db = setup().await;
+    place(&db, 20, 100, "B20", &[("B20:25", 25, "2850")], 3_000).await;
+    place(&db, 21, 50, "B21", &[], 0).await;
+
+    let orders = OrderStore::new(&db);
+    let cid_20 = Uuid::from_u128(20).to_string();
+    orders
+        .set_cancel_requested(&cid_20, Some(ts(3_100)), ts(3_100))
+        .await
+        .expect("set cancel_requested");
+    orders
+        .set_pending_replace_qty(&cid_20, Some(Quantity::from_u64(80)), ts(3_200))
+        .await
+        .expect("set pending_replace_qty");
+
+    let restored = restore_oms(&db, ts(10_000), 16).await.expect("restore");
+    let c20 = ClientOrderId::from_uuid(Uuid::from_u128(20));
+    let c21 = ClientOrderId::from_uuid(Uuid::from_u128(21));
+    assert!(restored.oms.is_cancel_requested(&c20));
+    assert_eq!(
+        restored.oms.pending_replace_quantity(&c20),
+        Some(Quantity::from_u64(80))
+    );
+    assert!(!restored.oms.is_cancel_requested(&c21));
+    assert_eq!(restored.oms.pending_replace_quantity(&c21), None);
+}

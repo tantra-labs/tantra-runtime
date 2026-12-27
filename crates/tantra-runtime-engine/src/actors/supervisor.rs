@@ -335,7 +335,39 @@ struct SlotState {
 struct Shared {
     restarts: [AtomicUsize; 5],
     failed: [AtomicBool; 5],
+    present: [AtomicBool; 5],
+    alive: [AtomicBool; 5],
+    ready: [AtomicBool; 5],
     strategy: AtomicU8,
+}
+
+/// Health snapshot of a single supervised actor (gap 0074).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActorHealth {
+    /// Canonical actor name (`market_data`, `strategy`, `position_sizing`, `risk`, `execution`).
+    pub name: &'static str,
+    /// Whether the actor is currently alive.
+    pub alive: bool,
+    /// Whether the actor has reported ready.
+    pub ready: bool,
+    /// Whether the supervisor gave up restarting this actor.
+    pub failed: bool,
+    /// Number of restarts since spawn.
+    pub restarts: usize,
+}
+
+/// Per-actor health snapshot for a [`Supervisor`] (gap 0074).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupervisorHealth {
+    /// Health of each configured actor in the supervision tree.
+    pub actors: Vec<ActorHealth>,
+}
+
+impl SupervisorHealth {
+    /// Returns `true` when every configured actor is alive, ready, and not failed.
+    pub fn is_healthy(&self) -> bool {
+        self.actors.iter().all(|a| a.alive && a.ready && !a.failed)
+    }
 }
 
 fn encode_strategy(s: &RestartStrategy) -> u8 {
@@ -364,6 +396,9 @@ impl Monitor {
         shared: Arc<Shared>,
         risk: SharedRiskEngine,
     ) -> Self {
+        for slot in &slots {
+            shared.present[slot.kind().index()].store(true, Ordering::Relaxed);
+        }
         let state = slots
             .iter()
             .map(|_| SlotState {
@@ -395,6 +430,9 @@ impl Monitor {
         st.abort = Some(handle.abort_handle());
         st.alive = true;
         st.ready = ready.is_none();
+        let kind_idx = self.slots[idx].kind().index();
+        self.shared.alive[kind_idx].store(true, Ordering::Relaxed);
+        self.shared.ready[kind_idx].store(st.ready, Ordering::Relaxed);
         let generation = st.generation;
         if let Some(ready) = ready {
             self.join.spawn(async move {
@@ -469,11 +507,15 @@ impl Monitor {
     }
 
     fn abort_all(&mut self) {
-        for st in &mut self.state {
+        for (idx, st) in self.state.iter_mut().enumerate() {
             if let Some(a) = st.abort.take() {
                 a.abort();
             }
             st.alive = false;
+            st.ready = false;
+            let kind_idx = self.slots[idx].kind().index();
+            self.shared.alive[kind_idx].store(false, Ordering::Relaxed);
+            self.shared.ready[kind_idx].store(false, Ordering::Relaxed);
         }
         self.join.abort_all();
     }
@@ -489,6 +531,10 @@ impl Monitor {
                     return; // stale: aborted by AllForOne / replaced
                 }
                 self.state[idx].alive = false;
+                self.state[idx].ready = false;
+                let kind_idx = self.slots[idx].kind().index();
+                self.shared.alive[kind_idx].store(false, Ordering::Relaxed);
+                self.shared.ready[kind_idx].store(false, Ordering::Relaxed);
                 let name = self.slots[idx].kind().name();
                 match result {
                     Ok(
@@ -520,6 +566,8 @@ impl Monitor {
                 let st = &mut self.state[idx];
                 if st.generation == generation && st.alive {
                     st.ready = true;
+                    let kind_idx = self.slots[idx].kind().index();
+                    self.shared.ready[kind_idx].store(true, Ordering::Relaxed);
                     self.maybe_resume();
                 }
             }
@@ -584,6 +632,10 @@ impl Monitor {
                 }
                 st.generation += 1; // its abort event is now stale
                 st.alive = false;
+                st.ready = false;
+                let other_idx = self.slots[other].kind().index();
+                self.shared.alive[other_idx].store(false, Ordering::Relaxed);
+                self.shared.ready[other_idx].store(false, Ordering::Relaxed);
                 self.slots[other].detach();
                 self.schedule_restart(other, failures);
             }
@@ -1073,6 +1125,9 @@ impl Supervisor {
         let shared = Arc::new(Shared {
             restarts: Default::default(),
             failed: Default::default(),
+            present: Default::default(),
+            alive: Default::default(),
+            ready: Default::default(),
             strategy: AtomicU8::new(encode_strategy(&config.restart_strategy)),
         });
         let monitor = Monitor::new(
@@ -1202,5 +1257,24 @@ impl Supervisor {
         ActorKind::from_name(actor_name)
             .map(|k| self.shared.restarts[k.index()].load(Ordering::Relaxed))
             .unwrap_or(0)
+    }
+
+    /// Snapshot per-actor health across the supervision tree (gap 0074).
+    pub fn health(&self) -> SupervisorHealth {
+        let actors = ActorKind::ALL
+            .into_iter()
+            .filter(|k| self.shared.present[k.index()].load(Ordering::Relaxed))
+            .map(|k| {
+                let i = k.index();
+                ActorHealth {
+                    name: k.name(),
+                    alive: self.shared.alive[i].load(Ordering::Relaxed),
+                    ready: self.shared.ready[i].load(Ordering::Relaxed),
+                    failed: self.shared.failed[i].load(Ordering::Relaxed),
+                    restarts: self.shared.restarts[i].load(Ordering::Relaxed),
+                }
+            })
+            .collect();
+        SupervisorHealth { actors }
     }
 }

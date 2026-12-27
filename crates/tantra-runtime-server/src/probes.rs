@@ -44,6 +44,24 @@ pub(crate) async fn get_readyz(State(state): State<Arc<AppState>>) -> Response {
         ready &= ok;
         checks.insert("lakehouse".into(), status(ok));
     }
+    if let Some(lh) = state.live_health() {
+        let h = lh.read().await;
+        let sup_ok = h.supervisor_healthy;
+        ready &= sup_ok;
+        checks.insert("live_execution".into(), status(sup_ok));
+        if let (Some(lag), Some(max)) = (h.feed_lag_ms, h.max_feed_lag_ms) {
+            let lag_ok = lag <= max;
+            ready &= lag_ok;
+            checks.insert("feed_lag".into(), status(lag_ok));
+        }
+    }
+    let sess = state.current_session_status().await;
+    if state.session_gateway.is_some() || sess.state != "inactive" || sess.active || !sess.egress_ok
+    {
+        let session_ok = sess.active && sess.egress_ok;
+        ready &= session_ok;
+        checks.insert("broker_session".into(), status(session_ok));
+    }
     let draining = state.is_draining();
     checks.insert(
         "draining".into(),
