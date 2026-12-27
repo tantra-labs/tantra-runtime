@@ -6858,6 +6858,17 @@
                     ],
                     "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
                   },
+                  "partial_ladder": {
+                    "description": "Optional partial entry/exit scaling ladder (`E1/E2` + `3R/5R/7R`).",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/PartialLadderSpec"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "partial_r": {
                     "description": "Partial target R for `PartialAndTrail` mode (default `2`).",
                     "type": [
@@ -6921,6 +6932,17 @@
                     "description": "Inclusive study start date (`YYYY-MM-DD`).",
                     "type": "string"
                   },
+                  "stop_invalidation_mode": {
+                    "description": "Optional stop invalidation mode override (used by `SweepShield` stop policy).",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/StopInvalidationMode"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "stop_policy_mode": {
                     "description": "Stop/exit management policy mode.",
                     "default": "outer_atr_buffer",
@@ -6931,8 +6953,17 @@
                     ]
                   },
                   "strategy_id": {
-                    "description": "Registered strategy identifier (`\"elephant_edge_v3\"`, `\"elephant_edge\"`, `\"orb_15\"`, `\"orb15\"`).",
+                    "description": "Registered strategy identifier (`\"elephant_edge_v3\"`, `\"elephant_edge\"`, `\"mammoth_footprint\"`, `\"orb_15\"`, `\"orb15\"`).",
                     "type": "string"
+                  },
+                  "sweep_probation_bars": {
+                    "description": "Optional probation bars for `SweepShield` mild-poke invalidation (defaults to `1`).",
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "uint8",
+                    "minimum": 0.0
                   },
                   "target_r": {
                     "description": "Primary reward target R multiple (`>= 1`, default `3`).",
@@ -14211,6 +14242,13 @@
             "enum": [
               "orb_breakout"
             ]
+          },
+          {
+            "description": "Mammoth-Footprint 4-pattern candle classifier (`CandlePatternClassifier`).",
+            "type": "string",
+            "enum": [
+              "mammoth_footprint"
+            ]
           }
         ]
       },
@@ -14490,6 +14528,13 @@
             "type": "string",
             "enum": [
               "time_stop"
+            ]
+          },
+          {
+            "description": "Mammoth-Footprint underlying-close sweep shield with 1-bar probation & `E1/E2` + `3R/5R/7R` scaling.",
+            "type": "string",
+            "enum": [
+              "sweep_shield"
             ]
           }
         ]
@@ -16396,6 +16441,57 @@
             "type": "string"
           }
         }
+      },
+      "PartialLadderSpec": {
+        "description": "Multi-tranche entry and exit ladder specification.",
+        "type": "object",
+        "required": [
+          "entry_tranches",
+          "exit_tranches"
+        ],
+        "properties": {
+          "entry_tranches": {
+            "description": "Entry tranches (sum of `allocation_fraction` <= 1).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/PartialTranche"
+            }
+          },
+          "exit_tranches": {
+            "description": "Exit tranches (sum of `allocation_fraction` <= 1, `r_multiple` strictly increasing).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/PartialTranche"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PartialTranche": {
+        "description": "A single entry or exit tranche in a partial execution ladder.",
+        "type": "object",
+        "required": [
+          "allocation_fraction",
+          "label"
+        ],
+        "properties": {
+          "allocation_fraction": {
+            "description": "Fraction of total position allocated to this tranche, in `(0, 1]`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable tranche label (e.g. `\"E1\"`, `\"T1\"`).",
+            "type": "string"
+          },
+          "r_multiple": {
+            "description": "Optional target R-multiple (strictly positive when present).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "PatchChatThreadRequest": {
         "title": "PatchChatThreadRequest",
@@ -20275,6 +20371,66 @@
           }
         }
       },
+      "StopInvalidationMode": {
+        "description": "How a stop-loss level is evaluated for invalidation.",
+        "oneOf": [
+          {
+            "description": "Stop triggers immediately when price touches the stop level.",
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "touch"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Stop triggers only on bar close beyond the stop level.",
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "close"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "description": "Stop is shielded against intrabar sweeps for `probation_bars` bars.",
+            "type": "object",
+            "required": [
+              "mode",
+              "probation_bars"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "sweep_shield"
+                ]
+              },
+              "probation_bars": {
+                "description": "Number of probation bars (must be >= 1).",
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0.0
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
       "StopKindDto": {
         "description": "Kind of stop or target line.",
         "oneOf": [
@@ -20566,6 +20722,17 @@
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
+          "partial_ladder": {
+            "description": "Optional partial entry/exit scaling ladder (`E1/E2` + `3R/5R/7R`).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PartialLadderSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "partial_r": {
             "description": "Partial target R for `PartialAndTrail` mode (default `2`).",
             "type": [
@@ -20629,6 +20796,17 @@
             "description": "Inclusive study start date (`YYYY-MM-DD`).",
             "type": "string"
           },
+          "stop_invalidation_mode": {
+            "description": "Optional stop invalidation mode override (used by `SweepShield` stop policy).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StopInvalidationMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stop_policy_mode": {
             "description": "Stop/exit management policy mode.",
             "default": "outer_atr_buffer",
@@ -20639,8 +20817,17 @@
             ]
           },
           "strategy_id": {
-            "description": "Registered strategy identifier (`\"elephant_edge_v3\"`, `\"elephant_edge\"`, `\"orb_15\"`, `\"orb15\"`).",
+            "description": "Registered strategy identifier (`\"elephant_edge_v3\"`, `\"elephant_edge\"`, `\"mammoth_footprint\"`, `\"orb_15\"`, `\"orb15\"`).",
             "type": "string"
+          },
+          "sweep_probation_bars": {
+            "description": "Optional probation bars for `SweepShield` mild-poke invalidation (defaults to `1`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint8",
+            "minimum": 0.0
           },
           "target_r": {
             "description": "Primary reward target R multiple (`>= 1`, default `3`).",

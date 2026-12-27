@@ -447,6 +447,8 @@ pub enum LoopEntryTriggerMode {
     RejectionWick,
     /// Opening range breakout (`OrbBreakoutEntryFilter`).
     OrbBreakout,
+    /// Mammoth-Footprint 4-pattern candle classifier (`CandlePatternClassifier`).
+    MammothFootprint,
 }
 
 /// Stop-loss and trade exit management mode.
@@ -468,6 +470,8 @@ pub enum LoopStopPolicyMode {
     PartialAndTrail,
     /// Exit after `time_stop_bars` elapsed if neither SL nor target hit.
     TimeStop,
+    /// Mammoth-Footprint underlying-close sweep shield with 1-bar probation & `E1/E2` + `3R/5R/7R` scaling.
+    SweepShield,
 }
 
 /// Target derivative expiry / holding horizon for hedge synthesis.
@@ -806,7 +810,7 @@ pub struct SweepKpiDeltaDto {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StrategyLoopRequest {
-    /// Registered strategy identifier (`"elephant_edge_v3"`, `"elephant_edge"`, `"orb_15"`, `"orb15"`).
+    /// Registered strategy identifier (`"elephant_edge_v3"`, `"elephant_edge"`, `"mammoth_footprint"`, `"orb_15"`, `"orb15"`).
     pub strategy_id: String,
     /// Canonical `EXCHANGE:SYMBOL` or `SYMBOL.EXCHANGE` instrument ID.
     pub instrument_id: String,
@@ -891,6 +895,15 @@ pub struct StrategyLoopRequest {
     /// Use past/live option-chain OI-wall & PCR/ΔOI filters when chain data exists (defaults to `true`; auto-skips on instruments without an option chain).
     #[serde(default = "default_true")]
     pub use_option_chain: bool,
+    /// Optional stop invalidation mode override (used by `SweepShield` stop policy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_invalidation_mode: Option<tantra_core::StopInvalidationMode>,
+    /// Optional partial entry/exit scaling ladder (`E1/E2` + `3R/5R/7R`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_ladder: Option<tantra_core::PartialLadderSpec>,
+    /// Optional probation bars for `SweepShield` mild-poke invalidation (defaults to `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_probation_bars: Option<u8>,
 }
 
 /// Response for `POST /api/v2/studies/strategy-loop/evaluate`.

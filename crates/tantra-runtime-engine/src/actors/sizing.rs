@@ -14,7 +14,7 @@ use tracing::{info, warn};
 
 use tantra_core::ports::{PortError, PositionSizer};
 use tantra_core::sizing::{PositionSizingRequest, PositionSizingResult, SizingMethod};
-use tantra_core::{PositionSide, Price, Quantity};
+use tantra_core::{OrderRequest, OrderType, PositionSide, Price, Quantity, TimeInForce};
 use tantra_ledger::sizing::{Portfolio, evaluate_risk_budget};
 
 use crate::actors::messages::{ActorStatus, PositionSizingMsg, RiskMsg};
@@ -151,6 +151,100 @@ impl PositionSizingActor {
                     };
                     if let Err(e) = self.risk_tx.send(risk_cmd).await {
                         warn!("Failed to forward sized order to RiskActor: {e}");
+                        if let Some(ref m) = self.metrics {
+                            m.record_actor_error("position_sizing", "risk_channel_closed");
+                        }
+                    }
+                }
+                PositionSizingMsg::SizeIntent {
+                    intent,
+                    algo_id,
+                    client_order_id,
+                    product,
+                    now,
+                    reply_to,
+                } => {
+                    let budget = evaluate_risk_budget(&self.portfolio, self.risk_pct);
+                    let entry_price = intent.entry_price.unwrap_or_else(|| {
+                        Price::try_new(dec!(100.00)).expect("valid default entry price")
+                    });
+
+                    let mut quantity = match self.sizer.calculate_size_for_intent(
+                        &intent,
+                        entry_price,
+                        budget.equity,
+                        budget,
+                        self.sizing_method.clone(),
+                    ) {
+                        Ok(result) => {
+                            let base_qty = result.quantity;
+                            if let Some(ref ladder) = intent.partial_ladder
+                                && let Some(e1) = ladder.entry_tranches.first()
+                            {
+                                if base_qty.value() > Decimal::ZERO {
+                                    let scaled = (base_qty.value() * e1.allocation_fraction)
+                                        .floor()
+                                        .max(Decimal::ONE);
+                                    Quantity::try_new(scaled)
+                                        .unwrap_or_else(|_| Quantity::from_u64(1))
+                                } else {
+                                    Quantity::from_u64(1)
+                                }
+                            } else if base_qty.value() > Decimal::ZERO {
+                                base_qty
+                            } else {
+                                warn!(
+                                    algo_id = %algo_id,
+                                    instrument = %intent.instrument,
+                                    reason = ?result.reason,
+                                    "Dynamic intent sizing returned zero quantity; keeping minimal lot"
+                                );
+                                Quantity::from_u64(1)
+                            }
+                        }
+                        Err(e) => {
+                            warn!(
+                                error = %e,
+                                "Dynamic intent sizing calculation failed; falling back to minimal lot"
+                            );
+                            if let Some(ref m) = self.metrics {
+                                m.record_actor_error("position_sizing", "calculation_failed");
+                            }
+                            Quantity::from_u64(1)
+                        }
+                    };
+
+                    if quantity.value() <= Decimal::ZERO {
+                        quantity = Quantity::from_u64(1);
+                    }
+
+                    let order_type = match intent.entry_price {
+                        Some(p) => OrderType::Limit(p),
+                        None => OrderType::Market,
+                    };
+
+                    let request = OrderRequest {
+                        product,
+                        client_order_id,
+                        client_id: None,
+                        correlation_id: None,
+                        algo_id,
+                        instrument: intent.instrument.clone(),
+                        side: intent.side,
+                        order_type,
+                        quantity,
+                        tif: TimeInForce::Day,
+                        tag: None,
+                        trace_context: None,
+                    };
+
+                    let risk_cmd = RiskMsg::EvaluateOrder {
+                        request,
+                        now,
+                        reply_to,
+                    };
+                    if let Err(e) = self.risk_tx.send(risk_cmd).await {
+                        warn!("Failed to forward sized intent order to RiskActor: {e}");
                         if let Some(ref m) = self.metrics {
                             m.record_actor_error("position_sizing", "risk_channel_closed");
                         }

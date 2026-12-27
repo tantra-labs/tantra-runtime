@@ -439,8 +439,24 @@ pub(crate) async fn post_evaluate(
         option_chain_filter,
     };
 
-    let stop_policy = OuterBufferStopPolicy::new(params.stop_mode)
-        .with_non_overlapping(pipeline.canonical_strategy_id == "elephant_edge_v3");
+    let stop_policy: Box<dyn StopExitPolicy> =
+        if req.stop_policy_mode == LoopStopPolicyMode::SweepShield {
+            Box::new(build_sweep_shield_policy(
+                &req,
+                params.sl_buffer_atr,
+                matches!(
+                    pipeline.canonical_strategy_id,
+                    "elephant_edge_v3" | "mammoth_footprint"
+                ),
+            ))
+        } else {
+            Box::new(
+                OuterBufferStopPolicy::new(params.stop_mode).with_non_overlapping(matches!(
+                    pipeline.canonical_strategy_id,
+                    "elephant_edge_v3" | "mammoth_footprint"
+                )),
+            )
+        };
     let hedge_policy = HedgeSynthesizer;
 
     let computed = state
@@ -451,7 +467,7 @@ pub(crate) async fn post_evaluate(
                 &calendar,
                 pipeline.zone_extractor.as_ref(),
                 pipeline.entry_filter.as_ref(),
-                &stop_policy,
+                stop_policy.as_ref(),
                 &hedge_policy,
             )?;
             let cmp = StrategyLoopKernel::compare_stop_policies(

@@ -70,6 +70,23 @@ pub enum PositionSizingMsg {
         /// Channel returning broker acknowledgement or pre-trade refusal
         reply_to: oneshot::Sender<Result<OrderAck, BrokerError>>,
     },
+    /// Ingest a rich `PositionIntent` from strategy, compute dynamic position sizing
+    /// (including `E1` tranche scaling when `partial_ladder` is present), and forward
+    /// the sized `OrderRequest` to `RiskActor`.
+    SizeIntent {
+        /// Rich position intent with stop invalidation and partial ladder specs
+        intent: Box<tantra_core::PositionIntent>,
+        /// Exchange-registered algo ID
+        algo_id: tantra_core::AlgoId,
+        /// Client order ID for idempotency
+        client_order_id: tantra_core::ClientOrderId,
+        /// Product type
+        product: tantra_core::Product,
+        /// Evaluation timestamp
+        now: DateTime<Utc>,
+        /// Channel returning broker acknowledgement or pre-trade refusal
+        reply_to: oneshot::Sender<Result<OrderAck, BrokerError>>,
+    },
     /// Update the current instantaneous portfolio state for risk budget evaluation.
     UpdatePortfolio(tantra_ledger::sizing::Portfolio),
     /// Set dynamic position sizing method.

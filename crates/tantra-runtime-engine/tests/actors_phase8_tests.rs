@@ -183,6 +183,113 @@ async fn test_phase8_position_sizing_actor_chaining() {
     assert_eq!(status, ActorStatus::Stopped);
 }
 
+#[tokio::test]
+async fn test_phase8_position_sizing_actor_size_intent_with_sweep_shield_and_ladder() {
+    let (sizing_tx, sizing_rx) = mpsc::channel(100);
+    let (risk_tx, mut risk_rx) = mpsc::channel(100);
+
+    let portfolio = Portfolio::new(PortfolioState::new(Currency::Inr));
+    let sizing_actor = PositionSizingActor::new(sizing_rx, risk_tx, portfolio).with_sizing_method(
+        SizingMethod::FixedFractional {
+            risk_pct: dec!(0.02),
+        },
+    );
+
+    let sizing_handle = tokio::spawn(async move { sizing_actor.run().await });
+
+    let ladder = tantra_core::PartialLadderSpec {
+        entry_tranches: vec![
+            tantra_core::PartialTranche {
+                label: "E1".to_string(),
+                allocation_fraction: dec!(0.50),
+                r_multiple: None,
+            },
+            tantra_core::PartialTranche {
+                label: "E2".to_string(),
+                allocation_fraction: dec!(0.50),
+                r_multiple: None,
+            },
+        ],
+        exit_tranches: vec![
+            tantra_core::PartialTranche {
+                label: "3R".to_string(),
+                allocation_fraction: dec!(0.30),
+                r_multiple: Some(dec!(3)),
+            },
+            tantra_core::PartialTranche {
+                label: "5R".to_string(),
+                allocation_fraction: dec!(0.40),
+                r_multiple: Some(dec!(5)),
+            },
+            tantra_core::PartialTranche {
+                label: "7R".to_string(),
+                allocation_fraction: dec!(0.30),
+                r_multiple: Some(dec!(7)),
+            },
+        ],
+    };
+
+    let intent = tantra_core::PositionIntent {
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
+        side: OrderSide::Buy,
+        entry_price: Some(Price::try_new(dec!(2500.00)).unwrap()),
+        stop_loss: Some(Price::try_new(dec!(2450.00)).unwrap()),
+        stop_invalidation: Some(tantra_core::StopInvalidationMode::SweepShield {
+            probation_bars: 1,
+        }),
+        partial_ladder: Some(ladder),
+        quantity: Quantity::from_u64(10),
+        risk_cap: tantra_core::Money::inr(dec!(2000.00)),
+        max_fraction: dec!(0.10),
+        stop_edge: Some(tantra_core::StopEdgeKind::ZoneOppositeEdge),
+    };
+
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    sizing_tx
+        .send(PositionSizingMsg::SizeIntent {
+            intent: Box::new(intent),
+            algo_id: "mammoth_footprint_algo".into(),
+            client_order_id: Uuid::from_u128(201).into(),
+            product: tantra_core::Product::Delivery,
+            now: Utc::now(),
+            reply_to: reply_tx,
+        })
+        .await
+        .expect("Send SizeIntent");
+
+    let received_risk_msg = risk_rx.recv().await.expect("RiskActor receives message");
+    match received_risk_msg {
+        RiskMsg::EvaluateOrder {
+            request,
+            reply_to,
+            now: _,
+        } => {
+            assert_eq!(request.instrument.symbol(), "RELIANCE");
+            assert_eq!(request.algo_id.as_str(), "mammoth_footprint_algo");
+            assert_eq!(request.side, OrderSide::Buy);
+            assert!(request.quantity.value() >= Decimal::ONE);
+            let _ = reply_to.send(Ok(OrderAck {
+                order_id: "ACK-INTENT-1".to_string(),
+                client_order_id: request.client_order_id,
+                client_id: request.client_id,
+                correlation_id: request.correlation_id,
+                timestamp: Utc::now(),
+                exchange_order_id: None,
+                status: OrderStatus::New,
+                trace_context: None,
+            }));
+        }
+        _ => panic!("Expected EvaluateOrder in RiskActor"),
+    }
+
+    let sizing_result = reply_rx.await.expect("SizeIntent reply received");
+    assert!(sizing_result.is_ok());
+
+    sizing_tx.send(PositionSizingMsg::Shutdown).await.unwrap();
+    let status = sizing_handle.await.unwrap();
+    assert_eq!(status, ActorStatus::Stopped);
+}
+
 struct MockPythonEngine {
     should_timeout: bool,
 }

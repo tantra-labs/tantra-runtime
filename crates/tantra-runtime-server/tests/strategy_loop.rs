@@ -859,3 +859,47 @@ async fn elephant_edge_v4_works_on_instruments_without_option_chain() {
     assert_eq!(data["pipeline"]["zone_extractor_id"], "elephant_footprint");
     assert_eq!(data["hedge"]["chain_status"], "theoretical_model");
 }
+
+#[tokio::test]
+async fn mammoth_footprint_with_sweep_shield_evaluates_cleanly() {
+    let today = Utc::now().date_naive();
+    let start = today - Duration::days(200);
+    let state = build_state(false, start);
+    let app = api_router_with(state);
+
+    let (status, _, body) = post_v2(
+        &app,
+        "/api/v2/studies/strategy-loop/evaluate",
+        json!({
+            "strategy_id": "mammoth_footprint",
+            "instrument_id": "NSE:RELIANCE",
+            "asset_class": "equity",
+            "timeframe": "1d",
+            "start_date": start.format("%Y-%m-%d").to_string(),
+            "end_date": today.format("%Y-%m-%d").to_string(),
+            "entry_trigger_mode": "mammoth_footprint",
+            "stop_policy_mode": "sweep_shield",
+            "sweep_probation_bars": 1,
+            "sl_buffer_atr": "0.25",
+            "target_r": "3.00"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["pipeline"]["strategy_id"], "mammoth_footprint");
+    assert_eq!(
+        data["pipeline"]["zone_extractor_id"],
+        "separated_zone_builder"
+    );
+    assert_eq!(
+        data["pipeline"]["entry_filter_id"],
+        "candle_pattern_classifier"
+    );
+    assert_eq!(
+        data["pipeline"]["stop_policy_id"],
+        "sweep_shield_opposite_edge"
+    );
+    let bars = data["bars"].as_array().unwrap();
+    assert_scene_bounds(&data["scene"], bars.len());
+}

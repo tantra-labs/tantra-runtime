@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use tantra_core::rust_decimal::Decimal;
 use tantra_market_compute::finance::studies::SpreadCostConfig;
 use tantra_market_compute::finance::studies::pipeline::{
-    ElephantClub1mExtractor, ElephantFootprintExtractor, ElephantFootprintSignalFilter,
-    ElephantZonesExtractor, EntrySignal, EntrySignalPrimitive, IndicatorPrimitive, IndicatorSpec,
-    Orb15Extractor, OrbBreakoutEntryFilter, OuterBufferStopPolicy, PenetrationDistribution,
-    RejectionWickFilter, SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
+    CandlePatternClassifier, ElephantClub1mExtractor, ElephantFootprintExtractor,
+    ElephantFootprintSignalFilter, ElephantZonesExtractor, EntrySignal, EntrySignalPrimitive,
+    IndicatorPrimitive, IndicatorSpec, Orb15Extractor, OrbBreakoutEntryFilter,
+    OuterBufferStopPolicy, PenetrationDistribution, RejectionWickFilter, SeparatedZoneBuilder,
+    SessionPreset as DomainSessionPreset, SignalDirection, SimulatedTrade,
     StandardIndicatorEvaluator, StopComparisonRow, StopPolicyMode, StrategyKpis, StudyBar,
-    ZoneExtractionOutput, ZoneExtractor, ZoneTouchEntryFilter,
+    SweepShieldStopPolicy, ZoneExtractionOutput, ZoneExtractor, ZoneTouchEntryFilter,
 };
 use tantra_runtime_api::{
     ChartPointDto, ChartSeriesDto, ErrorDetail, HedgeLegSideDto, HedgeLevelOverlayDto,
@@ -153,6 +154,12 @@ pub fn build_strategy_pipeline_with_options(
                     ),
                     Box::new(OrbBreakoutEntryFilter),
                 ),
+                LoopEntryTriggerMode::MammothFootprint => (
+                    Box::new(
+                        ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
+                    ),
+                    Box::new(CandlePatternClassifier::default()),
+                ),
                 LoopEntryTriggerMode::Auto => (
                     Box::new(
                         ElephantFootprintExtractor::default().with_sl_buffer_atr(sl_buffer_atr),
@@ -184,6 +191,9 @@ pub fn build_strategy_pipeline_with_options(
                 LoopEntryTriggerMode::ZoneTouchClose => Box::new(ZoneTouchEntryFilter),
                 LoopEntryTriggerMode::RejectionWick => Box::new(RejectionWickFilter::default()),
                 LoopEntryTriggerMode::OrbBreakout => Box::new(OrbBreakoutEntryFilter),
+                LoopEntryTriggerMode::MammothFootprint => {
+                    Box::new(CandlePatternClassifier::default())
+                }
                 LoopEntryTriggerMode::Auto => Box::new(build_footprint_filter(filter_overrides)),
             };
             Ok(StrategyPipeline {
@@ -197,6 +207,9 @@ pub fn build_strategy_pipeline_with_options(
             let entry_filter: Box<dyn EntrySignalPrimitive> = match entry_mode {
                 LoopEntryTriggerMode::ZoneTouchClose => Box::new(ZoneTouchEntryFilter),
                 LoopEntryTriggerMode::RejectionWick => Box::new(RejectionWickFilter::default()),
+                LoopEntryTriggerMode::MammothFootprint => {
+                    Box::new(CandlePatternClassifier::default())
+                }
                 LoopEntryTriggerMode::Auto | LoopEntryTriggerMode::OrbBreakout => {
                     Box::new(OrbBreakoutEntryFilter)
                 }
@@ -211,11 +224,27 @@ pub fn build_strategy_pipeline_with_options(
                 default_session_preset: default_preset,
             })
         }
+        "mammoth_footprint" | "mammoth" => {
+            let entry_filter: Box<dyn EntrySignalPrimitive> = match entry_mode {
+                LoopEntryTriggerMode::ZoneTouchClose => Box::new(ZoneTouchEntryFilter),
+                LoopEntryTriggerMode::RejectionWick => Box::new(RejectionWickFilter::default()),
+                LoopEntryTriggerMode::OrbBreakout => Box::new(OrbBreakoutEntryFilter),
+                LoopEntryTriggerMode::Auto | LoopEntryTriggerMode::MammothFootprint => {
+                    Box::new(CandlePatternClassifier::default())
+                }
+            };
+            Ok(StrategyPipeline {
+                canonical_strategy_id: "mammoth_footprint",
+                zone_extractor: Box::new(SeparatedZoneBuilder::default()),
+                entry_filter,
+                default_session_preset: default_preset,
+            })
+        }
         _ => Err(invalid_field(
             "strategy_id",
             "unknown_strategy_id",
             format!(
-                "unsupported strategy_id {strategy_id:?}; expected \"elephant_edge_v3\" or \"orb_15\""
+                "unsupported strategy_id {strategy_id:?}; expected \"elephant_edge_v3\", \"mammoth_footprint\", or \"orb_15\""
             ),
         )),
     }
@@ -333,6 +362,9 @@ pub fn validate_loop_params(req: &StrategyLoopRequest) -> Result<ValidatedLoopPa
             }
             StopPolicyMode::TimeStop { bars: ts_bars }
         }
+        LoopStopPolicyMode::SweepShield => StopPolicyMode::OuterAtrBuffer {
+            buffer_atr: sl_buffer_atr,
+        },
     };
 
     let capital = req.capital.unwrap_or_else(|| Decimal::from(500_000));
@@ -382,6 +414,30 @@ pub fn validate_loop_params(req: &StrategyLoopRequest) -> Result<ValidatedLoopPa
         capital,
         max_chart_bars,
     })
+}
+
+/// Builds a [`SweepShieldStopPolicy`] from [`StrategyLoopRequest`] parameters.
+pub fn build_sweep_shield_policy(
+    req: &StrategyLoopRequest,
+    sl_buffer_atr: Decimal,
+    non_overlapping: bool,
+) -> SweepShieldStopPolicy {
+    let invalidation_mode = req.stop_invalidation_mode.unwrap_or_else(|| {
+        tantra_core::StopInvalidationMode::SweepShield {
+            probation_bars: req.sweep_probation_bars.unwrap_or(1),
+        }
+    });
+    let ladder = req
+        .partial_ladder
+        .clone()
+        .unwrap_or_else(SweepShieldStopPolicy::default_e1_e2_ladder);
+    SweepShieldStopPolicy {
+        invalidation_mode,
+        ladder,
+        buffer_atr: sl_buffer_atr,
+        non_overlapping,
+        ..SweepShieldStopPolicy::default()
+    }
 }
 pub fn map_kpis(k: &StrategyKpis) -> StrategyLoopKpisDto {
     StrategyLoopKpisDto {
