@@ -202,3 +202,18 @@ async fn preview_refuses_unmarked_shorts_and_unknown_portfolios() {
         json!("short_rebalance_unsupported")
     );
 }
+
+#[tokio::test]
+async fn preview_resolves_series_suffixed_holdings_against_bare_quotes() {
+    let (app, _dir) = app(vec![
+        held("AAA-EQ", PositionSide::Long, dec!(20), dec!(100)),
+        held("BBB-EQ", PositionSide::Long, dec!(5), dec!(40)),
+    ])
+    .await;
+    let (status, body) = post(&app, "/api/v2/portfolios/core/rebalance", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        dec_of(&body["data"]["total_equity_before_trades"]),
+        dec!(3400)
+    );
+}

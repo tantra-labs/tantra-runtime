@@ -167,17 +167,33 @@ pub(crate) async fn marks_for(
 }
 
 /// Live marks for the given instruments; instruments without a quote are absent.
+/// Falls back to stripping equity series suffixes (`-EQ`, `-BE`, `-BZ`, `-SM`)
+/// when the portfolio stores a suffixed symbol but the quote feed indexes the bare symbol.
 async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<InstrumentId, Decimal> {
     let mut marks = BTreeMap::new();
     for id in &ids {
-        match state.quotes.read_quote(id, None).await {
-            Ok(Some(quote)) => {
-                if let Some(mark) = quote.mark() {
-                    marks.insert(id.clone(), mark);
-                }
+        let mut mark_opt = match state.quotes.read_quote(id, None).await {
+            Ok(Some(quote)) => quote.mark(),
+            Ok(None) => None,
+            Err(err) => {
+                debug!(instrument = %id, error = %err, "no mark: quote read failed");
+                None
             }
-            Ok(None) => {}
-            Err(err) => debug!(instrument = %id, error = %err, "no mark: quote read failed"),
+        };
+        if mark_opt.is_none() {
+            let sym = id.symbol();
+            let stripped = ["-EQ", "-BE", "-BZ", "-SM"]
+                .iter()
+                .find_map(|suffix| sym.strip_suffix(suffix));
+            if let Some(bare) = stripped
+                && let Ok(alt) = InstrumentId::try_new(id.exchange(), bare)
+                && let Ok(Some(quote)) = state.quotes.read_quote(&alt, None).await
+            {
+                mark_opt = quote.mark();
+            }
+        }
+        if let Some(mark) = mark_opt {
+            marks.insert(id.clone(), mark);
         }
     }
     marks
