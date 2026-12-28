@@ -1,22 +1,31 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-12-25 · Branch: `main` · Full cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-12-28 · Branch: `main` · Cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
 
-## Latest batch: root plan 0027 step 18 (gap 0022 closed), 2026-12-25
+## In flight: root plan 0033 step 3 (canonical cash-equity ids)
 
-- `520b820`: `GET /metrics` (admin scope) serves the actor `MetricsCollector` (names now `tantra_*`) and the `tantra-exec` broker series; live execution reports into the served collector. `/readyz` reports `draining` and is 503 once shutdown starts; `serve_with_config` waits `drain_grace`, stops accepting and returns `TimedOut` after `drain_timeout` (`server.limits.drain_grace_ms`/`drain_timeout_ms`, `--drain-grace-ms`/`--drain-timeout-ms`). `tantra-runtime --log-format text|json` with `RUST_LOG`.
-- Run: `probes` (4), `drain_metrics` (5), `drain_config` (2), `route_registry` (6), `serve_config_precedence` (11), `runtime_binary` (3), `overload` (7), engine `actors_observability_audit_tests` (2); server clippy; `make prod`.
-- Remainder: gap 0074 (broker/feed/actor readiness, SSE streams end on drain, OTLP), with step 8.
-- Next: step 19, root plan [0029](../../docs/plans/0029-one-audit-sink.md) (one audit sink; auth audit file chained). Then steps 20 and 21; phase C full suites when the phase closes.
+- Interim: `marks_of_ids` retries a quote without the series suffix (`f82901c`) so index-universe
+  rebalances (`NSE:X-EQ`) price against bare quotes. `closes_for` + `SERIES_SUFFIXES` do the same for bars.
+- Step 3 (next): canonicalize at entry with `InstrumentId::canonical_listing` (stored portfolio
+  positions on load in `stored_document_for`, rebalance `universe`, `parse_projection_instrument` in
+  `market.rs`), then delete both interim retries. Exchange is never changed (`BSE:X-EQ` -> `BSE:X`).
+- The `tantra serve` on :8000 started before the latest `tantra` build: restart it after step 3.
 
-## Prior batches (2026-12-21 to 2026-12-24)
+## Open gaps (order: root plan 0027)
 
-Durable order state and claims (gaps 0065, 0066), reconciled fills (0063), PostgreSQL suite (0060, `scripts/test-postgres.sh`), plan 0018 phases A–E (durable idempotency, approvals, retention, operator state across replicas), synthetic OCO stops (0031), daily-loss limit (plan 0017, 0059), exact quotes and trades, trade journal fees (0058 d), gaps 0053/0036/0029. Closing records: `docs/gaps/README.md`.
+- Operator-blocked: `0053` item 3 (Dhan credentials/accounts/opening cash, watched live trial),
+  `0054` (risk reference data vs real NSE).
+- `0055` live broker path for Python `LiveContext`; `0074` OTLP export (config wired, crate not yet
+  in `Cargo.lock`); `0075` per-caller `AlgoId` + `dispatch.rs` body caps; `0064` limits across
+  replicas; `0067` yfinance bars stopgap (real source: tantra-data plan 0013, root step 37).
 
-## Older batches
+## Recently completed (git history)
 
-- Batches before 2026-12-21 (plan 0014, T7–T17 tracks, slice status, older follow-ups) were trimmed on 2026-12-24; full text: git history of this file before that date.
+- Root plan 0027 runtime work through step 8 code items (2026-12-27): live execution config +
+  holdings checks, `/readyz` live health, OMS pending flags restore (`031`), session lease (`030`,
+  `4e6f7a9`), alerts (`029`), trade plans, rebalance `execute: true`, one audit sink, single route
+  table + generated clients, metrics/drain. Closing records: `docs/gaps/README.md` used-number list.
 
 ## Do not regress
 
