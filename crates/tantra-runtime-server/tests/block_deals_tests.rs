@@ -110,7 +110,7 @@ async fn block_deals_route_serves_projection() {
     assert_eq!(status, StatusCode::OK);
     let deals = &body["data"]["deals"];
     assert_eq!(deals.as_array().unwrap().len(), 2);
-    assert_eq!(deals[0]["instrument"]["symbol"], "RELIANCE-EQ");
+    assert_eq!(deals[0]["instrument"]["symbol"], "RELIANCE");
     assert_eq!(deals[0]["side"], "buy");
     assert_eq!(deals[0]["category"], "block");
     assert_eq!(deals[0]["price"], "2500.5000");
@@ -128,8 +128,13 @@ async fn block_deals_route_filters_by_instrument() {
     assert_eq!(status, StatusCode::OK);
     let deals = &body["data"]["deals"];
     assert_eq!(deals.as_array().unwrap().len(), 1);
-    assert_eq!(deals[0]["instrument"]["symbol"], "RELIANCE-EQ");
+    assert_eq!(deals[0]["instrument"]["symbol"], "RELIANCE");
     assert_eq!(deals[0]["side"], "buy");
+
+    let state = AppState::from_reader(empty_reader()).with_block_deals(dir.path());
+    let (status, body) = call(state, "/api/v2/block-deals?instrument=RELIANCE.NSE").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["deals"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

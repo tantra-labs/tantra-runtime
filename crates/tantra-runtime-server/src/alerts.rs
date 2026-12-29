@@ -448,7 +448,9 @@ async fn resolve_rule_universes(
     now: DateTime<Utc>,
 ) -> Vec<(InstrumentId, Vec<String>)> {
     let mut map: BTreeMap<String, (InstrumentId, Vec<String>)> = BTreeMap::new();
+    // One key per listing whatever the source (watchlist `NSE:X-EQ`, holding `NSE:X`): plan 0033.
     let mut push_inst = |inst: InstrumentId, label: &str| {
+        let inst = inst.canonical_listing();
         let key = inst.to_string();
         let entry = map.entry(key).or_insert_with(|| (inst, Vec::new()));
         if !entry.1.iter().any(|l| l == label) {

@@ -217,3 +217,24 @@ async fn preview_resolves_series_suffixed_holdings_against_bare_quotes() {
         dec!(3400)
     );
 }
+
+#[tokio::test]
+async fn preview_prices_index_style_universe_against_bare_quotes() {
+    let (app, _dir) = app(vec![held(
+        "AAA-EQ",
+        PositionSide::Long,
+        dec!(20),
+        dec!(100),
+    )])
+    .await;
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({"universe": [
+            {"exchange": "NSE", "symbol": "AAA-EQ"},
+            {"exchange": "NSE", "symbol": "BBB-EQ"}
+        ]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

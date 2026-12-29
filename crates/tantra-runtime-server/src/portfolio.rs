@@ -136,7 +136,20 @@ async fn document_for(
     let Some(store) = state.portfolios.clone() else {
         return Err(no_store());
     };
-    store.get(user, portfolio_id).await.map_err(store_failure)
+    let mut doc = store.get(user, portfolio_id).await.map_err(store_failure)?;
+    canonicalize_positions(&mut doc);
+    Ok(doc)
+}
+
+/// Rewrites every held instrument to its series-free listing id (`NSE:X-EQ` -> `NSE:X`; the
+/// exchange is never changed) so positions match bars, quotes and the instrument listing.
+/// Trades and order history are left as recorded. See workspace plan 0033.
+fn canonicalize_positions(doc: &mut PortfolioDocument) {
+    for account in &mut doc.accounts {
+        for held in &mut account.positions {
+            held.position.instrument = held.position.instrument.canonical_listing();
+        }
+    }
 }
 
 /// Like [`document_for`], but a named portfolio that is not stored (revision 0) is a 404; the
@@ -166,13 +179,13 @@ pub(crate) async fn marks_for(
     marks_of_ids(state, instruments.into_iter().collect()).await
 }
 
-/// Live marks for the given instruments; instruments without a quote are absent.
-/// Falls back to stripping equity series suffixes (`-EQ`, `-BE`, `-BZ`, `-SM`)
-/// when the portfolio stores a suffixed symbol but the quote feed indexes the bare symbol.
+/// Live marks for the given instruments (looked up by canonical listing id, keyed by the
+/// caller's id); instruments without a quote are absent.
 async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<InstrumentId, Decimal> {
     let mut marks = BTreeMap::new();
     for id in &ids {
-        let mut mark_opt = match state.quotes.read_quote(id, None).await {
+        let listing = id.canonical_listing();
+        let mark_opt = match state.quotes.read_quote(&listing, None).await {
             Ok(Some(quote)) => quote.mark(),
             Ok(None) => None,
             Err(err) => {
@@ -180,18 +193,6 @@ async fn marks_of_ids(state: &AppState, ids: Vec<InstrumentId>) -> BTreeMap<Inst
                 None
             }
         };
-        if mark_opt.is_none() {
-            let sym = id.symbol();
-            let stripped = ["-EQ", "-BE", "-BZ", "-SM"]
-                .iter()
-                .find_map(|suffix| sym.strip_suffix(suffix));
-            if let Some(bare) = stripped
-                && let Ok(alt) = InstrumentId::try_new(id.exchange(), bare)
-                && let Ok(Some(quote)) = state.quotes.read_quote(&alt, None).await
-            {
-                mark_opt = quote.mark();
-            }
-        }
         if let Some(mark) = mark_opt {
             marks.insert(id.clone(), mark);
         }
@@ -539,10 +540,7 @@ pub(crate) async fn get_portfolio_risk(
     })
 }
 
-/// Series suffixes stripped on the bar-lookup retry.
-const SERIES_SUFFIXES: [&str; 4] = ["-EQ", "-BE", "-BZ", "-SM"];
-
-/// Daily closes of `id` over the window, retrying once without the series suffix.
+/// Daily closes of `id`'s canonical listing over the window.
 async fn closes_for(
     state: &AppState,
     id: &InstrumentId,
@@ -557,19 +555,11 @@ async fn closes_for(
                 Some(bars.into_iter().map(|b| (b.date, b.close)).collect())
             }
         };
-    if let Ok(bars) =
-        crate::experimental_analysis::load_daily_study_bars(state, id, start, end, false).await
-        && let Some(m) = to_map(bars)
-    {
-        return Some(m);
-    }
-    let stripped = SERIES_SUFFIXES
-        .iter()
-        .find_map(|suf| id.symbol().strip_suffix(suf))?;
-    let alt = InstrumentId::try_new(id.exchange(), stripped).ok()?;
-    let bars = crate::experimental_analysis::load_daily_study_bars(state, &alt, start, end, false)
-        .await
-        .ok()?;
+    let listing = id.canonical_listing();
+    let bars =
+        crate::experimental_analysis::load_daily_study_bars(state, &listing, start, end, false)
+            .await
+            .ok()?;
     to_map(bars)
 }
 
@@ -706,8 +696,11 @@ pub(crate) async fn post_portfolio_impact(
     State(state): State<Arc<AppState>>,
     caller: Caller,
     Path(id): Path<String>,
-    ApiJson(body): ApiJson<PortfolioImpactRequest>,
+    ApiJson(mut body): ApiJson<PortfolioImpactRequest>,
 ) -> Response {
+    for trade in &mut body.trades {
+        trade.instrument = trade.instrument.canonical_listing();
+    }
     if body.trades.is_empty() || body.trades.len() > MAX_IMPACT_TRADES {
         return failure(
             StatusCode::BAD_REQUEST,
@@ -857,8 +850,11 @@ pub(crate) async fn post_portfolio_rebalance(
     State(state): State<Arc<AppState>>,
     caller: Caller,
     Path(id): Path<String>,
-    ApiJson(body): ApiJson<PortfolioRebalanceRequest>,
+    ApiJson(mut body): ApiJson<PortfolioRebalanceRequest>,
 ) -> Response {
+    for i in &mut body.universe {
+        *i = i.canonical_listing();
+    }
     use tantra_core::Quantity;
     use tantra_ledger::allocation::{
         RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,

@@ -693,7 +693,8 @@ pub struct BlockDealsQuery {
 }
 
 /// Parses a canonical `EXCHANGE:SYMBOL` instrument string (the form the `tantra-data`
-/// projections store, e.g. `NSE:RELIANCE-EQ`) into an [`InstrumentId`]; rows with an
+/// projections store, e.g. `NSE:RELIANCE-EQ`) into the series-free listing [`InstrumentId`]
+/// (`NSE:RELIANCE`; the exchange is never changed); rows with an
 /// unknown exchange or no symbol are rejected and skipped. The `?instrument` query filter,
 /// by contrast, uses the `SYMBOL.EXCHANGE` convention of the other market routes
 /// ([`parse_instrument_id`]).
@@ -703,7 +704,7 @@ fn parse_projection_instrument(s: &str) -> Option<InstrumentId> {
         return None;
     }
     let exchange = exchange.parse::<Exchange>().ok()?;
-    InstrumentId::try_new(exchange, symbol).ok()
+    InstrumentId::try_new_listing(exchange, symbol).ok()
 }
 
 /// `GET /block-deals` — block/bulk deal disclosures read through the
@@ -721,7 +722,7 @@ pub(crate) async fn get_block_deals(
     };
     let instrument = match &query.instrument {
         Some(raw) => match parse_instrument_id(raw) {
-            Ok(id) => Some(id),
+            Ok(id) => Some(id.canonical_listing()),
             Err(detail) => return unprocessable(detail),
         },
         None => None,
