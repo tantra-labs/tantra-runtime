@@ -10,7 +10,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
-| [0019](0019-rebalance-sip-amount.md) | Rebalance SIP as a cash amount (`sip_amount`) | `tantra-runtime-api`, `tantra-runtime-server`, `tantra-ui-web` | Ready for Implementation |
 
 ## Implemented Plans
 
