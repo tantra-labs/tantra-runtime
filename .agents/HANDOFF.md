@@ -1,16 +1,7 @@
 # HANDOFF — tantra-runtime
 
-**Date**: 2026-12-28 · Branch: `main` · Cross-repo context: `.agents/HANDOFF.md` in the
+**Date**: 2026-12-29 · Branch: `main` · Cross-repo context: `.agents/HANDOFF.md` in the
 `tantra-labs` superproject.
-
-## In flight: root plan 0033 step 3 (canonical cash-equity ids)
-
-- Interim: `marks_of_ids` retries a quote without the series suffix (`f82901c`) so index-universe
-  rebalances (`NSE:X-EQ`) price against bare quotes. `closes_for` + `SERIES_SUFFIXES` do the same for bars.
-- Step 3 (next): canonicalize at entry with `InstrumentId::canonical_listing` (stored portfolio
-  positions on load in `stored_document_for`, rebalance `universe`, `parse_projection_instrument` in
-  `market.rs`), then delete both interim retries. Exchange is never changed (`BSE:X-EQ` -> `BSE:X`).
-- The `tantra serve` on :8000 started before the latest `tantra` build: restart it after step 3.
 
 ## Open gaps (order: root plan 0027)
 
@@ -22,6 +13,7 @@
 
 ## Recently completed (git history)
 
+- Root plan 0033 (2026-12-29, `0a1018d`): positions (on load in `document_for`), rebalance/impact bodies, block deals and alert universes use `InstrumentId::canonical_listing`; interim suffix retries removed.
 - Root plan 0027 runtime work through step 8 code items (2026-12-27): live execution config +
   holdings checks, `/readyz` live health, OMS pending flags restore (`031`), session lease (`030`,
   `4e6f7a9`), alerts (`029`), trade plans, rebalance `execute: true`, one audit sink, single route
