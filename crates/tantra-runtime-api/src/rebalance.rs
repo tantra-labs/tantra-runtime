@@ -24,6 +24,10 @@ pub struct PortfolioRebalanceRequest {
     /// Fresh SIP tranches injected before rebalancing: `lots * sum(prices)` (default 0).
     #[serde(default)]
     pub lots: Decimal,
+    /// Fresh SIP cash injected before rebalancing, added to the pool as-is and never rescaled by
+    /// pruning (default 0). Mutually exclusive with a positive `lots`.
+    #[serde(default)]
+    pub sip_amount: Decimal,
     /// Spend residual cash on one-share buys of the most underweight names (default true).
     #[serde(default = "default_true")]
     pub sweep_residual: bool,
@@ -83,7 +87,7 @@ pub struct PortfolioRebalanceResponse {
     pub currency: Currency,
     /// Always true: the preview trades nothing.
     pub dry_run: bool,
-    /// Fresh budget injected: `lots * sum(prices)`.
+    /// Fresh budget injected: `sip_amount`, or `lots * sum(prices)`.
     pub sip_budget: Decimal,
     /// Cash + budget + market value before any trade.
     pub total_equity_before_trades: Decimal,

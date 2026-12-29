@@ -84,14 +84,22 @@ fn quote(state: &AppState, sym: &str, price: Decimal) {
 }
 
 async fn app(positions: Vec<PortfolioHeldPosition>) -> (axum::Router, tempfile::TempDir) {
+    app_with_quotes(positions, &[("AAA", dec!(110)), ("BBB", dec!(40))]).await
+}
+
+async fn app_with_quotes(
+    positions: Vec<PortfolioHeldPosition>,
+    quotes: &[(&str, Decimal)],
+) -> (axum::Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     FilePortfolioStore::new(dir.path())
         .put("default", "core", 0, doc(positions), chrono::Utc::now())
         .await
         .unwrap();
     let state = AppState::default().with_portfolios_dir(dir.path());
-    quote(&state, "AAA", dec!(110));
-    quote(&state, "BBB", dec!(40));
+    for (sym, price) in quotes {
+        quote(&state, sym, *price);
+    }
     (api_router_with(state), dir)
 }
 
@@ -237,4 +245,76 @@ async fn preview_prices_index_style_universe_against_bare_quotes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn sip_amount_is_injected_exactly_and_survives_pruning() {
+    let (app, _dir) = app_with_quotes(
+        vec![],
+        &[("AAA", dec!(110)), ("BBB", dec!(40)), ("CCC", dec!(5000))],
+    )
+    .await;
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({
+            "universe": [id("AAA"), id("BBB"), id("CCC")],
+            "sip_amount": "2000",
+            "ignore_unaffordable": true,
+            "sweep_residual": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = &body["data"];
+    assert_eq!(d["ignored_unaffordable"], json!([id("CCC")]), "{d}");
+    assert_eq!(dec_of(&d["sip_budget"]), dec!(2000));
+    assert_eq!(dec_of(&d["total_equity_before_trades"]), dec!(3000));
+    let price = |sym: &str| if sym == "AAA" { dec!(110) } else { dec!(40) };
+    let value: Decimal = d["target_quantities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let sym = t["instrument"]["symbol"].as_str().unwrap();
+            dec_of(&t["quantity"])
+                * if sym == "AAA" || sym == "BBB" {
+                    price(sym)
+                } else {
+                    Decimal::ZERO
+                }
+        })
+        .sum();
+    assert_eq!(
+        dec_of(&d["cash_after"]) + value + dec_of(&d["fees"]),
+        dec!(3000),
+        "{d}"
+    );
+}
+
+#[tokio::test]
+async fn sip_amount_rejects_negative_and_combined_with_lots() {
+    let (app, _dir) = app(vec![]).await;
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({"sip_amount": "-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("invalid_sip_amount")
+    );
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({"sip_amount": "100", "lots": "1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["context"]["reason"],
+        json!("sip_amount_with_lots")
+    );
 }

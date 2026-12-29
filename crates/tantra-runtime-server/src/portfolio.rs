@@ -872,6 +872,18 @@ pub(crate) async fn post_portfolio_rebalance(
             json!({"reason": "invalid_lots"}),
         );
     }
+    if body.sip_amount < Decimal::ZERO || body.sip_amount > Decimal::from(1_000_000_000_000u64) {
+        return unprocessable(
+            "sip_amount must be within 0..=1000000000000".to_owned(),
+            json!({"reason": "invalid_sip_amount"}),
+        );
+    }
+    if body.sip_amount > Decimal::ZERO && body.lots > Decimal::ZERO {
+        return unprocessable(
+            "give either sip_amount or lots, not both".to_owned(),
+            json!({"reason": "sip_amount_with_lots"}),
+        );
+    }
     let doc = match stored_document_for(&state, &caller.0, &id).await {
         Ok(d) => d,
         Err(response) => return response,
@@ -967,7 +979,7 @@ pub(crate) async fn post_portfolio_rebalance(
         }
     }
     let currency = doc.base_currency;
-    let cash = Money::new(summary.cash, currency);
+    let cash = Money::new(summary.cash + body.sip_amount, currency);
     let mut ignored: Vec<InstrumentId> = Vec::new();
     if body.ignore_unaffordable {
         match prune_unaffordable_first_tranche(&prices, cash, body.lots) {
@@ -1097,7 +1109,7 @@ pub(crate) async fn post_portfolio_rebalance(
         revision: doc.revision,
         currency,
         dry_run: !body.execute,
-        sip_budget: plan.sip_budget.amount(),
+        sip_budget: plan.sip_budget.amount() + body.sip_amount,
         total_equity_before_trades: plan.total_equity_before_trades.amount(),
         per_stock_target: plan.per_stock_target.amount(),
         sells,

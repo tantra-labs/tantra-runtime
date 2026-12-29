@@ -3983,6 +3983,12 @@
                     "type": "string",
                     "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
                   },
+                  "sip_amount": {
+                    "description": "Fresh SIP cash injected before rebalancing, added to the pool as-is and never rescaled by pruning (default 0). Mutually exclusive with a positive `lots`.",
+                    "default": "0",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
                   "sweep_residual": {
                     "description": "Spend residual cash on one-share buys of the most underweight names (default true).",
                     "default": true,
@@ -17547,6 +17553,12 @@
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
+          "sip_amount": {
+            "description": "Fresh SIP cash injected before rebalancing, added to the pool as-is and never rescaled by pruning (default 0). Mutually exclusive with a positive `lots`.",
+            "default": "0",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
           "sweep_residual": {
             "description": "Spend residual cash on one-share buys of the most underweight names (default true).",
             "default": true,
@@ -17645,7 +17657,7 @@
             }
           },
           "sip_budget": {
-            "description": "Fresh budget injected: `lots * sum(prices)`.",
+            "description": "Fresh budget injected: `sip_amount`, or `lots * sum(prices)`.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
