@@ -318,3 +318,59 @@ async fn sip_amount_rejects_negative_and_combined_with_lots() {
         json!("sip_amount_with_lots")
     );
 }
+
+/// `ignore_unaffordable` judges a name against the equal-weight target of the whole portfolio
+/// (cash + SIP + current holdings), not against new cash alone: an existing portfolio must not
+/// skip a name it can afford one share of.
+#[tokio::test]
+async fn ignore_unaffordable_uses_total_portfolio_value() {
+    let (app, _dir) = app_with_quotes(
+        vec![held("AAA", PositionSide::Long, dec!(20), dec!(100))],
+        &[("AAA", dec!(110)), ("BBB", dec!(40)), ("CCC", dec!(900))],
+    )
+    .await;
+    // cash 1000 + AAA 20*110 = 3200; target 3200/3 ≈ 1066 ≥ CCC 900 (cash alone: 1000/3 ≈ 333).
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({
+            "universe": [id("AAA"), id("BBB"), id("CCC")],
+            "ignore_unaffordable": true,
+            "sweep_residual": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = &body["data"];
+    assert_eq!(d["ignored_unaffordable"], json!([]), "{d}");
+    let ccc = d["buys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["instrument"] == json!(id("CCC")))
+        .unwrap_or_else(|| panic!("CCC not bought: {d}"));
+    assert_eq!(dec_of(&ccc["quantity"]), dec!(1));
+
+    // A name one share of which exceeds the whole-portfolio target is still skipped.
+    let (app, _dir2) = app_with_quotes(
+        vec![held("AAA", PositionSide::Long, dec!(20), dec!(100))],
+        &[("AAA", dec!(110)), ("BBB", dec!(40)), ("CCC", dec!(2000))],
+    )
+    .await;
+    let (status, body) = post(
+        &app,
+        "/api/v2/portfolios/core/rebalance",
+        json!({
+            "universe": [id("AAA"), id("BBB"), id("CCC")],
+            "ignore_unaffordable": true,
+            "sweep_residual": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["ignored_unaffordable"],
+        json!([id("CCC")]),
+        "{body}"
+    );
+}

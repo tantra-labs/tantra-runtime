@@ -982,7 +982,35 @@ pub(crate) async fn post_portfolio_rebalance(
     let cash = Money::new(summary.cash + body.sip_amount, currency);
     let mut ignored: Vec<InstrumentId> = Vec::new();
     if body.ignore_unaffordable {
-        match prune_unaffordable_first_tranche(&prices, cash, body.lots) {
+        // Judge affordability against the whole portfolio's equal-weight target (cash + SIP +
+        // current holdings), not new cash alone; on a first tranche nothing is held, so this
+        // matches the backtest rule.
+        let mut held_value = Decimal::ZERO;
+        for (instrument, qty) in &held_qty {
+            let Some(price) = prices.get(instrument) else {
+                continue;
+            };
+            match qty
+                .value()
+                .checked_mul(price.value())
+                .and_then(|v| held_value.checked_add(v))
+            {
+                Some(v) => held_value = v,
+                None => {
+                    return unprocessable(
+                        "portfolio value overflow".to_owned(),
+                        json!({"reason": "value_overflow"}),
+                    );
+                }
+            }
+        }
+        let Some(pool) = cash.amount().checked_add(held_value) else {
+            return unprocessable(
+                "portfolio value overflow".to_owned(),
+                json!({"reason": "value_overflow"}),
+            );
+        };
+        match prune_unaffordable_first_tranche(&prices, Money::new(pool, currency), body.lots) {
             Ok((_, dropped)) => {
                 // A held name cannot be dropped: it is priced and rebalanced like the rest.
                 for instrument in dropped {
