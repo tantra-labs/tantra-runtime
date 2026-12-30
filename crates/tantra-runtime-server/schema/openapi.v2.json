@@ -18812,6 +18812,13 @@
             "enum": [
               "sector_classification"
             ]
+          },
+          {
+            "description": "20-day average daily volume for the ADV participation rule.",
+            "type": "string",
+            "enum": [
+              "adv20"
+            ]
           }
         ]
       },
@@ -19210,8 +19217,24 @@
               "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
             }
           },
+          "max_adv_participation": {
+            "description": "Maximum order quantity as a fraction of the 20-day ADV, `0 < x <= 1` (applied by `check_order_with_context`). `None` = no participation rule.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
           "max_daily_loss": {
             "description": "Maximum allowable daily cumulative loss (in INR).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "max_daily_loss_per_account": {
+            "description": "Daily realized loss cap (INR, `> 0`) per account (`OrderRequest::client_id`), additive to the global and per-algo caps. A breach refuses that account's non-reducing placements only. `None` = no per-account loss rule.",
             "type": [
               "string",
               "null"
@@ -19251,8 +19274,16 @@
             "format": "uint32",
             "minimum": 0.0
           },
+          "max_position_concentration": {
+            "description": "Maximum single-scrip position concentration as a fraction of total portfolio equity: `0 < x <= 1`, e.g. `0.10` = 10%. Same scale as the concentration and sizing gates.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
           "max_position_concentration_pct": {
-            "description": "Maximum single-scrip position concentration as a percentage of total portfolio equity (e.g., 10.0 means max 10% in any one scrip).",
+            "description": "Maximum single-scrip position concentration as a percentage of total portfolio equity (e.g., 10.0 means max 10% in any one scrip).\n\nDeprecated percent form: read as `pct / 100`. Prefer [`Self::max_position_concentration`]; if both are set they must agree.",
             "type": [
               "string",
               "null"
@@ -19296,6 +19327,17 @@
           },
           "order_rate_limit": {
             "description": "Global order rate limit across the platform.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrderRateLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "order_rate_limit_per_account": {
+            "description": "Order-rate limit applied per account (`OrderRequest::client_id`), additive to the global [`Self::order_rate_limit`]. `None` = no per-account rate rule.",
             "anyOf": [
               {
                 "$ref": "#/definitions/OrderRateLimit"
@@ -20414,6 +20456,400 @@
                 "type": "string",
                 "enum": [
                   "options_suitability_refused"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Quantity is not a whole multiple of the instrument's lot size.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "instrument",
+                  "lot_size",
+                  "quantity"
+                ],
+                "properties": {
+                  "instrument": {
+                    "description": "Instrument being traded",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "lot_size": {
+                    "description": "Required lot size",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "quantity": {
+                    "description": "Offending quantity",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "lot_size_violation"
+                ]
+              }
+            }
+          },
+          {
+            "description": "A limit or trigger price is not a multiple of the instrument's tick size.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "instrument",
+                  "price",
+                  "tick_size"
+                ],
+                "properties": {
+                  "instrument": {
+                    "description": "Instrument being traded",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "price": {
+                    "description": "Offending price",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "tick_size": {
+                    "description": "Required tick size",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "tick_size_violation"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Required margin exceeds available cash plus post-haircut collateral.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "available",
+                  "required"
+                ],
+                "properties": {
+                  "available": {
+                    "description": "Cash plus pledged collateral available",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/Money"
+                      }
+                    ]
+                  },
+                  "required": {
+                    "description": "Margin the order requires",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/Money"
+                      }
+                    ]
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "insufficient_margin"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Cash share of the margin cover is below the minimum cash ratio (SEBI 50:50).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "available_cash",
+                  "min_cash_ratio",
+                  "required_cash"
+                ],
+                "properties": {
+                  "available_cash": {
+                    "description": "Cash actually available",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/Money"
+                      }
+                    ]
+                  },
+                  "min_cash_ratio": {
+                    "description": "Configured minimum cash ratio",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "required_cash": {
+                    "description": "Cash the ratio requires (`min_cash_ratio * required`)",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/Money"
+                      }
+                    ]
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "cash_collateral_ratio_breached"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Order quantity exceeds the configured fraction of 20-day ADV.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "adv20",
+                  "instrument",
+                  "max_fraction",
+                  "quantity"
+                ],
+                "properties": {
+                  "adv20": {
+                    "description": "20-day average daily volume",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "instrument": {
+                    "description": "Instrument being traded",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  },
+                  "max_fraction": {
+                    "description": "Configured maximum fraction of ADV",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "quantity": {
+                    "description": "Order quantity",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "adv_participation_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The instrument is on the restricted list; new placements are refused.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "instrument"
+                ],
+                "properties": {
+                  "instrument": {
+                    "description": "Restricted instrument",
+                    "allOf": [
+                      {
+                        "$ref": "#/definitions/InstrumentId"
+                      }
+                    ]
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "restricted_scrip"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The order's account is under an account kill switch.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "account",
+                  "reason"
+                ],
+                "properties": {
+                  "account": {
+                    "description": "Halted account id",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Reason for the halt",
+                    "type": "string"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "account_halted"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The order's account reached its daily loss cap (reducing orders are exempt).",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "account",
+                  "limit",
+                  "loss"
+                ],
+                "properties": {
+                  "account": {
+                    "description": "Account id",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "The per-account cap (INR)",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "loss": {
+                    "description": "The account's realized daily loss (INR)",
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "account_daily_loss_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The order's account exceeded its order-rate window.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "account",
+                  "limit"
+                ],
+                "properties": {
+                  "account": {
+                    "description": "Account id",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "Maximum orders allowed in the window",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0.0
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "account_order_rate_exceeded"
+                ]
+              }
+            }
+          },
+          {
+            "description": "The MCP tool surface is under a kill switch.",
+            "type": "object",
+            "required": [
+              "details",
+              "reason"
+            ],
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "description": "Reason for the halt",
+                    "type": "string"
+                  }
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "mcp_halted"
                 ]
               }
             }
