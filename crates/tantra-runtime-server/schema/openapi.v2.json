@@ -2410,6 +2410,101 @@
       "patch": null,
       "delete": null
     },
+    "/fees/estimate": {
+      "get": null,
+      "post": {
+        "tags": [
+          "fees"
+        ],
+        "summary": "Estimate delivery-equity fees per leg",
+        "operationId": "postFeesEstimate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "FeeEstimateRequestDto",
+                "description": "`POST /fees/estimate` request.",
+                "type": "object",
+                "required": [
+                  "legs"
+                ],
+                "properties": {
+                  "legs": {
+                    "description": "Legs to price (1 to 500).",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/FeeEstimateLegDto"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-leg fee breakdowns",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_FeeEstimateResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/FeeEstimateResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      },
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/futures/buildup-cycle": {
       "get": {
         "tags": [
@@ -12784,6 +12879,187 @@
           }
         }
       },
+      "FeeBreakdownDto": {
+        "title": "FeeBreakdownDto",
+        "description": "Statutory fee components of one order, in the leg's currency.",
+        "type": "object",
+        "required": [
+          "brokerage",
+          "exchange_charges",
+          "gst",
+          "sebi_charges",
+          "stamp_duty",
+          "stt",
+          "total"
+        ],
+        "properties": {
+          "brokerage": {
+            "description": "Broker commission.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "exchange_charges": {
+            "description": "Exchange transaction charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "gst": {
+            "description": "GST on brokerage and exchange charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sebi_charges": {
+            "description": "SEBI turnover fees.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "stamp_duty": {
+            "description": "Stamp duty (buys only).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "stt": {
+            "description": "Securities Transaction Tax.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "total": {
+            "description": "Sum of all components.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "FeeEstimateLegDto": {
+        "description": "One delivery-equity leg to price.",
+        "type": "object",
+        "required": [
+          "instrument",
+          "price",
+          "quantity",
+          "side"
+        ],
+        "properties": {
+          "instrument": {
+            "description": "The instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "price": {
+            "description": "Price per share (positive).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "quantity": {
+            "description": "Shares (positive).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "side": {
+            "description": "Buy or sell.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/OrderSide"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "FeeEstimateLegResultDto": {
+        "description": "One priced leg.",
+        "type": "object",
+        "required": [
+          "fee",
+          "instrument",
+          "price",
+          "quantity",
+          "side"
+        ],
+        "properties": {
+          "fee": {
+            "description": "Fee breakdown of this leg.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/FeeBreakdownDto"
+              }
+            ]
+          },
+          "instrument": {
+            "description": "The instrument.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "price": {
+            "description": "Price per share.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "quantity": {
+            "description": "Shares.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "side": {
+            "description": "Buy or sell.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/OrderSide"
+              }
+            ]
+          }
+        }
+      },
+      "FeeEstimateRequestDto": {
+        "title": "FeeEstimateRequestDto",
+        "description": "`POST /fees/estimate` request.",
+        "type": "object",
+        "required": [
+          "legs"
+        ],
+        "properties": {
+          "legs": {
+            "description": "Legs to price (1 to 500).",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/FeeEstimateLegDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "FeeEstimateResponse": {
+        "title": "FeeEstimateResponse",
+        "description": "`POST /fees/estimate` response.",
+        "type": "object",
+        "required": [
+          "currency",
+          "legs"
+        ],
+        "properties": {
+          "currency": {
+            "description": "Currency of every amount.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Currency"
+              }
+            ]
+          },
+          "legs": {
+            "description": "Priced legs, in request order.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/FeeEstimateLegResultDto"
+            }
+          }
+        }
+      },
       "ForecastHorizonStep": {
         "description": "Forward quantile step for Tab 11 (`Forecasting`).",
         "type": "object",
@@ -17627,7 +17903,7 @@
             }
           },
           "fees": {
-            "description": "Estimated fees across all trades.",
+            "description": "The planner's conservative fee total (residual-sweep buys are costed one share at a time), so it may exceed the sum of the per-leg `fee.total` values by a few paise or rupees.",
             "type": "string",
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
@@ -18080,11 +18356,20 @@
         "description": "One whole-share trade of the plan, priced at the live mark.",
         "type": "object",
         "required": [
+          "fee",
           "instrument",
           "price",
           "quantity"
         ],
         "properties": {
+          "fee": {
+            "description": "Fees one order of this final consolidated leg would incur (delivery equity).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/FeeBreakdownDto"
+              }
+            ]
+          },
           "instrument": {
             "description": "The instrument.",
             "allOf": [
@@ -18162,6 +18447,7 @@
         "type": "object",
         "required": [
           "instrument",
+          "price",
           "quantity"
         ],
         "properties": {
@@ -18172,6 +18458,11 @@
                 "$ref": "#/definitions/InstrumentId"
               }
             ]
+          },
+          "price": {
+            "description": "The live mark the plan used, for traded and untraded names alike.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
           "quantity": {
             "description": "Whole shares held after the plan.",

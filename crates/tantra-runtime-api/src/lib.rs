@@ -22,6 +22,7 @@ pub mod client;
 pub mod client_ops;
 pub mod derivatives_lab;
 pub mod experimental_analysis;
+pub mod fees;
 pub mod ingest;
 pub mod market;
 pub mod options_chain;

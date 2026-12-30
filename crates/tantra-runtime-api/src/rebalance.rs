@@ -48,6 +48,8 @@ pub struct RebalanceLegDto {
     pub quantity: Decimal,
     /// The live mark the plan used.
     pub price: Decimal,
+    /// Fees one order of this final consolidated leg would incur (delivery equity).
+    pub fee: crate::fees::FeeBreakdownDto,
 }
 
 /// Post-trade quantity of one instrument.
@@ -57,6 +59,8 @@ pub struct RebalanceTargetDto {
     pub instrument: InstrumentId,
     /// Whole shares held after the plan.
     pub quantity: Decimal,
+    /// The live mark the plan used, for traded and untraded names alike.
+    pub price: Decimal,
 }
 
 /// Outcome of one executed rebalance order.
@@ -99,7 +103,8 @@ pub struct PortfolioRebalanceResponse {
     pub buys: Vec<RebalanceLegDto>,
     /// Post-trade quantity per instrument.
     pub target_quantities: Vec<RebalanceTargetDto>,
-    /// Estimated fees across all trades.
+    /// The planner's conservative fee total (residual-sweep buys are costed one share at a time),
+    /// so it may exceed the sum of the per-leg `fee.total` values by a few paise or rupees.
     pub fees: Decimal,
     /// Cash left after all trades.
     pub cash_after: Decimal,

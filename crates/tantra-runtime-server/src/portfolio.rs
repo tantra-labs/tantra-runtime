@@ -1056,15 +1056,50 @@ pub(crate) async fn post_portfolio_rebalance(
             json!({"reason": "live_execution_unsupported"}),
         );
     }
-    let leg = |(instrument, qty): (&InstrumentId, &Quantity)| {
-        prices.get(instrument).map(|p| RebalanceLegDto {
-            instrument: instrument.clone(),
-            quantity: qty.value(),
-            price: p.value(),
-        })
+    let build_legs = |legs: &BTreeMap<InstrumentId, Quantity>,
+                      side: tantra_core::OrderSide|
+     -> Result<Vec<RebalanceLegDto>, String> {
+        let mut out = Vec::new();
+        for (instrument, qty) in legs {
+            let Some(p) = prices.get(instrument) else {
+                continue;
+            };
+            let req = tantra_core::FeeEstimateRequest {
+                instrument: instrument.clone(),
+                instrument_kind: tantra_core::InstrumentKind::Equity,
+                side,
+                price: *p,
+                quantity: *qty,
+                product: tantra_core::FeeProduct::Delivery,
+                commodity_class: None,
+            };
+            let fee = fee_port
+                .estimate_order_fees(&req)
+                .map_err(|e| e.to_string())?;
+            out.push(RebalanceLegDto {
+                instrument: instrument.clone(),
+                quantity: qty.value(),
+                price: p.value(),
+                fee: tantra_runtime_api::fees::FeeBreakdownDto::try_from_core(&fee)
+                    .map_err(|e| e.to_string())?,
+            });
+        }
+        Ok(out)
     };
-    let sells: Vec<RebalanceLegDto> = plan.sells.iter().filter_map(leg).collect();
-    let buys: Vec<RebalanceLegDto> = plan.buys.iter().filter_map(leg).collect();
+    let fee_failed = |e: String| {
+        unprocessable(
+            format!("fee estimate failed: {e}"),
+            json!({"reason": "fee_estimate_failed"}),
+        )
+    };
+    let sells = match build_legs(&plan.sells, tantra_core::OrderSide::Sell) {
+        Ok(v) => v,
+        Err(e) => return fee_failed(e),
+    };
+    let buys = match build_legs(&plan.buys, tantra_core::OrderSide::Buy) {
+        Ok(v) => v,
+        Err(e) => return fee_failed(e),
+    };
 
     let mut executed_orders = Vec::new();
     if body.execute {
@@ -1145,9 +1180,12 @@ pub(crate) async fn post_portfolio_rebalance(
         target_quantities: plan
             .target_quantities
             .iter()
-            .map(|(instrument, qty)| RebalanceTargetDto {
-                instrument: instrument.clone(),
-                quantity: qty.value(),
+            .filter_map(|(instrument, qty)| {
+                prices.get(instrument).map(|p| RebalanceTargetDto {
+                    instrument: instrument.clone(),
+                    quantity: qty.value(),
+                    price: p.value(),
+                })
             })
             .collect(),
         fees: plan.fees.amount(),

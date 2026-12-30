@@ -374,3 +374,72 @@ async fn ignore_unaffordable_uses_total_portfolio_value() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn every_leg_carries_a_consistent_fee_breakdown() {
+    let (app, _dir) = app(vec![
+        held("AAA", PositionSide::Long, dec!(20), dec!(100)),
+        held("BBB", PositionSide::Long, dec!(5), dec!(40)),
+    ])
+    .await;
+    let (status, body) = post(&app, "/api/v2/portfolios/core/rebalance", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = &body["data"];
+    let mut seen = 0;
+    for leg in d["sells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(d["buys"].as_array().unwrap())
+    {
+        let f = &leg["fee"];
+        let sum: Decimal = [
+            "brokerage",
+            "stt",
+            "exchange_charges",
+            "sebi_charges",
+            "stamp_duty",
+            "gst",
+        ]
+        .iter()
+        .map(|k| dec_of(&f[*k]))
+        .sum();
+        assert_eq!(sum, dec_of(&f["total"]), "{leg}");
+        assert!(dec_of(&f["total"]) > Decimal::ZERO, "{leg}");
+        seen += 1;
+    }
+    assert!(seen >= 2, "{d}");
+    for s in d["sells"].as_array().unwrap() {
+        assert_eq!(dec_of(&s["fee"]["stamp_duty"]), Decimal::ZERO, "{s}");
+    }
+}
+
+#[tokio::test]
+async fn every_target_carries_the_mark_the_plan_used() {
+    let (app, _dir) = app(vec![
+        held("AAA", PositionSide::Long, dec!(20), dec!(100)),
+        held("BBB", PositionSide::Long, dec!(5), dec!(40)),
+    ])
+    .await;
+    let (status, body) = post(&app, "/api/v2/portfolios/core/rebalance", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = &body["data"];
+    let targets = d["target_quantities"].as_array().unwrap();
+    assert!(!targets.is_empty(), "{d}");
+    for t in targets {
+        assert!(dec_of(&t["price"]) > Decimal::ZERO, "{t}");
+    }
+    // A traded name's target price is the same mark as its leg.
+    for leg in d["sells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(d["buys"].as_array().unwrap())
+    {
+        let target = targets
+            .iter()
+            .find(|t| t["instrument"] == leg["instrument"])
+            .unwrap();
+        assert_eq!(dec_of(&target["price"]), dec_of(&leg["price"]), "{leg}");
+    }
+}

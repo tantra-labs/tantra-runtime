@@ -50,6 +50,7 @@ mod dispatch;
 pub mod dossier_sink;
 pub mod dossiers;
 mod experimental_analysis;
+mod fees;
 mod ingest;
 mod library_routes;
 pub mod limits;

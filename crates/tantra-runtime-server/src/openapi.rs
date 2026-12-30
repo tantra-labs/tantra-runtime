@@ -2863,6 +2863,44 @@ impl OpenApiDocument {
         });
         self.paths
             .insert("/portfolios/{id}/rebalance".to_string(), rebalance);
+
+        let fee_schema = register_schema::<
+            ResponseEnvelope<tantra_runtime_api::fees::FeeEstimateResponse>,
+        >(&mut self.components.schemas);
+        for (name, schema) in [
+            (
+                "FeeEstimateRequestDto",
+                schema_of::<tantra_runtime_api::fees::FeeEstimateRequestDto>(),
+            ),
+            (
+                "FeeEstimateResponse",
+                schema_of::<tantra_runtime_api::fees::FeeEstimateResponse>(),
+            ),
+            (
+                "FeeBreakdownDto",
+                schema_of::<tantra_runtime_api::fees::FeeBreakdownDto>(),
+            ),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+        let mut fees = empty_path_item();
+        fees.post = Some(Operation {
+            tags: vec!["fees".to_string()],
+            summary: "Estimate delivery-equity fees per leg".to_string(),
+            operation_id: "postFeesEstimate".to_string(),
+            parameters: vec![],
+            request_body: Some(RequestBody {
+                required: true,
+                content: json_content(
+                    schema_of::<tantra_runtime_api::fees::FeeEstimateRequestDto>(),
+                ),
+            }),
+            responses: ok("Per-leg fee breakdowns", fee_schema),
+            max_body_bytes: None,
+            deprecated: false,
+            security: vec![],
+        });
+        self.paths.insert("/fees/estimate".to_string(), fees);
     }
 
     /// Registers typed `POST /trade-plan` operation and its request/response schemas.

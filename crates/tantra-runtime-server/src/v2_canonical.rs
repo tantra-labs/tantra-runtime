@@ -51,6 +51,8 @@ fn v2_only_table() -> RouteTable {
             crate::portfolio::post_portfolio_rebalance,
             READ,
         )
+        // Pure fee pricing of delivery-equity legs; no portfolio access, no I/O.
+        .post("/fees/estimate", crate::fees::post_fee_estimate, READ)
         .get(
             "/options/oi-timeseries",
             derivatives_lab::get_options_oi_timeseries,
