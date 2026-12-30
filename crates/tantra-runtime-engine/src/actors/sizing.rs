@@ -236,6 +236,8 @@ impl PositionSizingActor {
                         tif: TimeInForce::Day,
                         tag: None,
                         trace_context: None,
+                        variety: tantra_core::OrderVariety::Regular,
+                        disclosed_quantity: None,
                     };
 
                     let risk_cmd = RiskMsg::EvaluateOrder {

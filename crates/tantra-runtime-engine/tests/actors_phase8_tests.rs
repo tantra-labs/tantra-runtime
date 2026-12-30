@@ -99,6 +99,8 @@ async fn test_phase8_w3c_trace_context_propagation() {
         tif: TimeInForce::Day,
         tag: None,
         trace_context: None,
+        variety: tantra_core::OrderVariety::Regular,
+        disclosed_quantity: None,
     };
 
     inject_trace_context(&mut order_req, &trace_ctx);
@@ -139,6 +141,8 @@ async fn test_phase8_position_sizing_actor_chaining() {
         tif: TimeInForce::Day,
         tag: None,
         trace_context: None,
+        variety: tantra_core::OrderVariety::Regular,
+        disclosed_quantity: None,
     };
 
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
