@@ -15,6 +15,8 @@
    - **C7 Books**: No top-level broker/paper `GET /funds`, `GET /positions`, `POST /positions/convert`, `GET /holdings`, or `GET /trades` (day tradebook).
    - **C8–C10 Options, Strategy Lifecycle & Webhooks**: No `/options/{expiries,resolve,greeks,synthetic-future,payoff,expired-bars}`, `POST /strategies/runs/{start,stop,close-all}` with mandatory `mode: "live" | "paper"`, or `POST /postbacks/{broker}`.
 
+3. Wire the new tantra-risk gate (plan 0005 closed, `a5112fe`/`0d47093`/`c6d1693`): route modifies through `RiskGate::check_modify` with a `RestingOrderSnapshot` from the OMS (add the account to it so account halts cover modifies), call `check_order_with_context` with broker margin (`MarginPort`) + ADV20, `check_mcp_gate` before MCP trading tools, `record_account_pnl`/`restore_account_daily_loss` from the loss reporter, and expose `engage/release_kill_switch_by` on `/kill-switch` and `set_restricted_scrips_by`.
+
 ## Why
 
 The initial `/api/v2` surface covered research/studies, portfolio accounting, and basic paper market/limit order placement before systematic multi-broker execution parity (`tantra-exec` plan `0006`) was mapped.
