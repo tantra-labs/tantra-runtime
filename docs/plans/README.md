@@ -10,6 +10,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Target Scope | Status |
 |---|---|---|---|
+| [0020](0020-canonical-v2-rest-stream-and-typed-openapi-surface.md) | Canonical `/api/v2` REST, Mode-Aware `/stream`, Postback Webhooks, and 100% Typed OpenAPI 3.1 Surface (`C1`–`C12`) | `tantra-runtime-{api,engine,persistence,server}` | Proposed (2026-12-30; root plan `0037`) |
 
 ## Implemented Plans
 

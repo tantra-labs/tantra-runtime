@@ -1,0 +1,25 @@
+# 0079 — 89/130 `AnyValue` OpenAPI v2 operations, `null` `PathItem` verbs, `wire::API_VERSION = "v1"`, forked `Order`/`InstrumentKind`, and `SYMBOL.EXCHANGE` path drift
+
+**Status**: Open (2026-12-30); plan [`0020`](../plans/0020-canonical-v2-rest-stream-and-typed-openapi-surface.md), root plan [`0037`](../../../docs/plans/0037-systematic-categorized-api-architecture.md), root gap [`0035`](../../../docs/gaps/0035-openapi-v2-anyvalue-and-wire-id-fragmentation.md)  
+**Target Scope**: `tantra-runtime-api`, `tantra-runtime-server` (`openapi.rs`, `route_table.rs`, `routes.rs`, `orders.rs`, `market.rs`)
+
+## What's stubbed or hardcoded
+
+1. **89 Untyped Responses, 25 Untyped Requests & `null` Verbs in `openapi.v2.json`**:
+   - Out of 130 operations in `crates/tantra-runtime-server/schema/openapi.v2.json`, 89 `200` responses and 25 `POST`/`PUT`/`PATCH` request bodies emit `{"title": "AnyValue"}` because `RouteMeta.{request_schema,response_schema}` is optional on `RouteTable`.
+   - Every `PathItem` in `openapi.v2.json` serializes `"get": null, "post": null, "put": null, "patch": null, "delete": null` for unused methods instead of omitting `None` keys.
+2. **Stale `API_VERSION = "v1"`, Missing `HttpMethod::Patch` & Forked DTOs**:
+   - `crates/tantra-runtime-api/src/wire.rs:33,44` defines `pub const API_VERSION: &str = "v1"` (`ApiVersion::default()` stamps `"v1"`) and `SCHEMA_VERSION: &str = "4"` (conflicting with `tantra_core::SCHEMA_VERSION = 24`).
+   - `wire.rs:344` `HttpMethod` omits `Patch`; `WRITE_PATHS` (`wire.rs:444`) omits `POST /orders/basket`; `wire.rs:582` aliases `pub type Order = OrderRequest` while `tantra-runtime-server/src/orders.rs:47` forks `Order`, `OrderStatus`, `OrderType`, and `RejectReason` locally; `wire.rs:781` forks a 10-variant `InstrumentKind`.
+3. **`SYMBOL.EXCHANGE` Path Parsing vs `EXCHANGE:SYMBOL` Domain Standard**:
+   - `parse_instrument_id` (`tantra-runtime-api/src/market.rs`) expects `RELIANCE.NSE` on `/bars/{id}` and `/depth/{id}` while `/portfolios`, `/universes`, and `tantra-core` (`Plan 0033`) use `NSE:RELIANCE`.
+
+## Why
+
+`RouteTable` (`design 0006` R1) enforced auth scopes and body caps first while leaving `RouteMeta` schema registration opt-in, and `wire.rs` retained pre-R5 `v1` defaults.
+
+## How to close it
+
+1. Make typed `schemars` request/response hooks mandatory on JSON `RouteTable` entries, omit `None` methods when serializing OpenAPI `PathItem`s, and add a CI assertion rejecting `AnyValue` on JSON REST endpoints.
+2. Update `wire::API_VERSION` to `"v2"`, add `Provenance` + `next_cursor` `EnvelopeMeta`, add `HttpMethod::Patch`, unify `OrderDto` and `tantra_core::InstrumentKind`, and accept canonical `EXCHANGE:SYMBOL` across all path and query parameters.
+3. Regenerate `openapi.v2.json` and all 5 generated clients (`check_openapi_drift.py` green; `make prod`).
