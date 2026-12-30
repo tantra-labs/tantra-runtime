@@ -21,6 +21,7 @@ use tantra_core::{
 };
 use tantra_exec_core::audit::AuditSink;
 use tantra_ledger::journal::{AccountCode, DoubleEntryLedger, LedgerError, Transaction};
+use tantra_ledger::portfolio::CorporateActionExt;
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, HeldPosition, IST_OFFSET_SECS, LotFill, Marks, MatchedLot,
     PortfolioState, PositionSide as PortfolioPositionSide, TaxLot, TaxSummary,

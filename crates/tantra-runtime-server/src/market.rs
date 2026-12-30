@@ -33,14 +33,24 @@ use crate::AppState;
 /// Converts `tantra-feed`'s own instrument-kind vocabulary (really just
 /// `tantra_core::InstrumentKind`, reused as-is by that crate's `Instrument`) to the richer,
 /// REST-contract `tantra_runtime_api::wire::InstrumentKind`. Every `tantra_core` variant has a direct
-/// match; the wire enum's extra variants (`Etf`, `Bond`, `Ipo`, `Fx`, `MutualFund`, `Other`)
-/// have no `tantra_core` source today and so are never produced here.
+/// match; every core variant maps by name; `Commodity` folds into `Other`.
 fn to_api_kind(kind: tantra_core::InstrumentKind) -> tantra_runtime_api::wire::InstrumentKind {
     match kind {
         tantra_core::InstrumentKind::Equity => tantra_runtime_api::wire::InstrumentKind::Equity,
         tantra_core::InstrumentKind::Future => tantra_runtime_api::wire::InstrumentKind::Future,
         tantra_core::InstrumentKind::Option => tantra_runtime_api::wire::InstrumentKind::Option,
         tantra_core::InstrumentKind::Index => tantra_runtime_api::wire::InstrumentKind::Index,
+        tantra_core::InstrumentKind::Etf => tantra_runtime_api::wire::InstrumentKind::Etf,
+        tantra_core::InstrumentKind::Bond => tantra_runtime_api::wire::InstrumentKind::Bond,
+        tantra_core::InstrumentKind::Ipo => tantra_runtime_api::wire::InstrumentKind::Ipo,
+        tantra_core::InstrumentKind::Fx => tantra_runtime_api::wire::InstrumentKind::Fx,
+        tantra_core::InstrumentKind::MutualFund => {
+            tantra_runtime_api::wire::InstrumentKind::MutualFund
+        }
+        // The wire enum has no `Commodity`.
+        tantra_core::InstrumentKind::Commodity | tantra_core::InstrumentKind::Other => {
+            tantra_runtime_api::wire::InstrumentKind::Other
+        }
     }
 }
 

@@ -322,6 +322,15 @@ fn to_wire_kind(k: tantra_core::InstrumentKind) -> InstrumentKind {
         tantra_core::InstrumentKind::Future => InstrumentKind::Future,
         tantra_core::InstrumentKind::Option => InstrumentKind::Option,
         tantra_core::InstrumentKind::Index => InstrumentKind::Index,
+        tantra_core::InstrumentKind::Etf => InstrumentKind::Etf,
+        tantra_core::InstrumentKind::Bond => InstrumentKind::Bond,
+        tantra_core::InstrumentKind::Ipo => InstrumentKind::Ipo,
+        tantra_core::InstrumentKind::Fx => InstrumentKind::Fx,
+        tantra_core::InstrumentKind::MutualFund => InstrumentKind::MutualFund,
+        // The wire enum has no `Commodity`.
+        tantra_core::InstrumentKind::Commodity | tantra_core::InstrumentKind::Other => {
+            InstrumentKind::Other
+        }
     }
 }
 
