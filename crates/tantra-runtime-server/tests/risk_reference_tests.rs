@@ -90,6 +90,7 @@ fn write_instruments(root: &Path, file_date: &str, rows: &[(&str, i128)]) {
         strings(rows.iter().map(|_| None).collect()),
         strings(rows.iter().map(|_| None).collect()),
         strings(rows.iter().map(|_| None).collect()),
+        strings(rows.iter().map(|_| None).collect()), // isin
     ];
     let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
     let file = std::fs::File::create(dir.join(format!("{file_date}.parquet"))).unwrap();
