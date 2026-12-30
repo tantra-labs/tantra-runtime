@@ -12926,6 +12926,18 @@
               }
             ]
           },
+          "dp_charges": {
+            "description": "Depository participant charge incl. its GST (delivery sells; once per ISIN per day; gap 0023).",
+            "default": {
+              "amount": "0",
+              "currency": "Inr"
+            },
+            "allOf": [
+              {
+                "$ref": "#/definitions/Money"
+              }
+            ]
+          },
           "exchange_charges": {
             "description": "Exchange transaction charges.",
             "allOf": [
@@ -23372,6 +23384,30 @@
             "enum": [
               "GTC"
             ]
+          },
+          {
+            "description": "Time-to-live: valid for `minutes` (1..=1440); build via [`TimeInForce::ttl`].",
+            "type": "object",
+            "required": [
+              "TTL"
+            ],
+            "properties": {
+              "TTL": {
+                "type": "object",
+                "required": [
+                  "minutes"
+                ],
+                "properties": {
+                  "minutes": {
+                    "description": "Lifetime in minutes (1..=1440).",
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0.0
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
           }
         ]
       },
