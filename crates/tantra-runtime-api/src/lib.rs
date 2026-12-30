@@ -17,6 +17,7 @@
 pub mod alerts;
 pub mod cache;
 pub mod capabilities;
+pub mod capital_gains;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod client_ops;

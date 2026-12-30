@@ -28,6 +28,9 @@ use tantra_ledger::allocation::concentration::{
     self as conc, BookValuation, ConcentrationSnapshot, InstrumentClassification, ProposedTrade,
 };
 use tantra_risk::{ConcentrationInput, ProposedExposure, evaluate_concentration};
+use tantra_runtime_api::capital_gains::{
+    CapitalGainsQuery, FinancialYearGainsDto, PortfolioCapitalGainsResponse, RealizedLotDto,
+};
 use tantra_runtime_api::rebalance::{
     MAX_REBALANCE_UNIVERSE, PortfolioRebalanceRequest, PortfolioRebalanceResponse, RebalanceLegDto,
     RebalanceTargetDto,
@@ -678,6 +681,157 @@ fn gate_report_dto(report: &tantra_risk::ConcentrationReport) -> GateReportDto {
         pre_effective_holdings: report.pre_effective_holdings,
         post_effective_holdings: report.post_effective_holdings,
     }
+}
+
+/// `GET /portfolios/{id}/capital-gains`: FIFO-realized delivery-equity gains from the stored
+/// trades and their recorded fees (plan 0036 phase 4). Nothing is stored or priced live.
+pub(crate) async fn get_portfolio_capital_gains(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    crate::ApiQuery(query): crate::ApiQuery<CapitalGainsQuery>,
+) -> Response {
+    use tantra_core::OrderSide;
+    use tantra_ledger::capital_gains::{
+        CapitalGainsError, GainTerm, IndianFinancialYear, RealizationFill, realize_fifo_with_open,
+        summarize_by_financial_year,
+    };
+
+    let doc = match stored_document_for(&state, &caller.0, &id).await {
+        Ok(d) => d,
+        Err(response) => return response,
+    };
+    let selected = match query.fy.as_deref() {
+        None => None,
+        Some(raw) => match IndianFinancialYear::parse(raw) {
+            Ok(y) => Some(y),
+            Err(_) => {
+                return unprocessable(
+                    format!("fy must look like 2026-27, got {raw}"),
+                    json!({"reason": "invalid_financial_year"}),
+                );
+            }
+        },
+    };
+    let mut ordered: Vec<(usize, chrono::NaiveDate, &tantra_core::FillReport)> = doc
+        .trades
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.quantity.value().is_zero())
+        .map(|(i, t)| (i, t.timestamp.date_naive(), t))
+        .collect();
+    ordered.sort_by_key(|(i, date, t)| (*date, matches!(t.side, OrderSide::Sell), *i));
+    let mut fills = Vec::with_capacity(ordered.len());
+    let mut unrecorded: BTreeSet<InstrumentId> = BTreeSet::new();
+    for (_, date, t) in &ordered {
+        let charges = match &t.fee_breakdown {
+            Some(b) => match b.total() {
+                Ok(m) => m.amount(),
+                Err(err) => {
+                    return unprocessable(
+                        format!("fee breakdown is inconsistent: {err}"),
+                        json!({"reason": "invalid_trade"}),
+                    );
+                }
+            },
+            None => {
+                unrecorded.insert(t.instrument.clone());
+                t.fee.amount()
+            }
+        };
+        fills.push(RealizationFill {
+            instrument: t.instrument.clone(),
+            side: t.side,
+            trade_date: *date,
+            price: t.price.value(),
+            quantity: t.quantity.value(),
+            charges,
+        });
+    }
+    let (lots, _open) = match realize_fifo_with_open(&fills) {
+        Ok(v) => v,
+        Err(CapitalGainsError::Oversold {
+            instrument,
+            date,
+            short_by,
+        }) => {
+            return unprocessable(
+                format!("oversold {instrument} on {date} by {short_by}"),
+                json!({"reason": "oversold", "instrument": instrument,
+                       "date": date.to_string(), "short_by": short_by.to_string()}),
+            );
+        }
+        Err(CapitalGainsError::OutOfOrder { date }) => {
+            return unprocessable(
+                format!("trade dated {date} is out of order"),
+                json!({"reason": "out_of_order", "date": date.to_string()}),
+            );
+        }
+        Err(err) => {
+            return unprocessable(err.to_string(), json!({"reason": "invalid_trade"}));
+        }
+    };
+    let summaries = summarize_by_financial_year(&lots);
+    let mut years: Vec<IndianFinancialYear> = summaries.iter().map(|s| s.year).collect();
+    years.sort();
+    years.dedup();
+    let chosen = selected.or_else(|| years.last().copied());
+    let summary = chosen.map(|y| match summaries.iter().find(|s| s.year == y) {
+        Some(s) => FinancialYearGainsDto {
+            year: y.label(),
+            short_term_gain: s.short_term_gain,
+            long_term_gain: s.long_term_gain,
+            total_gain: s.total_gain,
+            proceeds: s.proceeds,
+            cost: s.cost,
+            charges: s.charges,
+            lot_count: u32::try_from(s.lot_count).unwrap_or(u32::MAX),
+        },
+        None => FinancialYearGainsDto {
+            year: y.label(),
+            short_term_gain: Decimal::ZERO,
+            long_term_gain: Decimal::ZERO,
+            total_gain: Decimal::ZERO,
+            proceeds: Decimal::ZERO,
+            cost: Decimal::ZERO,
+            charges: Decimal::ZERO,
+            lot_count: 0,
+        },
+    });
+    let realized_instruments: BTreeSet<&InstrumentId> =
+        lots.iter().map(|l| &l.instrument).collect();
+    let fees_recorded = !unrecorded.iter().any(|i| realized_instruments.contains(i));
+    let lots_dto = lots
+        .iter()
+        .filter(|l| chosen.is_some_and(|y| IndianFinancialYear::containing(l.sell_date) == y))
+        .map(|l| RealizedLotDto {
+            instrument: l.instrument.clone(),
+            quantity: l.quantity,
+            buy_date: l.buy_date,
+            sell_date: l.sell_date,
+            buy_price: l.buy_price,
+            sell_price: l.sell_price,
+            buy_charges: l.buy_charges,
+            sell_charges: l.sell_charges,
+            cost: l.cost,
+            proceeds: l.proceeds,
+            gain: l.gain,
+            holding_days: l.holding_days,
+            term: match l.term {
+                GainTerm::ShortTerm => "short_term",
+                GainTerm::LongTerm => "long_term",
+            }
+            .to_owned(),
+        })
+        .collect();
+    success(PortfolioCapitalGainsResponse {
+        currency: doc.base_currency,
+        financial_years: years.iter().map(IndianFinancialYear::label).collect(),
+        year: chosen.map(|y| y.label()),
+        summary,
+        lots: lots_dto,
+        fees_recorded,
+    })
 }
 
 /// Most trades one impact request may carry.

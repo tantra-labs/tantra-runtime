@@ -3936,6 +3936,95 @@
         ]
       }
     },
+    "/portfolios/{id}/capital-gains": {
+      "get": {
+        "tags": [
+          "portfolio"
+        ],
+        "summary": "Realized FIFO capital gains of a stored portfolio for one financial year",
+        "operationId": "getPortfoliosByIdCapitalGains",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          },
+          {
+            "name": "fy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": null,
+        "responses": {
+          "200": {
+            "description": "Realized lots and financial-year totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_PortfolioCapitalGainsResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v1",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/PortfolioCapitalGainsResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "read"
+            ]
+          }
+        ]
+      },
+      "post": null,
+      "put": null,
+      "patch": null,
+      "delete": null
+    },
     "/portfolios/{id}/document": {
       "get": {
         "tags": [
@@ -13060,6 +13149,63 @@
           }
         }
       },
+      "FinancialYearGainsDto": {
+        "title": "FinancialYearGainsDto",
+        "description": "Realized totals for one financial year.",
+        "type": "object",
+        "required": [
+          "charges",
+          "cost",
+          "long_term_gain",
+          "lot_count",
+          "proceeds",
+          "short_term_gain",
+          "total_gain",
+          "year"
+        ],
+        "properties": {
+          "charges": {
+            "description": "Buy plus sell charges included in the figures.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "cost": {
+            "description": "Purchase cost including buy charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "long_term_gain": {
+            "description": "Net gain on lots held longer than a year.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "lot_count": {
+            "description": "Number of realized lots.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "proceeds": {
+            "description": "Sale proceeds net of sell charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "short_term_gain": {
+            "description": "Net gain on lots held up to a year.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "total_gain": {
+            "description": "Short- plus long-term gain.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "year": {
+            "description": "Financial year label such as `2026-27`.",
+            "type": "string"
+          }
+        }
+      },
       "ForecastHorizonStep": {
         "description": "Forward quantile step for Tab 11 (`Forecasting`).",
         "type": "object",
@@ -17720,6 +17866,63 @@
           }
         }
       },
+      "PortfolioCapitalGainsResponse": {
+        "title": "PortfolioCapitalGainsResponse",
+        "description": "Capital gains of one portfolio for the selected financial year.",
+        "type": "object",
+        "required": [
+          "currency",
+          "fees_recorded",
+          "financial_years",
+          "lots"
+        ],
+        "properties": {
+          "currency": {
+            "description": "Portfolio base currency.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Currency"
+              }
+            ]
+          },
+          "fees_recorded": {
+            "description": "False when any trade in an instrument with realized lots has no itemized fee record.",
+            "type": "boolean"
+          },
+          "financial_years": {
+            "description": "Labels of every financial year with sales, ascending.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lots": {
+            "description": "Realized lots of the selected year, by sale date.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/RealizedLotDto"
+            }
+          },
+          "summary": {
+            "description": "Totals for the selected year (zeros when it has no sales).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FinancialYearGainsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "year": {
+            "description": "Selected financial year label, when any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PortfolioHolding": {
         "title": "PortfolioHolding",
         "description": "`GET /portfolio/holdings`: one valued delivery holding.",
@@ -18348,6 +18551,95 @@
               "null"
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          }
+        }
+      },
+      "RealizedLotDto": {
+        "title": "RealizedLotDto",
+        "description": "One FIFO-matched buy/sell pair.",
+        "type": "object",
+        "required": [
+          "buy_charges",
+          "buy_date",
+          "buy_price",
+          "cost",
+          "gain",
+          "holding_days",
+          "instrument",
+          "proceeds",
+          "quantity",
+          "sell_charges",
+          "sell_date",
+          "sell_price",
+          "term"
+        ],
+        "properties": {
+          "buy_charges": {
+            "description": "Buy charges apportioned to this lot.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "buy_date": {
+            "description": "Purchase date.",
+            "type": "string",
+            "format": "date"
+          },
+          "buy_price": {
+            "description": "Purchase price per unit.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "cost": {
+            "description": "Cost including buy charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "gain": {
+            "description": "Realized gain (proceeds minus cost).",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "holding_days": {
+            "description": "Days between purchase and sale.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "instrument": {
+            "description": "Instrument sold.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "proceeds": {
+            "description": "Proceeds net of sell charges.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "quantity": {
+            "description": "Matched quantity.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sell_charges": {
+            "description": "Sell charges apportioned to this lot.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "sell_date": {
+            "description": "Sale date.",
+            "type": "string",
+            "format": "date"
+          },
+          "sell_price": {
+            "description": "Sale price per unit.",
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "term": {
+            "description": "`short_term` or `long_term`.",
+            "type": "string"
           }
         }
       },

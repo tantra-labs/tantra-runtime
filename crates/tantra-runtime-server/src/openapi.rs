@@ -2901,6 +2901,41 @@ impl OpenApiDocument {
             security: vec![],
         });
         self.paths.insert("/fees/estimate".to_string(), fees);
+
+        let cg_schema = register_schema::<
+            ResponseEnvelope<tantra_runtime_api::capital_gains::PortfolioCapitalGainsResponse>,
+        >(&mut self.components.schemas);
+        for (name, schema) in [
+            (
+                "PortfolioCapitalGainsResponse",
+                schema_of::<tantra_runtime_api::capital_gains::PortfolioCapitalGainsResponse>(),
+            ),
+            (
+                "FinancialYearGainsDto",
+                schema_of::<tantra_runtime_api::capital_gains::FinancialYearGainsDto>(),
+            ),
+            (
+                "RealizedLotDto",
+                schema_of::<tantra_runtime_api::capital_gains::RealizedLotDto>(),
+            ),
+        ] {
+            self.components.schemas.insert(name.to_string(), schema);
+        }
+        let mut gains = empty_path_item();
+        gains.get = Some(Operation {
+            tags: vec!["portfolio".to_string()],
+            summary: "Realized FIFO capital gains of a stored portfolio for one financial year"
+                .to_string(),
+            operation_id: "getPortfoliosByIdCapitalGains".to_string(),
+            parameters: vec![path_param("id"), query_param("fy")],
+            request_body: None,
+            responses: ok("Realized lots and financial-year totals", cg_schema),
+            max_body_bytes: None,
+            deprecated: false,
+            security: vec![],
+        });
+        self.paths
+            .insert("/portfolios/{id}/capital-gains".to_string(), gains);
     }
 
     /// Registers typed `POST /trade-plan` operation and its request/response schemas.
