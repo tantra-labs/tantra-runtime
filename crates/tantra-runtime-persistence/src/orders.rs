@@ -237,11 +237,12 @@ pub(crate) fn order_type_decode(s: &str) -> Option<OrderType> {
 }
 
 /// Canonical lowercase time-in-force string for storage.
-pub(crate) fn tif_str(tif: TimeInForce) -> &'static str {
+pub(crate) fn tif_str(tif: TimeInForce) -> String {
     match tif {
-        TimeInForce::Day => "day",
-        TimeInForce::Ioc => "ioc",
-        TimeInForce::Gtc => "gtc",
+        TimeInForce::Day => "day".to_string(),
+        TimeInForce::Ioc => "ioc".to_string(),
+        TimeInForce::Gtc => "gtc".to_string(),
+        TimeInForce::Ttl { minutes } => format!("ttl:{minutes}"),
     }
 }
 
@@ -251,7 +252,10 @@ pub(crate) fn tif_decode(s: &str) -> Option<TimeInForce> {
         "day" => Some(TimeInForce::Day),
         "ioc" => Some(TimeInForce::Ioc),
         "gtc" => Some(TimeInForce::Gtc),
-        _ => None,
+        other => other
+            .strip_prefix("ttl:")
+            .and_then(|m| m.parse::<u16>().ok())
+            .and_then(|m| TimeInForce::ttl(m).ok()),
     }
 }
 
@@ -327,7 +331,7 @@ impl OrderStore {
         let instrument = req.instrument.to_string();
         let side = side_str(req.side).to_string();
         let order_type = order_type_encode(req.order_type);
-        let tif = tif_str(req.tif).to_string();
+        let tif = tif_str(req.tif);
         let quantity = req.quantity.value().to_string();
         let algo_id = req.algo_id.as_str().to_string();
         let client_id = req.client_id_str().to_string();

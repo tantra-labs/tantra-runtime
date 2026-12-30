@@ -469,7 +469,7 @@ impl ExecGateway {
         request.product = product;
         request.tif = match tif {
             TimeInForce::Ioc => TimeInForce::Ioc,
-            TimeInForce::Day | TimeInForce::Gtc => TimeInForce::Day,
+            TimeInForce::Day | TimeInForce::Gtc | TimeInForce::Ttl { .. } => TimeInForce::Day,
         };
         let result = self
             .exchange
