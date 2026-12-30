@@ -21,7 +21,7 @@ async fn test_sqlx_order_repository_ddd() {
     let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
-    let mut store = SqlxOrderStore::new(&db);
+    let store = SqlxOrderStore::new(&db);
     let cid = ClientOrderId::new(uuid::Uuid::from_u128(1));
     let algo = AlgoId::new("algo_momentum");
     let acc = AccountId::new("ACC_123");
@@ -68,7 +68,7 @@ async fn test_sqlx_position_repository_ddd() {
     let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
-    let mut store = SqlxPositionStore::new(&db);
+    let store = SqlxPositionStore::new(&db);
     let acc = AccountId::new("ACC_123");
     let instrument = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 
@@ -125,7 +125,7 @@ async fn test_sqlx_account_repository_ddd() {
     let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
-    let mut store = SqlxAccountStore::new(&db);
+    let store = SqlxAccountStore::new(&db);
     let acc = AccountId::new("ACC_999");
     let algo = AlgoId::new("algo_hft");
 
@@ -153,7 +153,7 @@ async fn test_sqlx_ledger_repository_ddd() {
     let db = support::test_db().await;
     migrate(&db).await.unwrap();
 
-    let mut store = SqlxLedgerStore::new(&db, Currency::Inr);
+    let store = SqlxLedgerStore::new(&db, Currency::Inr);
     let tx_id = TransactionId::new("TX_100");
 
     let tx = Transaction::try_from_money_legs(
@@ -171,11 +171,11 @@ async fn test_sqlx_ledger_repository_ddd() {
     )
     .unwrap();
 
-    let posted_id = store.post_entry(&tx).unwrap();
+    let posted_id = store.post_entry(&AccountId::new("A1"), &tx).unwrap();
     assert_eq!(posted_id, tx_id);
 
     let cash_bal = store
-        .get_balance(&AccountCode::new(AccountCode::CASH_AT_BROKER))
+        .get_balance(&AccountId::new("A1"), &AccountCode::new(AccountCode::CASH_AT_BROKER))
         .unwrap();
     assert_eq!(cash_bal, Money::inr(dec!(500_000.00)));
 }

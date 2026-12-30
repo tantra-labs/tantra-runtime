@@ -123,7 +123,7 @@ impl PortfolioReader for LedgerPortfolioReader {
             return Ok(vec![acct.cash]);
         }
         let code = AccountCode::new(AccountCode::CASH_AT_BROKER);
-        match self.ledger.get_balance(&code) {
+        match self.ledger.get_balance(account, &code) {
             Ok(balance) => Ok(vec![balance]),
             Err(_) => Ok(vec![]),
         }

@@ -204,7 +204,7 @@ impl SharedLedger {
         let Some(account_id) = fill.account_id.as_deref().map(AccountId::new) else {
             return;
         };
-        let mut positions = self
+        let positions = self
             .positions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -302,7 +302,7 @@ impl SharedLedger {
             OrderSide::Buy => -notional,
             OrderSide::Sell => notional,
         };
-        let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
+        let accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(account) = accounts.get_account(&account_id).ok().flatten() {
             let updated = AccountRecord {
                 cash: Money::new(account.cash.amount() + delta, account.cash.currency()),
@@ -372,7 +372,7 @@ impl SharedLedger {
             &tantra_core::uuid::Uuid::NAMESPACE_URL,
             client_order_id.as_bytes(),
         ));
-        let mut orders = self.orders.lock().unwrap_or_else(PoisonError::into_inner);
+        let orders = self.orders.lock().unwrap_or_else(PoisonError::into_inner);
         if let Ok(Some(mut record)) = orders.get_order(&id) {
             record.filled_quantity = filled_quantity;
             record.avg_fill_price = Some(avg_fill_price);
@@ -398,7 +398,7 @@ impl AccountRepository for SharedLedger {
             .get_account(id)
     }
 
-    fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError> {
+    fn save_account(&self, account: &AccountRecord) -> Result<(), DomainError> {
         self.accounts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -413,7 +413,7 @@ impl AccountRepository for SharedLedger {
     }
 
     fn save_account_expecting(
-        &mut self,
+        &self,
         account: &AccountRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -439,14 +439,14 @@ impl PositionRepository for SharedLedger {
             .get_positions(account_id)
     }
 
-    fn save_lot(&mut self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
+    fn save_lot(&self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
         self.positions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .save_lot(account_id, lot)
     }
 
-    fn match_lots(&mut self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
+    fn match_lots(&self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
         self.positions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -462,7 +462,7 @@ impl OrderRepository for SharedLedger {
             .get_order(id)
     }
 
-    fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
+    fn save_order(&self, record: &OrderRecord) -> Result<(), DomainError> {
         self.orders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -477,7 +477,7 @@ impl OrderRepository for SharedLedger {
     }
 
     fn save_order_expecting(
-        &mut self,
+        &self,
         record: &OrderRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -496,17 +496,21 @@ impl OrderRepository for SharedLedger {
 }
 
 impl LedgerRepository for SharedLedger {
-    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
+    fn post_entry(
+        &self,
+        account: &AccountId,
+        tx: &Transaction,
+    ) -> Result<TransactionId, DomainError> {
         self.ledger
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .post_entry(tx)
+            .post_entry(account, tx)
     }
 
-    fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError> {
+    fn get_balance(&self, account: &AccountId, code: &AccountCode) -> Result<Money, DomainError> {
         self.ledger
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_balance(account)
+            .get_balance(account, code)
     }
 }

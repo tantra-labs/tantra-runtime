@@ -45,7 +45,7 @@ use tantra_ledger::journal::{ProductType, TaxBreakdown, TaxCalculator, Transacti
 
 use crate::strategy::{LedgerContext, Strategy, StrategyContext, StrategyRunner};
 use tantra_ledger::portfolio::{
-    AccountState, ClearingCalendar, DematHoldings, Fill, PositionSide, Product, SettlementEngine,
+    AccountState, ClearingCalendar, DematHoldings, PositionSide, Product, SettlementEngine,
     SettlementInstruction,
 };
 use tantra_risk::RiskEngine;
@@ -1450,20 +1450,8 @@ impl<S: Strategy> BacktestEngine<S> {
         // ClearingCalendar supplies the settlement date (T+1 for Delivery,
         // respecting weekends/holidays; same-day otherwise), and
         // SettlementEngine::create_instruction supplies the signed cash flow.
-        let kfill = Fill {
-            trade_id: fill_id.clone(),
-            instrument: order.instrument.clone(),
-            side: if order.side == OrderSide::Buy {
-                PositionSide::Long
-            } else {
-                PositionSide::Short
-            },
-            quantity: Quantity::try_new(filled_qty).expect("positive filled_qty"),
-            price: fill_price,
-            product: to_settlement_product(self.product_type),
-            timestamp,
-            account_id: "default".to_string(),
-        };
+        let mut kfill = fill_report.clone();
+        kfill.product = to_settlement_product(self.product_type);
         let instruction = self
             .settlement_engine
             .create_instruction(&kfill, "default".to_string());
@@ -1495,7 +1483,20 @@ impl<S: Strategy> BacktestEngine<S> {
                         self.pending_margin_holdbacks
                             .push((instruction.settle_date, holdback));
                     }
-                    if self.demat_holdings.free_holdings(&order.instrument).value() >= filled_qty {
+                    // Trade-time Demat blocking: free shares move into
+                    // `unsettled_payables` and are released on T+1. An
+                    // oversell (BTST) is refused here and relies on the
+                    // margin holdback above instead.
+                    if self
+                        .demat_holdings
+                        .block_for_delivery(
+                            order.instrument.clone(),
+                            Quantity::try_new(filled_qty).expect("positive filled_qty"),
+                            instruction.settle_date,
+                            fill_id,
+                        )
+                        .is_ok()
+                    {
                         self.pending_instructions.push(instruction.clone());
                     }
                 }

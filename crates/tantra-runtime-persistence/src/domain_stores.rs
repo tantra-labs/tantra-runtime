@@ -185,7 +185,7 @@ impl OrderRepository for SqlxOrderStore {
         Ok(guard.get(id).map(|(r, _)| r.clone()))
     }
 
-    fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
+    fn save_order(&self, record: &OrderRecord) -> Result<(), DomainError> {
         let mut guard = self
             .cache
             .write()
@@ -207,7 +207,7 @@ impl OrderRepository for SqlxOrderStore {
     /// sync trait cannot await the database; use
     /// [`SqlxOrderStore::save_order_expecting_durable`] for the cross-process check.
     fn save_order_expecting(
-        &mut self,
+        &self,
         record: &OrderRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -310,16 +310,16 @@ impl PositionRepository for SqlxPositionStore {
         guard.get_positions(account_id)
     }
 
-    fn save_lot(&mut self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
-        let mut guard = self
+    fn save_lot(&self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
+        let guard = self
             .inner
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
         guard.save_lot(account_id, lot)
     }
 
-    fn match_lots(&mut self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
-        let mut guard = self
+    fn match_lots(&self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
+        let guard = self
             .inner
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
@@ -484,7 +484,7 @@ impl AccountRepository for SqlxAccountStore {
         Ok(guard.get(id).map(|(a, _)| a.clone()))
     }
 
-    fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError> {
+    fn save_account(&self, account: &AccountRecord) -> Result<(), DomainError> {
         let mut guard = self
             .cache
             .write()
@@ -505,7 +505,7 @@ impl AccountRepository for SqlxAccountStore {
     /// Cache-level optimistic concurrency; use
     /// [`SqlxAccountStore::save_account_expecting_durable`] for the cross-process check.
     fn save_account_expecting(
-        &mut self,
+        &self,
         account: &AccountRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -565,19 +565,23 @@ impl SqlxLedgerStore {
 }
 
 impl LedgerRepository for SqlxLedgerStore {
-    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
-        let mut guard = self
+    fn post_entry(
+        &self,
+        account: &AccountId,
+        tx: &Transaction,
+    ) -> Result<TransactionId, DomainError> {
+        let guard = self
             .inner
             .write()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        guard.post_entry(tx)
+        guard.post_entry(account, tx)
     }
 
-    fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError> {
+    fn get_balance(&self, account: &AccountId, code: &AccountCode) -> Result<Money, DomainError> {
         let guard = self
             .inner
             .read()
             .map_err(|e| DomainError::Storage(format!("lock error: {e}")))?;
-        guard.get_balance(account)
+        guard.get_balance(account, code)
     }
 }

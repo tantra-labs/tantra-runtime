@@ -26,7 +26,7 @@ async fn db() -> Database {
 
 #[tokio::test]
 async fn account_store_versions_and_rejects_stale_writes() {
-    let mut store = SqlxAccountStore::new(&db().await);
+    let store = SqlxAccountStore::new(&db().await);
     let id = AccountId::new("A1");
     assert_eq!(store.account_version(&id).unwrap(), 0);
     assert_eq!(store.save_account_expecting(&account("10"), 0).unwrap(), 1);

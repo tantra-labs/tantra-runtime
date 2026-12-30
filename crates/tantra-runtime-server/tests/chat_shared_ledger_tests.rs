@@ -222,7 +222,7 @@ fn ledger_repository_posts_and_reads_balances() {
     use tantra_ledger::Transaction;
     use tantra_ledger::journal::AccountCode;
 
-    let mut ledger = SharedLedger::new();
+    let ledger = SharedLedger::new();
     let tx = Transaction::try_from_money_legs(
         "t1",
         Utc::now(),
@@ -237,11 +237,14 @@ fn ledger_repository_posts_and_reads_balances() {
         "test",
     )
     .unwrap();
-    ledger.post_entry(&tx).unwrap();
+    ledger.post_entry(&AccountId::new("A1"), &tx).unwrap();
     let repo: Arc<dyn LedgerRepository> = Arc::new(ledger);
     assert_eq!(
-        repo.get_balance(&AccountCode::new(AccountCode::CASH_AT_BROKER))
-            .unwrap(),
+        repo.get_balance(
+            &AccountId::new("A1"),
+            &AccountCode::new(AccountCode::CASH_AT_BROKER),
+        )
+        .unwrap(),
         Money::inr(dec!(5000))
     );
 }
@@ -249,7 +252,7 @@ fn ledger_repository_posts_and_reads_balances() {
 #[test]
 fn shared_ledger_account_versioning_conflicts_on_stale_write() {
     use tantra_ledger::DomainError;
-    let mut ledger = SharedLedger::new();
+    let ledger = SharedLedger::new();
     let id = acct();
     assert_eq!(ledger.account_version(&id).unwrap(), 0);
     assert_eq!(

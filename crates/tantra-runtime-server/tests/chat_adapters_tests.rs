@@ -28,9 +28,9 @@ use tantra_runtime_server::chat_adapters::{
 
 #[tokio::test]
 async fn test_ledger_portfolio_reader() {
-    let mut accounts = InMemoryAccountRepository::new();
-    let mut positions = InMemoryPositionRepository::new();
-    let mut orders = InMemoryOrderRepository::new();
+    let accounts = InMemoryAccountRepository::new();
+    let positions = InMemoryPositionRepository::new();
+    let orders = InMemoryOrderRepository::new();
     let ledger = InMemoryLedgerRepository::new(Currency::Inr);
 
     let account_id = AccountId::new("ACCT-001");
