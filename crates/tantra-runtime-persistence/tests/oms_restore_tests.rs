@@ -205,6 +205,7 @@ async fn fees_are_restored_from_the_breakdown_and_unparsed_rows_counted() {
         gst: Money::inr(dec!(3.69)),
         stamp_duty: Money::inr(dec!(0.15)),
         sebi_charges: Money::inr(dec!(0.01)),
+        dp_charges: Money::inr(dec!(0)),
     };
     let json = serde_json::to_string(&breakdown).expect("json");
     FillStore::new(&db)

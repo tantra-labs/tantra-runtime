@@ -1361,6 +1361,7 @@ impl<S: Strategy> BacktestEngine<S> {
             gst: Money::new(fees.gst, currency),
             stamp_duty: Money::new(fees.stamp_duty, currency),
             sebi_charges: Money::new(fees.sebi_turnover, currency),
+            dp_charges: Money::new(Decimal::ZERO, currency),
         };
         let fee = Money::new(fees.total(), currency);
 
