@@ -117,6 +117,9 @@ fn order_record(status: tantra_core::OrderStatus) -> OrderRecord {
         status,
         created_at: ts,
         updated_at: ts,
+        product: None,
+        variety: None,
+        trigger_price: None,
     }
 }
 

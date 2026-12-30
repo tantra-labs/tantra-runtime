@@ -265,6 +265,7 @@ fn restore_entry(
             .iter()
             .map(|f| f.trade_id.clone())
             .collect::<BTreeSet<_>>(),
+        spec: None,
     })
     .map_err(|e| OmsRestoreError::InconsistentOrder {
         client_order_id: row.client_order_id.clone(),

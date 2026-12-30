@@ -460,6 +460,9 @@ fn map_manual_order(account: &AccountId, order: &ManualOrderRecord) -> OrderReco
         status: order.status,
         created_at,
         updated_at,
+        product: None,
+        variety: None,
+        trigger_price: None,
     }
 }
 

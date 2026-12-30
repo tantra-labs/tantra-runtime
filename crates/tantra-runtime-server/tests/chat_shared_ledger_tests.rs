@@ -62,6 +62,9 @@ fn order_record(id: &str) -> OrderRecord {
         status: OrderStatus::PendingNew,
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        product: None,
+        variety: None,
+        trigger_price: None,
     }
 }
 

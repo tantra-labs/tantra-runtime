@@ -674,6 +674,9 @@ fn record_into_shared(state: &AppState, account_id: &AccountId, order: &Order) {
         status: to_core_status(order.status()),
         created_at: order.created_at(),
         updated_at: order.created_at(),
+        product: None,
+        variety: None,
+        trigger_price: None,
     });
 }
 

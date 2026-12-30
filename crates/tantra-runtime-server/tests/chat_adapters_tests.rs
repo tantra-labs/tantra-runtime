@@ -90,6 +90,9 @@ async fn test_ledger_portfolio_reader() {
         status: OrderStatus::Filled,
         created_at: now,
         updated_at: now,
+        product: None,
+        variety: None,
+        trigger_price: None,
     };
     let ord2 = OrderRecord {
         client_order_id: ClientOrderId::new(uuid::Uuid::from_u128(2)),
@@ -107,6 +110,9 @@ async fn test_ledger_portfolio_reader() {
         status: OrderStatus::New,
         created_at: now + Duration::seconds(1),
         updated_at: now + Duration::seconds(1),
+        product: None,
+        variety: None,
+        trigger_price: None,
     };
     orders.save_order(&ord1).unwrap();
     orders.save_order(&ord2).unwrap();

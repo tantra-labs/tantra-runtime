@@ -43,6 +43,9 @@ async fn test_sqlx_order_repository_ddd() {
         status: OrderStatus::New,
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        product: None,
+        variety: None,
+        trigger_price: None,
     };
 
     // 1. Save and retrieve via OrderRepository trait
