@@ -16,6 +16,7 @@
    - **C8–C10 Options, Strategy Lifecycle & Webhooks**: No `/options/{expiries,resolve,greeks,synthetic-future,payoff,expired-bars}`, `POST /strategies/runs/{start,stop,close-all}` with mandatory `mode: "live" | "paper"`, or `POST /postbacks/{broker}`.
 
 3. Wire the new tantra-risk gate (plan 0005 closed, `a5112fe`/`0d47093`/`c6d1693`): route modifies through `RiskGate::check_modify` with a `RestingOrderSnapshot` from the OMS (add the account to it so account halts cover modifies), call `check_order_with_context` with broker margin (`MarginPort`) + ADV20, `check_mcp_gate` before MCP trading tools, `record_account_pnl`/`restore_account_daily_loss` from the loss reporter, and expose `engage/release_kill_switch_by` on `/kill-switch` and `set_restricted_scrips_by`.
+4. Adopt the tantra-ledger plan 0008 OMS/ledger (closed, `b592ae5`/`c096331`/`a30df3e`/`cb70e95`): persist `OrderSpec` and the new `OrderRecord` product/variety/trigger fields (`OrderEntryParts.spec`, `oms_restore.rs` sets `None` today), drive modifies through `request_modify(ReplaceDelta)`, send the broker calls in `Transition.oco_action`, keep GTTs in the OMS GTT book, size with `evaluate_risk_budget_marked`, and block margin / accrue MTF via `DoubleEntryLedger`.
 
 ## Why
 
