@@ -175,7 +175,10 @@ async fn test_sqlx_ledger_repository_ddd() {
     assert_eq!(posted_id, tx_id);
 
     let cash_bal = store
-        .get_balance(&AccountId::new("A1"), &AccountCode::new(AccountCode::CASH_AT_BROKER))
+        .get_balance(
+            &AccountId::new("A1"),
+            &AccountCode::new(AccountCode::CASH_AT_BROKER),
+        )
         .unwrap();
     assert_eq!(cash_bal, Money::inr(dec!(500_000.00)));
 }

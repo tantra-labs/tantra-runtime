@@ -278,6 +278,7 @@ impl MarketDataActor {
             Tick::Ltp { instrument, .. } => instrument,
             Tick::Quote { instrument, .. } => instrument,
             Tick::Depth { instrument, .. } => instrument,
+            Tick::Stats { instrument, .. } => instrument,
         };
 
         if !self.active_subscriptions.contains(instrument_id) {
@@ -374,6 +375,7 @@ impl MarketDataActor {
                 Tick::Ltp { instrument, .. } => instrument.clone(),
                 Tick::Quote { instrument, .. } => instrument.clone(),
                 Tick::Depth { instrument, .. } => instrument.clone(),
+                Tick::Stats { instrument, .. } => instrument.clone(),
             };
             latest.insert(key, tick);
         }

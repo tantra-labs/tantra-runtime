@@ -222,6 +222,7 @@ fn test_spread_crossing_penalty_and_adverse_fill_slippage_in_engine() {
         last_price: Some(Price::from_rupees("2500.00").unwrap()),
         exchange_ts: ts,
         receive_ts: ts,
+        stats: None,
     };
 
     // Trigger `on_trade` with a zero-volume LTP tick so the L2 ladder installed by `depth_tick` is preserved

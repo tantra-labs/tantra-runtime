@@ -509,6 +509,11 @@ impl Conn {
     }
 
     async fn forward_tick(&self, sender: &mut Sink, tick: &Tick) -> bool {
+        // A stats packet without a last price has nothing to quote; never
+        // fabricate a zero price for subscribers.
+        if matches!(tick, Tick::Stats { .. }) && tick.last_price().is_none() {
+            return false;
+        }
         let q = quote_of(tick);
         let symbols = [q.symbol.clone()];
         let mut data = json!({
@@ -713,6 +718,20 @@ fn quote_of(tick: &Tick) -> QuoteView {
             volume: None,
             ts_ms: exchange_ts.timestamp_millis(),
             kind: "depth",
+        },
+        Tick::Stats {
+            instrument,
+            last_price,
+            stats,
+            exchange_ts,
+            ..
+        } => QuoteView {
+            symbol: instrument.symbol().to_string(),
+            exchange: exchange_name(instrument),
+            price: last_price.map(|p| p.value()).unwrap_or(Decimal::ZERO),
+            volume: stats.volume.map(|v| v.value()),
+            ts_ms: exchange_ts.timestamp_millis(),
+            kind: "stats",
         },
     }
 }

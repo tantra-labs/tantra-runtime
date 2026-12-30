@@ -146,7 +146,7 @@ impl<S: Strategy> StrategyAdapter<S> {
     /// Sets the context clock to `ts_init` and dispatches `event` to the
     /// matching typed hook: a [`MarketEvent::Bar`] to [`Strategy::on_bar`],
     /// a [`Tick::Quote`] to [`Strategy::on_quote`], a [`Tick::Ltp`] to
-    /// [`Strategy::on_trade`]. A [`Tick::Depth`] or
+    /// [`Strategy::on_trade`]. A [`Tick::Depth`], [`Tick::Stats`] or
     /// [`MarketEvent::ConnectorStateChanged`] reaches no hook.
     pub fn on_event(&mut self, event: &MarketEvent, ts_init: DateTime<Utc>) -> Result<()> {
         self.ctx.set_now(ts_init);
@@ -155,7 +155,7 @@ impl<S: Strategy> StrategyAdapter<S> {
             MarketEvent::Tick(tick) => match tick {
                 Tick::Quote { .. } => self.inner.on_quote(&mut self.ctx, tick),
                 Tick::Ltp { .. } => self.inner.on_trade(&mut self.ctx, tick),
-                Tick::Depth { .. } => Ok(()),
+                Tick::Depth { .. } | Tick::Stats { .. } => Ok(()),
             },
             MarketEvent::ConnectorStateChanged(_) => Ok(()),
         }
