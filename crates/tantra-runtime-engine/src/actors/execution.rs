@@ -59,6 +59,7 @@ struct OrderAuditMeta {
     client_order_id: ClientOrderId,
     client_id: String,
     instrument: String,
+    instrument_id: tantra_core::InstrumentId,
 }
 
 /// Execution actor interfacing with broker adapters.
@@ -235,7 +236,7 @@ impl ExecutionActor {
         broker_order_id: &str,
         client_order_id: ClientOrderId,
         client_id: &str,
-        instrument: &str,
+        instrument: &tantra_core::InstrumentId,
     ) {
         if !self.order_audit_meta.contains_key(broker_order_id) {
             while self.order_audit_meta_order.len() >= DEFAULT_BROKER_INDEX_CAPACITY {
@@ -253,6 +254,7 @@ impl ExecutionActor {
                 client_order_id,
                 client_id: client_id.to_string(),
                 instrument: instrument.to_string(),
+                instrument_id: instrument.clone(),
             },
         );
     }
@@ -967,7 +969,7 @@ impl ExecutionActor {
                             &ack.order_id,
                             request.client_order_id,
                             request.client_id_str(),
-                            &request.instrument.to_string(),
+                            &request.instrument,
                         );
                         self.audit_or_queue(AuditEvent::BrokerAck {
                             request: Box::new(request.clone()),
@@ -1038,7 +1040,25 @@ impl ExecutionActor {
                 reply_to,
             } => {
                 let cancel_start = Instant::now();
-                let res = self.broker.cancel_order(&order_id).await;
+                // The message carries no instrument: use the one remembered at
+                // placement, else resolve it from the broker order book.
+                let cancel_req = match self
+                    .order_audit_meta
+                    .get(&order_id)
+                    .map(|meta| meta.instrument_id.clone())
+                {
+                    Some(instrument) => Ok(tantra_exec_core::cancel_by_order_id(
+                        instrument,
+                        order_id.clone(),
+                    )),
+                    None => {
+                        tantra_exec_core::cancel_request_from_book(&*self.broker, &order_id).await
+                    }
+                };
+                let res = match cancel_req {
+                    Ok(req) => self.broker.cancel_order(&req).await,
+                    Err(e) => Err(e),
+                };
                 let cancel_duration_us = cancel_start.elapsed().as_micros() as u64;
 
                 if res.is_ok() {

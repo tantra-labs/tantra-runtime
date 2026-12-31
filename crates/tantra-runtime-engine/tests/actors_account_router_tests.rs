@@ -72,16 +72,24 @@ impl BrokerExecutor for Scripted {
             Utc::now(),
         ))
     }
-    async fn cancel_order(&self, order_id: &str) -> Result<(), BrokerError> {
+    async fn cancel_order(&self, req: &tantra_core::CancelRequest) -> Result<(), BrokerError> {
+        let order_id = req
+            .order_id
+            .as_ref()
+            .map(|i| i.0.as_str())
+            .unwrap_or_default();
         self.record(&format!("cancel:{order_id}"));
         Ok(())
     }
     async fn modify_order(
         &self,
-        order_id: &str,
-        _p: Option<Price>,
-        _q: Option<Quantity>,
+        req: &tantra_core::ModifyRequest,
     ) -> Result<OrderAck, BrokerError> {
+        let order_id = req
+            .order_id
+            .as_ref()
+            .map(|i| i.0.as_str())
+            .unwrap_or_default();
         self.record(&format!("modify:{order_id}"));
         Ok(OrderAck::new(
             order_id,
@@ -231,10 +239,10 @@ async fn cancel_goes_to_the_owner_only() {
         .place_order(request(1, Some("acc-a")))
         .await
         .unwrap();
-    r.router.cancel_order("A1").await.unwrap();
+    r.router.cancel_order(&cancel_req("A1")).await.unwrap();
     assert_eq!(r.a.count("cancel:A1"), 1);
     assert_eq!(r.b.count("cancel"), 0);
-    let err = r.router.cancel_order("ZZ").await.unwrap_err();
+    let err = r.router.cancel_order(&cancel_req("ZZ")).await.unwrap_err();
     assert!(matches!(err, BrokerError::OrderNotFound(_)), "{err:?}");
 }
 
@@ -249,7 +257,11 @@ async fn an_order_id_owned_by_two_accounts_is_never_cancelled() {
         .place_order(request(2, Some("acc-b")))
         .await
         .unwrap();
-    let err = r.router.cancel_order("SAME").await.unwrap_err();
+    let err = r
+        .router
+        .cancel_order(&cancel_req("SAME"))
+        .await
+        .unwrap_err();
     match err {
         BrokerError::InvalidRequest(m) => assert!(m.contains("ambiguous"), "{m}"),
         other => panic!("unexpected {other:?}"),
@@ -266,7 +278,7 @@ async fn halted_engine_refuses_place_and_modify_but_allows_cancel() {
         .await
         .unwrap();
     r.router
-        .modify_order("A1", None, Some(Quantity::from_u64(5)))
+        .modify_order(&modify_req("A1", Quantity::from_u64(5)))
         .await
         .unwrap();
     assert_eq!(r.a.count("modify"), 1);
@@ -281,14 +293,14 @@ async fn halted_engine_refuses_place_and_modify_but_allows_cancel() {
     assert!(matches!(err, BrokerError::InvalidRequest(_)), "{err:?}");
     let err = r
         .router
-        .modify_order("A1", None, Some(Quantity::from_u64(6)))
+        .modify_order(&modify_req("A1", Quantity::from_u64(6)))
         .await
         .unwrap_err();
     assert!(matches!(err, BrokerError::InvalidRequest(_)), "{err:?}");
     assert_eq!(r.a.count("place"), 1);
     assert_eq!(r.a.count("modify"), 1);
 
-    r.router.cancel_order("A1").await.unwrap();
+    r.router.cancel_order(&cancel_req("A1")).await.unwrap();
     assert_eq!(r.a.count("cancel:A1"), 1);
 }
 
@@ -307,12 +319,12 @@ async fn find_by_client_order_id_makes_the_order_cancellable() {
     let uuid = Uuid::from_u128(77);
     *r.b.book.lock().unwrap() = Ok(vec![snapshot("B77", uuid)]);
     assert!(matches!(
-        r.router.cancel_order("B77").await,
+        r.router.cancel_order(&cancel_req("B77")).await,
         Err(BrokerError::OrderNotFound(_))
     ));
     let found = r.router.find_by_client_order_id(uuid).await.unwrap();
     assert_eq!(found.unwrap().order_id, "B77");
-    r.router.cancel_order("B77").await.unwrap();
+    r.router.cancel_order(&cancel_req("B77")).await.unwrap();
     assert_eq!(r.b.count("cancel:B77"), 1);
     assert_eq!(r.a.count("cancel"), 0);
 }
@@ -554,4 +566,22 @@ async fn operator_halt_refuses_even_a_closing_order() {
         .with(|e| e.halt_global("stop".to_string(), Utc::now()));
     assert!(r.router.place_order(sell(1, 5)).await.is_err());
     assert_eq!(r.a.count("place"), 0);
+}
+
+fn test_instrument() -> tantra_core::InstrumentId {
+    tantra_core::InstrumentId::try_new(tantra_core::Exchange::Nse, "SBIN").unwrap()
+}
+
+fn cancel_req(order_id: &str) -> tantra_core::CancelRequest {
+    tantra_exec_core::cancel_by_order_id(test_instrument(), order_id)
+}
+
+fn modify_req(order_id: &str, qty: Quantity) -> tantra_core::ModifyRequest {
+    tantra_exec_core::modify_by_order_id(
+        test_instrument(),
+        tantra_core::AlgoId::new("algo"),
+        order_id,
+        None,
+        Some(qty),
+    )
 }

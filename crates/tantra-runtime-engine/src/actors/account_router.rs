@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use tantra_core::{OrderAck, OrderRequest, OrderSide, Price, Quantity};
+use tantra_core::{CancelRequest, ModifyRequest, OrderAck, OrderRequest, OrderSide};
 use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, OrderCorrelationStore, OrderSnapshot,
     PositionSide, Product,
@@ -47,13 +47,15 @@ pub trait AccountRoute: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<OrderAck, BrokerError>;
     /// Cancel an order this route owns.
-    async fn route_cancel(&self, order_id: &str, now: DateTime<Utc>) -> Result<(), BrokerError>;
+    async fn route_cancel(
+        &self,
+        req: &CancelRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), BrokerError>;
     /// Modify an order this route owns.
     async fn route_modify(
         &self,
-        order_id: &str,
-        new_price: Option<Price>,
-        new_quantity: Option<Quantity>,
+        req: &ModifyRequest,
         now: DateTime<Utc>,
     ) -> Result<OrderAck, BrokerError>;
     /// Whether this route owns `order_id`.
@@ -307,29 +309,39 @@ impl BrokerExecutor for AccountRouter {
             .await
     }
 
-    async fn cancel_order(&self, order_id: &str) -> Result<(), BrokerError> {
+    async fn cancel_order(&self, req: &CancelRequest) -> Result<(), BrokerError> {
+        let order_id = req
+            .order_id
+            .as_ref()
+            .map(|id| id.0.as_str())
+            .ok_or_else(|| {
+                BrokerError::InvalidRequest(
+                    "cancel through the account router requires order_id".into(),
+                )
+            })?;
         match self.owner(order_id)? {
-            Some(entry) => entry.router.route_cancel(order_id, (self.clock)()).await,
+            Some(entry) => entry.router.route_cancel(req, (self.clock)()).await,
             None => Err(BrokerError::OrderNotFound(order_id.to_string())),
         }
     }
 
-    async fn modify_order(
-        &self,
-        order_id: &str,
-        new_price: Option<Price>,
-        new_quantity: Option<Quantity>,
-    ) -> Result<OrderAck, BrokerError> {
+    async fn modify_order(&self, req: &ModifyRequest) -> Result<OrderAck, BrokerError> {
+        let order_id = req
+            .order_id
+            .as_ref()
+            .map(|id| id.0.as_str())
+            .ok_or_else(|| {
+                BrokerError::InvalidRequest(
+                    "modify through the account router requires order_id".into(),
+                )
+            })?;
         let entry = self
             .owner(order_id)?
             .ok_or_else(|| BrokerError::OrderNotFound(order_id.to_string()))?;
         if self.halted() {
             return Err(BrokerError::InvalidRequest("trading is halted".into()));
         }
-        entry
-            .router
-            .route_modify(order_id, new_price, new_quantity, (self.clock)())
-            .await
+        entry.router.route_modify(req, (self.clock)()).await
     }
 
     async fn get_order_status(

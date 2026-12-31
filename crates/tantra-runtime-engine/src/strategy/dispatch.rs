@@ -95,6 +95,9 @@ fn map_broker_error(err: BrokerError) -> String {
             format!("broker rejection: {msg}")
         }
         BrokerError::RiskRefusal(_) => "broker rejection: pre-trade risk refusal".to_string(),
+        BrokerError::Unsupported { capability } => {
+            format!("broker rejection: capability not supported: {capability}")
+        }
     }
 }
 
@@ -772,8 +775,15 @@ impl BrokerAdapter for ZerodhaKiteAdapter {
 
     fn cancel_order(&self, broker_order_id: &str, now: DateTime<Utc>) -> Result<(), String> {
         if let Some(live) = &self.live {
-            return block_on_executor(&live.handle, live.executor.cancel_order(broker_order_id))?
-                .map_err(map_broker_error);
+            // The sync adapter boundary carries no instrument: resolve it from the
+            // broker order book, then cancel.
+            let executor = live.executor.clone();
+            return block_on_executor(&live.handle, async move {
+                let req =
+                    tantra_exec_core::cancel_request_from_book(&*executor, broker_order_id).await?;
+                executor.cancel_order(&req).await
+            })?
+            .map_err(map_broker_error);
         }
         cancel_on_venue(&self.venue, broker_order_id, now)
     }

@@ -13,6 +13,7 @@
 
 ## Recently completed (git history)
 
+- Root plan 0037 step 52 (2026-12-31): adopted tantra-exec plan 0006 `BrokerExecutor` API. `AccountRoute`/`AccountRouter` cancel and modify take core `CancelRequest`/`ModifyRequest` (order_id required); the execution actor cancels with the instrument remembered at placement, else `cancel_request_from_book`; the Zerodha sync adapter resolves cancels from the order book; `BrokerError::Unsupported` maps to a broker rejection. Also: Black-76 chain Greeks (`a9a4eb0`), AngelOne network identity (`d52aa47`), core `PortError` from the market store (`fa5b6f9`). New C1-C10 routes for these ports are gap 0080.
 - Root plan 0033 (2026-12-29, `0a1018d`): positions (on load in `document_for`), rebalance/impact bodies, block deals and alert universes use `InstrumentId::canonical_listing`; interim suffix retries removed.
 - Root plan 0027 runtime work through step 8 code items (2026-12-27): live execution config +
   holdings checks, `/readyz` live health, OMS pending flags restore (`031`), session lease (`030`,

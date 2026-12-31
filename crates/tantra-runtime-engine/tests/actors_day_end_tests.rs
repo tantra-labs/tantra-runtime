@@ -42,7 +42,7 @@ impl BrokerExecutor for PickyBroker {
             Utc::now(),
         ))
     }
-    async fn cancel_order(&self, _: &str) -> Result<(), BrokerError> {
+    async fn cancel_order(&self, _req: &tantra_core::CancelRequest) -> Result<(), BrokerError> {
         Ok(())
     }
     async fn get_order_status(&self, _: &str) -> Result<OrderStatus, BrokerError> {

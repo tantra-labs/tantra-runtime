@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use tantra_core::{OrderAck, OrderRequest, Price, Quantity};
+use tantra_core::{CancelRequest, ModifyRequest, OrderAck, OrderRequest};
 use tantra_exec_core::{
     BrokerError, BrokerExecutionEvent, BrokerExecutor, OrderCorrelationStore, Product,
 };
@@ -27,20 +27,20 @@ impl AccountRoute for ResilientRoute {
         Ok(self.0.route_order(req, product, now).await?.ack)
     }
 
-    async fn route_cancel(&self, order_id: &str, now: DateTime<Utc>) -> Result<(), BrokerError> {
-        self.0.route_cancel(order_id, now).await
+    async fn route_cancel(
+        &self,
+        req: &CancelRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), BrokerError> {
+        self.0.route_cancel(req, now).await
     }
 
     async fn route_modify(
         &self,
-        order_id: &str,
-        new_price: Option<Price>,
-        new_quantity: Option<Quantity>,
+        req: &ModifyRequest,
         now: DateTime<Utc>,
     ) -> Result<OrderAck, BrokerError> {
-        self.0
-            .route_modify(order_id, new_price, new_quantity, now)
-            .await
+        self.0.route_modify(req, now).await
     }
 
     fn owns_order(&self, order_id: &str) -> bool {

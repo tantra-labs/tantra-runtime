@@ -138,7 +138,12 @@ impl BrokerExecutor for Broker {
             Utc::now(),
         ))
     }
-    async fn cancel_order(&self, order_id: &str) -> Result<(), BrokerError> {
+    async fn cancel_order(&self, req: &tantra_core::CancelRequest) -> Result<(), BrokerError> {
+        let order_id = req
+            .order_id
+            .as_ref()
+            .map(|i| i.0.as_str())
+            .unwrap_or_default();
         self.state
             .lock()
             .unwrap()

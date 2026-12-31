@@ -506,7 +506,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
- "sha1",
+ "sha1 0.10.7",
  "sync_wrapper",
  "tokio",
  "tokio-tungstenite 0.24.0",
@@ -3675,6 +3675,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3959,7 +3970,7 @@ dependencies = [
  "rsa 0.9.10",
  "rust_decimal",
  "serde",
- "sha1",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "smallvec",
  "sqlx-core",
@@ -4439,11 +4450,16 @@ dependencies = [
  "async-trait",
  "chacha20poly1305",
  "chrono",
+ "data-encoding",
  "getrandom 0.3.4",
+ "hmac 0.13.0",
  "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "subtle",
  "tantra-core",
  "thiserror 1.0.69",
  "tokio",
@@ -4543,6 +4559,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "subtle",
  "tantra-core",
  "tantra-exec-auth",
  "tantra-exec-core",
@@ -5322,7 +5339,7 @@ dependencies = [
  "rand 0.8.8",
  "rustls",
  "rustls-pki-types",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 1.0.69",
  "utf-8",
 ]
@@ -5341,7 +5358,7 @@ dependencies = [
  "rand 0.9.5",
  "rustls",
  "rustls-pki-types",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
 ]
