@@ -31,7 +31,7 @@ use tantra_core::{
 pub const SCHEMA_VERSION: &str = "4";
 
 /// The API version every route is served under (`/api/{API_VERSION}/…`).
-pub const API_VERSION: &str = "v1";
+pub const API_VERSION: &str = "v2";
 
 /// The API version an envelope or manifest was written against.
 #[derive(
@@ -42,13 +42,13 @@ pub struct ApiVersion(String);
 
 impl Default for ApiVersion {
     fn default() -> Self {
-        // Default to v1 (API_VERSION) rather than an empty string.
+        // Default to v2 (API_VERSION) rather than an empty string.
         Self(API_VERSION.to_owned())
     }
 }
 
 impl ApiVersion {
-    /// The version as text, e.g. `v1`.
+    /// The version as text, e.g. `v2`.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -85,6 +85,22 @@ pub struct ResponseEnvelope<T> {
     /// The failure; absent on a success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorDetail>,
+    /// Response metadata (provenance, pagination cursor); absent when unset.
+    /// tantra-runtime gap 0079, plan 0020.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<EnvelopeMeta>,
+}
+
+/// Optional response metadata carried beside `data` in a [`ResponseEnvelope`].
+/// tantra-runtime gap 0079, plan 0020.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EnvelopeMeta {
+    /// Where the payload came from and how fresh it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<tantra_core::Provenance>,
+    /// Opaque cursor for the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 fn default_schema_version() -> String {
@@ -92,6 +108,13 @@ fn default_schema_version() -> String {
 }
 
 impl<T> ResponseEnvelope<T> {
+    /// Attaches response metadata (tantra-runtime gap 0079, plan 0020).
+    #[must_use]
+    pub fn with_meta(mut self, meta: EnvelopeMeta) -> Self {
+        self.meta = Some(meta);
+        self
+    }
+
     /// Unwraps a success, or returns the carried failure.
     ///
     /// An envelope with neither `data` nor `error` is a server bug and answers
@@ -119,6 +142,7 @@ impl ApiResponse {
             schema_version: default_schema_version(),
             data: Some(data),
             error: None,
+            meta: None,
         }
     }
 
@@ -129,6 +153,7 @@ impl ApiResponse {
             schema_version: default_schema_version(),
             data: None,
             error: Some(error),
+            meta: None,
         }
     }
 }
@@ -330,6 +355,8 @@ pub enum HttpMethod {
     Put,
     /// `DELETE`
     Delete,
+    /// `PATCH` (tantra-runtime gap 0079, plan 0020).
+    Patch,
 }
 
 impl HttpMethod {
@@ -340,6 +367,7 @@ impl HttpMethod {
             Self::Post => "POST",
             Self::Put => "PUT",
             Self::Delete => "DELETE",
+            Self::Patch => "PATCH",
         }
     }
 }
@@ -462,6 +490,7 @@ pub static WRITE_PATHS: &[(&str, &str)] = &[
     ("POST", "/bars"),
     ("PUT", "/trading-state"),
     ("POST", "/orders"),
+    ("POST", "/orders/basket"),
     ("POST", "/orders/{id}/cancel"),
     ("POST", "/positions/close"),
 ];

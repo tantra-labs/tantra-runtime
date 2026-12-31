@@ -248,3 +248,16 @@ fn screener_backtest_and_rebalance_schemas_expose_their_fields() {
         .unwrap();
     assert!(summary.contains("Read-only dry-run"), "{summary}");
 }
+
+/// tantra-runtime gap 0079, plan 0020: no null verbs; info.version is the spec version 2.0.0.
+#[test]
+fn path_items_have_no_null_methods_and_version_is_v2() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serializes");
+    assert_eq!(doc["info"]["version"], "2.0.0");
+    let paths = doc["paths"].as_object().expect("paths object");
+    for (path, item) in paths {
+        for (method, op) in item.as_object().expect("path item object") {
+            assert!(!op.is_null(), "{method} {path} serializes as null");
+        }
+    }
+}

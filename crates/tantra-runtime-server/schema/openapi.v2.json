@@ -38,11 +38,7 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts": {
       "get": {
@@ -106,10 +102,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/digests": {
       "get": {
@@ -160,14 +153,9 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/digests/preferences": {
-      "get": null,
       "post": {
         "tags": [
           "alerts"
@@ -277,13 +265,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/evaluate": {
-      "get": null,
       "post": {
         "tags": [
           "alerts"
@@ -333,10 +317,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/events": {
       "get": {
@@ -378,11 +359,7 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/presets": {
       "get": {
@@ -426,14 +403,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/presets/subscribe": {
-      "get": null,
       "post": {
         "tags": [
           "alerts"
@@ -595,10 +567,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/rules": {
       "get": {
@@ -823,15 +792,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/rules/{id}": {
-      "get": null,
-      "post": null,
-      "put": null,
       "patch": {
         "tags": [
           "alerts"
@@ -1081,7 +1044,6 @@
       }
     },
     "/alerts/rules/{id}/snooze": {
-      "get": null,
       "post": {
         "tags": [
           "alerts"
@@ -1237,16 +1199,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/alerts/{id}": {
-      "get": null,
-      "post": null,
-      "put": null,
-      "patch": null,
       "delete": {
         "tags": [
           "alerts"
@@ -1312,14 +1267,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/approvals/{id}/approve": {
-      "get": null,
       "post": {
         "tags": [
           "approvals"
@@ -1367,13 +1317,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/approvals/{id}/reject": {
-      "get": null,
       "post": {
         "tags": [
           "approvals"
@@ -1421,10 +1367,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/backtests": {
       "get": {
@@ -1492,10 +1435,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/backtests/{id}": {
       "get": {
@@ -1535,11 +1475,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/backtests/{id}/events": {
       "get": {
@@ -1579,11 +1515,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/backtests/{id}/journal": {
       "get": {
@@ -1623,14 +1555,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/bars": {
-      "get": null,
       "post": {
         "tags": [
           "market"
@@ -1668,13 +1595,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 16777216
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/bars/download": {
-      "get": null,
       "post": {
         "tags": [
           "bars"
@@ -1712,10 +1635,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4096
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/bars/{id}": {
       "get": {
@@ -1782,11 +1702,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/block-deals": {
       "get": {
@@ -1816,11 +1732,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/calendar": {
       "get": {
@@ -1850,11 +1762,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/capabilities": {
       "get": {
@@ -1878,11 +1786,7 @@
           }
         },
         "security": []
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/chat/threads": {
       "get": {
@@ -1933,7 +1837,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -1952,6 +1856,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -2033,7 +1948,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2058,6 +1973,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -2075,10 +2001,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/chat/threads/{id}": {
       "get": {
@@ -2120,7 +2043,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2145,6 +2068,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -2162,8 +2096,6 @@
           }
         ]
       },
-      "post": null,
-      "put": null,
       "patch": {
         "tags": [
           "chat"
@@ -2241,7 +2173,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2260,6 +2192,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -2323,7 +2266,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2342,6 +2285,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -2404,14 +2358,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/fees/estimate": {
-      "get": null,
       "post": {
         "tags": [
           "fees"
@@ -2456,7 +2405,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2475,6 +2424,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -2500,10 +2460,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/futures/buildup-cycle": {
       "get": {
@@ -2563,7 +2520,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -2588,6 +2545,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -2606,11 +2574,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/futures/heatmap": {
       "get": {
@@ -2699,11 +2663,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/health": {
       "get": {
@@ -2727,11 +2687,7 @@
           }
         },
         "security": []
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/instruments": {
       "get": {
@@ -2802,11 +2758,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/instruments/{id}": {
       "get": {
@@ -2846,11 +2798,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/instruments/{id}/profile": {
       "get": {
@@ -2890,14 +2838,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/mcp": {
-      "get": null,
       "post": {
         "tags": [
           "mcp"
@@ -2934,8 +2877,6 @@
         ],
         "x-tantra-max-body-bytes": 1048576
       },
-      "put": null,
-      "patch": null,
       "delete": {
         "tags": [
           "mcp"
@@ -2985,11 +2926,7 @@
           }
         },
         "security": []
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/options/chain": {
       "get": {
@@ -3040,7 +2977,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -3065,6 +3002,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -3083,11 +3031,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/options/oi-timeseries": {
       "get": {
@@ -3147,7 +3091,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -3172,6 +3116,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -3190,11 +3145,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders": {
       "get": {
@@ -3272,13 +3223,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders/basket": {
-      "get": null,
       "post": {
         "tags": [
           "orders"
@@ -3316,10 +3263,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 262144
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders/events": {
       "get": {
@@ -3368,11 +3312,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders/{id}": {
       "get": {
@@ -3412,14 +3352,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders/{id}/cancel": {
-      "get": null,
       "post": {
         "tags": [
           "orders"
@@ -3467,10 +3402,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/orders/{id}/fills": {
       "get": {
@@ -3510,11 +3442,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolio": {
       "get": {
@@ -3636,11 +3564,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolio/accounts": {
       "get": {
@@ -3670,11 +3594,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolio/holdings": {
       "get": {
@@ -3704,11 +3624,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolio/positions": {
       "get": {
@@ -3738,11 +3654,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolio/trades": {
       "get": {
@@ -3772,11 +3684,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios": {
       "get": {
@@ -3806,11 +3714,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios/{id}": {
       "get": {
@@ -3851,7 +3755,6 @@
           }
         ]
       },
-      "post": null,
       "put": {
         "tags": [
           "portfolios"
@@ -3898,7 +3801,6 @@
         ],
         "x-tantra-max-body-bytes": 2097152
       },
-      "patch": null,
       "delete": {
         "tags": [
           "portfolios"
@@ -3976,7 +3878,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -4001,6 +3903,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -4019,11 +3932,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios/{id}/document": {
       "get": {
@@ -4063,14 +3972,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios/{id}/impact": {
-      "get": null,
       "post": {
         "tags": [
           "portfolios"
@@ -4118,13 +4022,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios/{id}/rebalance": {
-      "get": null,
       "post": {
         "tags": [
           "portfolios"
@@ -4204,7 +4104,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -4223,6 +4123,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -4248,10 +4159,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/portfolios/{id}/risk": {
       "get": {
@@ -4291,14 +4199,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/positions/close": {
-      "get": null,
       "post": {
         "tags": [
           "trading"
@@ -4336,10 +4239,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/profile": {
       "get": {
@@ -4368,7 +4268,6 @@
           }
         ]
       },
-      "post": null,
       "put": {
         "tags": [
           "profile"
@@ -4404,9 +4303,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "patch": null,
-      "delete": null
+      }
     },
     "/profile/layouts": {
       "get": {
@@ -4434,15 +4331,9 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/profile/layouts/{name}": {
-      "get": null,
-      "post": null,
       "put": {
         "tags": [
           "profile"
@@ -4489,7 +4380,6 @@
         ],
         "x-tantra-max-body-bytes": 1048576
       },
-      "patch": null,
       "delete": {
         "tags": [
           "profile"
@@ -4553,15 +4443,9 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/profile/modules/{id}": {
-      "get": null,
-      "post": null,
       "put": {
         "tags": [
           "profile"
@@ -4608,7 +4492,6 @@
         ],
         "x-tantra-max-body-bytes": 1048576
       },
-      "patch": null,
       "delete": {
         "tags": [
           "profile"
@@ -4674,11 +4557,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/audit": {
       "get": {
@@ -4708,11 +4587,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/concentration": {
       "get": {
@@ -4742,11 +4617,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/equity-curve": {
       "get": {
@@ -4776,11 +4647,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/fees": {
       "get": {
@@ -4810,11 +4677,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/ledger": {
       "get": {
@@ -4844,11 +4707,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/snapshots": {
       "get": {
@@ -4878,11 +4737,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/tax": {
       "get": {
@@ -4912,11 +4767,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/reports/wac": {
       "get": {
@@ -4946,11 +4797,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/research/dossiers": {
       "get": {
@@ -5016,10 +4863,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 2097152
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/research/dossiers/{id}": {
       "get": {
@@ -5059,14 +4903,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/research/dossiers/{id}/verify": {
-      "get": null,
       "post": {
         "tags": [
           "research"
@@ -5112,10 +4951,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1024
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/screener/scans": {
       "get": {
@@ -5193,7 +5029,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5218,6 +5054,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -5236,11 +5083,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/session": {
       "get": {
@@ -5263,7 +5106,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5288,6 +5131,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -5300,11 +5154,7 @@
           }
         },
         "security": []
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/strategies": {
       "get": {
@@ -5372,13 +5222,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/strategies/verify": {
-      "get": null,
       "post": {
         "tags": [
           "strategies"
@@ -5416,10 +5262,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/stream": {
       "get": {
@@ -5449,11 +5292,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/catalog": {
       "get": {
@@ -5486,7 +5325,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5511,6 +5350,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -5529,14 +5379,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/correlation": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -5610,7 +5455,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5629,6 +5474,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -5654,13 +5510,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/events": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -5735,7 +5587,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5754,6 +5606,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -5779,13 +5642,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/forecast": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -5903,7 +5762,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -5922,6 +5781,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -5947,13 +5817,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/intraday": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -6078,7 +5944,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -6097,6 +5963,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -6122,13 +5999,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/options-overlay": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -6236,7 +6109,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -6255,6 +6128,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -6280,13 +6164,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/outlier-news": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -6363,7 +6243,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -6382,6 +6262,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -6407,13 +6298,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/experimental-analysis/returns": {
-      "get": null,
       "post": {
         "tags": [
           "experimental-analysis"
@@ -6574,7 +6461,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -6593,6 +6480,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -6618,13 +6516,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/indicators/compute": {
-      "get": null,
       "post": {
         "tags": [
           "library"
@@ -6725,10 +6619,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/library/entries": {
       "get": {
@@ -6795,11 +6686,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/library/entries/{id}": {
       "get": {
@@ -6848,14 +6735,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/signal-study": {
-      "get": null,
       "post": {
         "tags": [
           "library"
@@ -6977,13 +6859,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/strategy-loop/evaluate": {
-      "get": null,
       "post": {
         "tags": [
           "strategy-loop"
@@ -7284,7 +7162,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -7303,6 +7181,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -7328,13 +7217,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/strategy-loop/recommend-hedge": {
-      "get": null,
       "post": {
         "tags": [
           "strategy-loop"
@@ -7503,7 +7388,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -7522,6 +7407,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -7547,13 +7443,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/studies/strategy-loop/sweep": {
-      "get": null,
       "post": {
         "tags": [
           "strategy-loop"
@@ -7608,7 +7500,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -7627,6 +7519,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -7652,10 +7555,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/sweeps": {
       "get": {
@@ -7723,10 +7623,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 4194304
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/sweeps/{id}": {
       "get": {
@@ -7766,11 +7663,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/sweeps/{id}/journal": {
       "get": {
@@ -7810,11 +7703,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/accounts": {
       "get": {
@@ -7882,10 +7771,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/calendar": {
       "get": {
@@ -7925,11 +7811,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/compare": {
       "get": {
@@ -7996,11 +7878,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/notes": {
       "get": {
@@ -8087,10 +7965,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/overview": {
       "get": {
@@ -8148,11 +8023,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/trades": {
       "get": {
@@ -8219,16 +8090,9 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trade-journal/trades/{id}": {
-      "get": null,
-      "post": null,
-      "put": null,
       "patch": {
         "tags": [
           "trade-journal"
@@ -8276,11 +8140,9 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "delete": null
+      }
     },
     "/trade-plan": {
-      "get": null,
       "post": {
         "tags": [
           "research"
@@ -8389,10 +8251,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/trading-state": {
       "get": {
@@ -8415,7 +8274,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -8434,6 +8293,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -8459,7 +8329,6 @@
           }
         ]
       },
-      "post": null,
       "put": {
         "tags": [
           "trading"
@@ -8516,7 +8385,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -8535,6 +8404,17 @@
                       "anyOf": [
                         {
                           "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
                         },
                         {
                           "type": "null"
@@ -8560,9 +8440,7 @@
           }
         ],
         "x-tantra-max-body-bytes": 1048576
-      },
-      "patch": null,
-      "delete": null
+      }
     },
     "/universes": {
       "get": {
@@ -8613,7 +8491,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -8638,6 +8516,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -8656,11 +8545,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/universes/{id}": {
       "get": {
@@ -8702,7 +8587,7 @@
                   "properties": {
                     "api_version": {
                       "description": "The API version the server answered under.",
-                      "default": "v1",
+                      "default": "v2",
                       "type": "string"
                     },
                     "data": {
@@ -8727,6 +8612,17 @@
                         }
                       ]
                     },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "schema_version": {
                       "description": "The wire schema version the payload was written against.",
                       "default": "4",
@@ -8745,11 +8641,7 @@
             ]
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     },
     "/ws/chat": {
       "get": {
@@ -8777,11 +8669,7 @@
             "Bearer": []
           }
         ]
-      },
-      "post": null,
-      "put": null,
-      "patch": null,
-      "delete": null
+      }
     }
   },
   "components": {
@@ -10544,6 +10432,46 @@
           }
         }
       },
+      "DataQuality": {
+        "description": "Quality of a data point's source.\n\nThere is deliberately no `Synthetic` variant: fabricated fallbacks are forbidden; unavailable data is reported as [`DataQuality::Unavailable`].",
+        "oneOf": [
+          {
+            "description": "Real-time from the primary source.",
+            "type": "string",
+            "enum": [
+              "live"
+            ]
+          },
+          {
+            "description": "Delayed feed.",
+            "type": "string",
+            "enum": [
+              "delayed"
+            ]
+          },
+          {
+            "description": "Served from a cache.",
+            "type": "string",
+            "enum": [
+              "cached"
+            ]
+          },
+          {
+            "description": "Historical replay.",
+            "type": "string",
+            "enum": [
+              "replay"
+            ]
+          },
+          {
+            "description": "Source could not supply the data.",
+            "type": "string",
+            "enum": [
+              "unavailable"
+            ]
+          }
+        ]
+      },
       "DataSourceStatus": {
         "description": "Market data & feed connectivity summary for the left control rail.",
         "type": "object",
@@ -10763,6 +10691,30 @@
             ]
           }
         ]
+      },
+      "EnvelopeMeta": {
+        "description": "Optional response metadata carried beside `data` in a [`ResponseEnvelope`]. tantra-runtime gap 0079, plan 0020.",
+        "type": "object",
+        "properties": {
+          "next_cursor": {
+            "description": "Opaque cursor for the next page; absent on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "description": "Where the payload came from and how fresh it is.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Provenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "ErrorCode": {
         "title": "ErrorCode",
@@ -18467,6 +18419,43 @@
           }
         }
       },
+      "Provenance": {
+        "description": "Where a value came from and how fresh it is. Caller supplies all times.",
+        "type": "object",
+        "required": [
+          "as_of",
+          "quality",
+          "source"
+        ],
+        "properties": {
+          "age_ms": {
+            "description": "Age of the value in milliseconds, when known.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "as_of": {
+            "description": "Timestamp the value is valid as of.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "quality": {
+            "description": "Quality of the source.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/DataQuality"
+              }
+            ]
+          },
+          "source": {
+            "description": "Source identifier (provider, feed or cache name).",
+            "type": "string"
+          }
+        }
+      },
       "Quantity": {
         "title": "Decimal",
         "type": "string",
@@ -18829,7 +18818,7 @@
         "properties": {
           "api_version": {
             "description": "The API version the server answered under.",
-            "default": "v1",
+            "default": "v2",
             "type": "string"
           },
           "data": {
@@ -18840,6 +18829,17 @@
             "anyOf": [
               {
                 "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
               },
               {
                 "type": "null"
@@ -18860,7 +18860,7 @@
         "properties": {
           "api_version": {
             "description": "The API version the server answered under.",
-            "default": "v1",
+            "default": "v2",
             "type": "string"
           },
           "data": {
@@ -18885,6 +18885,17 @@
               }
             ]
           },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "schema_version": {
             "description": "The wire schema version the payload was written against.",
             "default": "4",
@@ -18899,7 +18910,7 @@
         "properties": {
           "api_version": {
             "description": "The API version the server answered under.",
-            "default": "v1",
+            "default": "v2",
             "type": "string"
           },
           "data": {
@@ -18924,6 +18935,17 @@
               }
             ]
           },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "schema_version": {
             "description": "The wire schema version the payload was written against.",
             "default": "4",
@@ -18938,7 +18960,7 @@
         "properties": {
           "api_version": {
             "description": "The API version the server answered under.",
-            "default": "v1",
+            "default": "v2",
             "type": "string"
           },
           "data": {
@@ -18957,6 +18979,17 @@
             "anyOf": [
               {
                 "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
               },
               {
                 "type": "null"

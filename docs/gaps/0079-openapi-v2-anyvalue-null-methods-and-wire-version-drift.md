@@ -23,3 +23,8 @@
 1. Make typed `schemars` request/response hooks mandatory on JSON `RouteTable` entries, omit `None` methods when serializing OpenAPI `PathItem`s, and add a CI assertion rejecting `AnyValue` on JSON REST endpoints.
 2. Update `wire::API_VERSION` to `"v2"`, add `Provenance` + `next_cursor` `EnvelopeMeta`, add `HttpMethod::Patch`, unify `OrderDto` and `tantra_core::InstrumentKind`, and accept canonical `EXCHANGE:SYMBOL` across all path and query parameters.
 3. Regenerate `openapi.v2.json` and all 5 generated clients (`check_openapi_drift.py` green; `make prod`).
+
+## Progress
+
+- **Wave 1 (done 2026-12-31)**: `wire::API_VERSION = "v2"`; `PathItem` omits unused verbs (`: null` count 521 -> 101; the rest are `"requestBody": null`, next wave); `HttpMethod::Patch`; `WRITE_PATHS` gains `POST /orders/basket`; `ResponseEnvelope.meta: Option<EnvelopeMeta { provenance, next_cursor }>` (not yet filled). `SCHEMA_VERSION = "4"` stays: it is the runtime journal wire version (ADR 0012), not `tantra_core::SCHEMA_VERSION`. `info.version` stays `2.0.0` (document semver). OpenAPI and all 5 clients regenerated.
+- **Open**: 115 `AnyValue` (about 85 JSON routes; WS `/acp`, `/ws/chat`, `/stream`, JSON-RPC `/mcp` and `/openapi.json` are exempt), mandatory schema hooks + CI assertion, `Order`/`InstrumentKind` forks, `EXCHANGE:SYMBOL` path parsing.

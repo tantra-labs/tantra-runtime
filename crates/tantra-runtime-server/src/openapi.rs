@@ -90,10 +90,15 @@ pub struct OpenApiDocument {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PathItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub get: Option<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub put: Option<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete: Option<Operation>,
 }
 

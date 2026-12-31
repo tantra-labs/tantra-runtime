@@ -161,7 +161,7 @@ pub use universes::{
 };
 pub use verify::{VerifyStrategyRequest, VerifyStrategyResponse, verify_strategy};
 pub use wire::{
-    API_VERSION, Access, ApiResponse, ApiVersion, Endpoint, ErrorCode, ErrorDetail, Event,
-    HttpMethod, Message, ParamLocation, ResponseEnvelope, SCHEMA_VERSION, TradingState,
+    API_VERSION, Access, ApiResponse, ApiVersion, Endpoint, EnvelopeMeta, ErrorCode, ErrorDetail,
+    Event, HttpMethod, Message, ParamLocation, ResponseEnvelope, SCHEMA_VERSION, TradingState,
     WRITE_PATHS, write_endpoints,
 };
