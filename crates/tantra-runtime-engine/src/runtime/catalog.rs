@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::backtest::catalog::{CatalogError, CatalogLoader};
-use crate::runtime::market_feed::ports::{BarReader, BarRequest, PortError, PortResult};
+use crate::runtime::market_feed::ports::{BarReader, StoreBarRequest};
 use crate::runtime::market_feed::wire::UnixNanos;
 use crate::runtime::market_feed::{
     ColumnarSlice, ColumnarSliceBuilder, Dataset, DatasetBuildError, DatasetReader,
@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use rust_decimal::prelude::ToPrimitive;
 use tantra_core::Bar;
 use tantra_core::{Exchange, InstrumentId};
+use tantra_core::{PortError, PortResult};
 use tantra_market_store::{ManifestCommit, ManifestError};
 use tantra_runtime_api::parse_timeframe;
 use tantra_runtime_api::wire::{BarAggregation, BarSpecification, PriceType};
@@ -109,7 +110,7 @@ impl CatalogBars {
 
 #[async_trait]
 impl BarReader for CatalogBars {
-    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<Bar>> {
+    async fn read_bars(&self, request: &StoreBarRequest) -> PortResult<Vec<Bar>> {
         let found = self.timeframes.iter().find(|(spec, _, dataset)| {
             to_feed_spec(*spec) == request.spec() && dataset.slice(request.instrument()).is_some()
         });

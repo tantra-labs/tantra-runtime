@@ -20,7 +20,7 @@ use tantra_market_store::{
 use tantra_runtime_server::{AppState, api_router_with};
 use tower::util::ServiceExt;
 
-type PortResult<T> = Result<T, tantra_runtime_server::market_feed::ports::PortError>;
+type PortResult<T> = Result<T, tantra_core::PortError>;
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, day).unwrap()

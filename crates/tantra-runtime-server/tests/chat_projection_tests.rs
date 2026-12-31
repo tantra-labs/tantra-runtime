@@ -20,6 +20,7 @@ use tantra_agent_chat_tools::ports::fundamental::FundamentalReader;
 use tantra_agent_chat_tools::ports::ipo::IpoReader;
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::DateRange;
+use tantra_core::PortError as FeedPortError;
 use tantra_core::{Currency, Exchange, InstrumentId, Money, Price, Quantity};
 use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_server::chat_content::FeedContentReader;
@@ -28,7 +29,7 @@ use tantra_runtime_server::chat_fundamental::FeedFundamentalReader;
 use tantra_runtime_server::chat_ipo::FeedIpoReader;
 use tantra_runtime_server::chat_market::FeedMarketReader;
 use tantra_runtime_server::market_feed::ports::{
-    BarReader, BarRequest, InstrumentMaster, PortError as FeedPortError, QuoteReader,
+    BarReader, InstrumentMaster, QuoteReader, StoreBarRequest,
 };
 use tantra_runtime_server::market_feed::wire::Instrument;
 use tempfile::tempdir;
@@ -75,7 +76,7 @@ impl QuoteReader for FakeFeed {
 impl BarReader for FakeFeed {
     async fn read_bars(
         &self,
-        _request: &BarRequest,
+        _request: &StoreBarRequest,
     ) -> Result<Vec<tantra_core::Bar>, FeedPortError> {
         Ok(Vec::new())
     }

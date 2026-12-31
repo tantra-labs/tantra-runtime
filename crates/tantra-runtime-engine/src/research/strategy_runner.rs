@@ -36,7 +36,9 @@ use tantra_runtime_api::{
 };
 
 use crate::backtest::NseTradingCalendar;
-use crate::runtime::market_feed::ports::{BarReader, BarRequest, InstrumentMaster, QuoteReader};
+use crate::runtime::market_feed::ports::{
+    BarReader, InstrumentMaster, QuoteReader, StoreBarRequest,
+};
 use crate::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
@@ -293,7 +295,7 @@ impl RuntimeStrategyRunner {
             .unwrap()
             .and_utc();
         let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
-        let bar_req = BarRequest::new(
+        let bar_req = StoreBarRequest::new(
             canonical_id.clone(),
             spec,
             Some(UnixNanos::from_datetime(from_utc)),
@@ -352,7 +354,7 @@ impl RuntimeStrategyRunner {
             .unwrap()
             .and_utc();
         let spec = BarSpecification::new(step_minutes, BarAggregation::Minute, PriceType::Last);
-        let bar_req = BarRequest::new(
+        let bar_req = StoreBarRequest::new(
             canonical_id.clone(),
             spec,
             Some(UnixNanos::from_datetime(from_utc)),

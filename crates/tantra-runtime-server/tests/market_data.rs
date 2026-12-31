@@ -780,7 +780,7 @@ fn downloaded_bars_evicts_oldest_series_and_caps_bars_per_series() {
     );
 }
 
-type FeedPortError = tantra_runtime_engine::runtime::market_feed::ports::PortError;
+type FeedPortError = tantra_core::PortError;
 
 struct FailingReader(fn() -> FeedPortError);
 
@@ -788,19 +788,19 @@ struct FailingReader(fn() -> FeedPortError);
 impl tantra_runtime_engine::runtime::market_feed::ports::BarReader for FailingReader {
     async fn read_bars(
         &self,
-        _request: &tantra_runtime_engine::runtime::market_feed::ports::BarRequest,
-    ) -> tantra_runtime_engine::runtime::market_feed::ports::PortResult<Vec<tantra_core::Bar>> {
+        _request: &tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest,
+    ) -> tantra_core::PortResult<Vec<tantra_core::Bar>> {
         Err((self.0)())
     }
 }
 
 #[tokio::test]
 async fn overlay_reader_hides_only_unsupported_from_inner_reader() {
-    use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, BarRequest};
+    use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, StoreBarRequest};
     use tantra_runtime_server::OverlayBarReader;
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
     let spec = BarSpecification::new(15, BarAggregation::Minute, PriceType::Last);
-    let request = BarRequest::new(inst.clone(), spec, None, None).unwrap();
+    let request = StoreBarRequest::new(inst.clone(), spec, None, None).unwrap();
     let overlay = Arc::new(tokio::sync::RwLock::new(
         tantra_runtime_server::DownloadedBars::default(),
     ));

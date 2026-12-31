@@ -16,6 +16,7 @@ use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use tantra_agent_chat_tools::ports::error::PortErrorKind;
 use tantra_agent_chat_tools::ports::market::MarketReader;
+use tantra_core::PortError as FeedPortError;
 use tantra_core::{Exchange, InstrumentId, OptionType};
 use tantra_market_store::{
     FuturesContinuousOiReader, FuturesContinuousOiRow, IndexMembershipProjection,
@@ -24,7 +25,6 @@ use tantra_market_store::{
 };
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
 use tantra_runtime_engine::chat::chat_market::FeedMarketReader;
-use tantra_runtime_server::market_feed::ports::PortError as FeedPortError;
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
 };

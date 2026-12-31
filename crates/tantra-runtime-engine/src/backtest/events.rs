@@ -12,6 +12,8 @@ use tantra_ledger::journal::TaxBreakdown;
 use tantra_risk::RiskRefusal;
 
 /// Market event entering the event loop (ticks or historical bars).
+// `Tick` (core v29 `SessionStats`) is large; boxing would change the public message API.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarketEvent {
     /// Inbound tick

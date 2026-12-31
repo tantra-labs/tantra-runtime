@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::json;
-use tantra_core::{BarReader, Currency, PortError, Timeframe};
+use tantra_core::{BarReader, Currency, Timeframe};
 use tantra_market_store::ManifestResolver;
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, SharedRiskEngine};
 use tantra_runtime_api::{
@@ -24,9 +24,7 @@ use crate::runtime::caller_strategies::CallerStrategies;
 use crate::runtime::catalog::{CATALOG_DIR, load_catalog, load_lakehouse_v3};
 use crate::runtime::executor::BacktestExecutor;
 use crate::runtime::market_feed::DatasetReader;
-use crate::runtime::market_feed::ports::{
-    BarReader as FeedBarReader, BarRequest, PortError as FeedPortError,
-};
+use crate::runtime::market_feed::ports::{BarReader as FeedBarReader, StoreBarRequest};
 use crate::runtime::market_feed::wire::{BarAggregation, BarSpecification, PriceType, UnixNanos};
 use crate::runtime::registry::StrategyRegistry;
 use crate::runtime::run_store::RunStore;
@@ -369,15 +367,13 @@ impl BarReader for SyncBarReader {
         &self,
         req: &tantra_core::BarRequest,
     ) -> tantra_core::PortResult<Vec<tantra_core::Bar>> {
-        let feed_req = BarRequest::new(
+        let feed_req = StoreBarRequest::new(
             req.instrument.clone(),
             to_feed_spec(req.timeframe),
             Some(UnixNanos::from_datetime(req.from)),
             Some(UnixNanos::from_datetime(req.to)),
-        )
-        .map_err(feed_port_error)?;
-        let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))
-            .map_err(feed_port_error)?;
+        )?;
+        let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))?;
         Ok(bars)
     }
 }
@@ -396,12 +392,4 @@ fn to_feed_spec(timeframe: Timeframe) -> BarSpecification {
         Timeframe::Month1 => (1, BarAggregation::Month),
     };
     BarSpecification::new(step, aggregation, PriceType::Last)
-}
-
-fn feed_port_error(e: FeedPortError) -> PortError {
-    match e {
-        FeedPortError::Unsupported(msg) => PortError::Unsupported(msg),
-        FeedPortError::Internal(msg) => PortError::CalculationFailed(msg),
-        FeedPortError::Terminal(msg) => PortError::ConnectionFailed(msg),
-    }
 }

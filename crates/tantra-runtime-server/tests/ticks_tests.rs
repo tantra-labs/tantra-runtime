@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use tantra_core::{Exchange, FillReport, InstrumentId, OrderSide, Price, Quantity};
 use tantra_runtime_server::market_feed::import::parquet_source::bar_schema;
-use tantra_runtime_server::market_feed::ports::{TickReader, TickRequest};
+use tantra_runtime_server::market_feed::ports::{StoreTickRequest, TickReader};
 use tantra_runtime_server::market_feed::wire::{AggressorSide, UnixNanos};
 use tantra_runtime_server::ticks_file::{
     equity_curve, load_parquet_bars_summary, pair_fills, parse_ticks_ndjson,
@@ -36,7 +36,7 @@ fn err(text: &str) -> String {
 #[tokio::test]
 async fn parses_quotes_and_trades_and_defaults_ts_init() {
     let reader = parse_ticks_ndjson(&format!("{HEAD}\n{QUOTE}{TRADE}")).unwrap();
-    let req = TickRequest::new(tcs(), None, None).unwrap();
+    let req = StoreTickRequest::new(tcs(), None, None).unwrap();
     let quotes = reader.read_quotes(&req).await.unwrap();
     let trades = reader.read_trades(&req).await.unwrap();
     assert_eq!(quotes.len(), 1);

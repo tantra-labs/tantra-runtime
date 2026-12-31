@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use tantra_core::{Exchange, InstrumentId};
 use tantra_runtime_engine::runtime::catalog::load_catalog;
-use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, BarRequest};
+use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, StoreBarRequest};
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType,
 };
@@ -54,7 +54,7 @@ async fn catalog_bars_carry_exact_decimals_and_skip_invalid_rows() {
     writer.close().unwrap();
 
     let (bars, _listing) = load_catalog(root.path()).unwrap();
-    let request = BarRequest::new(
+    let request = StoreBarRequest::new(
         InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         BarSpecification::new(1, BarAggregation::Day, PriceType::Last),
         None,

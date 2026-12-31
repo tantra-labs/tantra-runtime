@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use crate::runtime::clock::{SystemWallClock, WallClock};
 use crate::runtime::market_feed::ports::{
-    BarReader, BarRequest, ChainContract, ChainReader, DepthReader, DepthSnapshot,
-    InstrumentMaster, QuoteReader, TradeReader,
+    BarReader, ChainContract, ChainReader, DepthReader, DepthSnapshot, InstrumentMaster,
+    QuoteReader, StoreBarRequest, TradeReader,
 };
 use crate::runtime::market_feed::wire::{BarAggregation, BarSpecification, PriceType, UnixNanos};
 use async_trait::async_trait;
@@ -57,13 +57,11 @@ use tantra_risk::SharedRiskEngine;
 const MAX_BAR_CAP: usize = 500;
 
 /// Maps the feed's async port error onto the chat tool catalog's own `PortError`.
-fn feed_port_error(e: crate::runtime::market_feed::ports::PortError) -> PortError {
+fn feed_port_error(e: tantra_core::PortError) -> PortError {
     match e {
-        crate::runtime::market_feed::ports::PortError::Unsupported(msg) => {
-            PortError::unavailable(msg)
-        }
-        crate::runtime::market_feed::ports::PortError::Internal(msg) => PortError::internal(msg),
-        crate::runtime::market_feed::ports::PortError::Terminal(msg) => PortError::internal(msg),
+        tantra_core::PortError::Unsupported(msg) => PortError::unavailable(msg),
+        tantra_core::PortError::NotFound(msg) => PortError::not_found(msg),
+        other => PortError::internal(other.to_string()),
     }
 }
 
@@ -310,7 +308,7 @@ impl MarketReader for FeedMarketReader {
         let from = range.start.map(UnixNanos::from_datetime);
         let to = range.end.map(UnixNanos::from_datetime);
         let request =
-            BarRequest::new(instrument.clone(), spec, from, to).map_err(feed_port_error)?;
+            StoreBarRequest::new(instrument.clone(), spec, from, to).map_err(feed_port_error)?;
         let bars = self
             .bars
             .read_bars(&request)
@@ -346,7 +344,7 @@ impl MarketReader for FeedMarketReader {
     ) -> Result<MarketIndicators, PortError> {
         let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
         let request =
-            BarRequest::new(instrument.clone(), spec, None, None).map_err(feed_port_error)?;
+            StoreBarRequest::new(instrument.clone(), spec, None, None).map_err(feed_port_error)?;
         let core_bars: Vec<Bar> = self
             .bars
             .read_bars(&request)
@@ -825,7 +823,7 @@ impl MarketReader for FeedMarketReader {
             .and_hms_opt(0, 0, 0)
             .unwrap()
             .and_utc();
-        let request = crate::runtime::market_feed::ports::BarRequest::new(
+        let request = crate::runtime::market_feed::ports::StoreBarRequest::new(
             instrument.clone(),
             spec,
             Some(crate::runtime::market_feed::wire::UnixNanos::from_datetime(
@@ -1263,7 +1261,7 @@ impl SnapshotSource for FeedSnapshotSource {
         let regime = match (&self.bars, &self.regime_instrument) {
             (Some(bars), Some(instrument)) => {
                 let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
-                let request = BarRequest::new(instrument.clone(), spec, None, None)
+                let request = StoreBarRequest::new(instrument.clone(), spec, None, None)
                     .map_err(feed_port_error)?;
                 let wire_bars = bars.read_bars(&request).await.map_err(feed_port_error)?;
                 let closes: Vec<Decimal> = wire_bars.iter().map(|b| b.close.value()).collect();

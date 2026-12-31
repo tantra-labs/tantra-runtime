@@ -18,6 +18,7 @@ use axum::{
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::OnceLock;
+use tantra_core::PortError;
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::{Bar, Exchange, InstrumentId, Price, Quantity, Timeframe};
 use tantra_runtime_api::{
@@ -25,7 +26,7 @@ use tantra_runtime_api::{
     ErrorDetail, InstrumentsQuery, InstrumentsResponse, QuotesQuery, QuotesResponse,
     ResponseEnvelope, fuzzy_score_instrument, instrument_json, parse_instrument_id,
 };
-use tantra_runtime_engine::runtime::market_feed::ports::{BarRequest, PortError};
+use tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest;
 use tantra_runtime_engine::runtime::market_feed::wire::{BarAggregation, UnixNanos};
 
 use crate::AppState;
@@ -228,18 +229,19 @@ pub(crate) async fn master_get(
 
 /// Maps a port failure to a status and an envelope code.
 ///
-/// `tantra_runtime_engine::runtime::market_feed::ports::PortError` has only three variants (`Unsupported`,
-/// `Internal`, `Terminal`) — leaner than the old `tantra_runtime_api` taxonomy
-/// this used to branch on (`InvalidRequest`/`Unavailable`/`Timeout`/
-/// `Transport`), so the mapping collapses to that.
+/// Follows `tantra_core::PortErrorKind`: missing or unsupported resources are 404,
+/// retryable connection faults and unavailable capabilities are 503, and every other
+/// (internal or calculation) failure is a 500.
 pub(crate) fn port_failure(error: PortError) -> Response {
     let (status, code) = match &error {
-        PortError::Unsupported(_) => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
-        PortError::Terminal(_) => (
+        PortError::Unsupported(_) | PortError::NotFound(_) => {
+            (StatusCode::NOT_FOUND, ErrorCode::NotFound)
+        }
+        PortError::ConnectionFailed(_) | PortError::Timeout | PortError::Unavailable { .. } => (
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ServiceUnavailable,
         ),
-        PortError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError),
     };
     failure(status, ErrorDetail::new(code, error.to_string()))
 }
@@ -334,7 +336,7 @@ pub(crate) async fn get_bars(
         }
         Err(error) => return port_failure(error),
     }
-    let request = match BarRequest::new(
+    let request = match StoreBarRequest::new(
         id,
         feed_spec,
         resolved.from.map(UnixNanos::from_datetime),

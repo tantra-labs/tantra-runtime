@@ -11,6 +11,7 @@ use tantra_agent_chat_tools::ports::error::PortErrorKind;
 use tantra_agent_chat_tools::ports::market::MarketReader;
 use tantra_agent_chat_tools::ports::portfolio::DateRange;
 use tantra_agent_chat_tools::ports::snapshot::{SnapshotNeeds, SnapshotSource};
+use tantra_core::PortError as FeedPortError;
 use tantra_core::{
     Currency, Exchange, InstrumentId, InstrumentKind, OptionType, Price, PriceBand, Quantity,
 };
@@ -20,7 +21,7 @@ use tantra_market_store::{
 use tantra_risk::{RiskEngine, SharedRiskEngine};
 use tantra_runtime_server::chat_market::{FeedMarketReader, FeedSnapshotSource};
 use tantra_runtime_server::market_feed::ports::{
-    BarReader, BarRequest, DepthSnapshot, InstrumentMaster, PortError as FeedPortError, QuoteReader,
+    BarReader, DepthSnapshot, InstrumentMaster, QuoteReader, StoreBarRequest,
 };
 use tantra_runtime_server::market_feed::wire::{
     AggressorSide, Instrument, QuoteTick, TradeId, TradeTick, UnixNanos,
@@ -113,7 +114,7 @@ impl QuoteReader for FakeFeed {
 impl BarReader for FakeFeed {
     async fn read_bars(
         &self,
-        _request: &BarRequest,
+        _request: &StoreBarRequest,
     ) -> Result<Vec<tantra_core::Bar>, FeedPortError> {
         Ok(self.bars.clone())
     }

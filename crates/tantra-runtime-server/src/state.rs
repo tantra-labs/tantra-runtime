@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tantra_core::Currency;
+use tantra_core::PortResult;
 use tantra_ledger::performance::store::JournalStore;
 use tantra_market_store::{
     BlockDealsProjectionReader, ClassificationsProjectionReader, FuturesContinuousOiReader,
@@ -21,7 +22,7 @@ use tantra_runtime_api::{
     ErrorDetail, LoopSessionSnapshotSummaryDto, StrategyCatalog, TradingState,
 };
 use tantra_runtime_engine::runtime::market_feed::ports::{
-    BarReader, BarRequest, DepthReader, InstrumentMaster, PortResult, QuoteReader,
+    BarReader, DepthReader, InstrumentMaster, QuoteReader, StoreBarRequest,
 };
 use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
 use tantra_runtime_engine::runtime::market_feed::{DatasetReader, LiveQuoteStore, ReaderError};
@@ -214,7 +215,7 @@ pub struct OverlayBarReader {
 
 #[async_trait::async_trait]
 impl BarReader for OverlayBarReader {
-    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<tantra_core::Bar>> {
+    async fn read_bars(&self, request: &StoreBarRequest) -> PortResult<Vec<tantra_core::Bar>> {
         let inner_res = self.inner.read_bars(request).await;
         let spec = request.spec();
         let tf_key = format!("{}:{:?}", spec.step(), spec.aggregation());
@@ -227,9 +228,7 @@ impl BarReader for OverlayBarReader {
         // treated as empty; any other error surfaces.
         let mut bars = match inner_res {
             Ok(bars) => bars,
-            Err(tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(_)) => {
-                Vec::new()
-            }
+            Err(tantra_core::PortError::Unsupported(_)) => Vec::new(),
             Err(other) => return Err(other),
         };
         let from_ns = request.from().map(|u| u.as_u64()).unwrap_or(0);
@@ -1461,15 +1460,13 @@ impl tantra_core::BarReader for SyncBarReader {
         &self,
         req: &tantra_core::BarRequest,
     ) -> tantra_core::PortResult<Vec<tantra_core::Bar>> {
-        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::BarRequest::new(
+        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest::new(
             req.instrument.clone(),
             to_feed_spec(req.timeframe),
             Some(UnixNanos::from_datetime(req.from)),
             Some(UnixNanos::from_datetime(req.to)),
-        )
-        .map_err(feed_port_error)?;
-        let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))
-            .map_err(feed_port_error)?;
+        )?;
+        let bars = futures::executor::block_on(self.inner.read_bars(&feed_req))?;
         Ok(bars)
     }
 }
@@ -1486,16 +1483,13 @@ impl tantra_core::TickReader for SyncTickReader {
         &self,
         req: &tantra_core::TickRequest,
     ) -> tantra_core::PortResult<Vec<tantra_core::Tick>> {
-        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::TickRequest::new(
+        let feed_req = tantra_runtime_engine::runtime::market_feed::ports::StoreTickRequest::new(
             req.instrument.clone(),
             Some(UnixNanos::from_datetime(req.from)),
             Some(UnixNanos::from_datetime(req.to)),
-        )
-        .map_err(feed_port_error)?;
-        let quotes = futures::executor::block_on(self.inner.read_quotes(&feed_req))
-            .map_err(feed_port_error)?;
-        let trades = futures::executor::block_on(self.inner.read_trades(&feed_req))
-            .map_err(feed_port_error)?;
+        )?;
+        let quotes = futures::executor::block_on(self.inner.read_quotes(&feed_req))?;
+        let trades = futures::executor::block_on(self.inner.read_trades(&feed_req))?;
         let mut ticks: Vec<tantra_core::Tick> = Vec::with_capacity(quotes.len() + trades.len());
         ticks.extend(
             quotes
@@ -1535,24 +1529,6 @@ fn to_feed_spec(
         aggregation,
         PriceType::Last,
     )
-}
-
-/// Maps the feed's async port error onto the canonical [`tantra_core::PortError`] the sync
-/// executor's error mapping understands.
-fn feed_port_error(
-    e: tantra_runtime_engine::runtime::market_feed::ports::PortError,
-) -> tantra_core::PortError {
-    match e {
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(msg) => {
-            tantra_core::PortError::Unsupported(msg)
-        }
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Internal(msg) => {
-            tantra_core::PortError::CalculationFailed(msg)
-        }
-        tantra_runtime_engine::runtime::market_feed::ports::PortError::Terminal(msg) => {
-            tantra_core::PortError::ConnectionFailed(msg)
-        }
-    }
 }
 
 impl fmt::Debug for AppState {

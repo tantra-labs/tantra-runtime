@@ -25,7 +25,7 @@ use tantra_runtime_api::{
     NotificationChannel, ScreenSource, UniverseTarget,
 };
 use tantra_runtime_engine::portfolio::profile_store::DEFAULT_USER_ID;
-use tantra_runtime_engine::runtime::market_feed::ports::BarRequest;
+use tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest;
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType,
 };
@@ -333,7 +333,7 @@ impl ScreenerPort for RuntimeScreenerPort {
         let daily_spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
         let mut rows = Vec::new();
         for inst in instruments {
-            let bar_req = BarRequest::new(inst.clone(), daily_spec, None, None)
+            let bar_req = StoreBarRequest::new(inst.clone(), daily_spec, None, None)
                 .map_err(|e| ResearchPortError::Internal(e.to_string()))?;
             let bars = state
                 .bars

@@ -59,7 +59,7 @@ pub(crate) use tantra_runtime_engine::research::strategy_runner::{
     invalid_field, parse_study_instrument_id, to_domain_asset_class, to_domain_roll_mode,
 };
 use tantra_runtime_engine::runtime::market_feed::ports::{
-    BarReader, BarRequest, ChainReader as _, InstrumentMaster, QuoteReader, TradeReader as _,
+    BarReader, ChainReader as _, InstrumentMaster, QuoteReader, StoreBarRequest, TradeReader as _,
 };
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
@@ -135,7 +135,7 @@ pub(crate) async fn load_daily_study_bars(
         .unwrap()
         .and_utc();
     let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
-    let bar_req = match BarRequest::new(
+    let bar_req = match StoreBarRequest::new(
         canonical_id.clone(),
         spec,
         Some(UnixNanos::from_datetime(from_utc)),
@@ -243,7 +243,7 @@ pub(crate) async fn load_intraday_study_bars(
         .unwrap()
         .and_utc();
     let spec = BarSpecification::new(step, aggregation, PriceType::Last);
-    let Ok(bar_req) = BarRequest::new(
+    let Ok(bar_req) = StoreBarRequest::new(
         canonical_id.clone(),
         spec,
         Some(UnixNanos::from_datetime(from_utc)),
@@ -2963,7 +2963,7 @@ impl StudyReader for FeedStudyReader {
             .unwrap()
             .and_utc();
         let spec = BarSpecification::new(1, BarAggregation::Day, PriceType::Last);
-        let bar_req = BarRequest::new(
+        let bar_req = StoreBarRequest::new(
             canonical_id.clone(),
             spec,
             Some(UnixNanos::from_datetime(from_utc)),

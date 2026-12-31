@@ -25,7 +25,7 @@ use tantra_runtime_api::{
     ErrorCode, ErrorDetail, NotificationChannel, ScreenSource, SnoozeAlertRuleRequest,
     SubscribeAlertPackRequest, UniverseTarget, UpdateAlertRuleRequest,
 };
-use tantra_runtime_engine::runtime::market_feed::ports::BarRequest;
+use tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest;
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
 };
@@ -555,8 +555,9 @@ pub async fn evaluate_owner_alerts(
             let key = inst.to_string();
             by_key.insert(key.clone(), (inst.clone(), matched_universes));
 
-            let req = BarRequest::new(inst, daily_spec, None, Some(UnixNanos::from_datetime(now)))
-                .map_err(|e| ErrorDetail::new(ErrorCode::InternalError, e.to_string()))?;
+            let req =
+                StoreBarRequest::new(inst, daily_spec, None, Some(UnixNanos::from_datetime(now)))
+                    .map_err(|e| ErrorDetail::new(ErrorCode::InternalError, e.to_string()))?;
             let bars = state
                 .bars
                 .read_bars(&req)

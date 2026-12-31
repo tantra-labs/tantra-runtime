@@ -18,12 +18,13 @@ use axum::http::{Request, StatusCode};
 use chrono::{Datelike as _, NaiveDate, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tantra_core::PortResult;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 use tantra_runtime_api::SharedLedger;
 use tantra_runtime_engine::portfolio::profile_store::ProfileStore;
 use tantra_runtime_engine::runtime::market_feed::ports::{
-    BarReader, BarRequest, DepthReader, InstrumentMaster, PortResult, QuoteReader,
+    BarReader, DepthReader, InstrumentMaster, QuoteReader, StoreBarRequest,
 };
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
@@ -99,7 +100,7 @@ impl InstrumentMaster for SwappableBarReader {
 
 #[async_trait::async_trait]
 impl BarReader for SwappableBarReader {
-    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<tantra_core::Bar>> {
+    async fn read_bars(&self, request: &StoreBarRequest) -> PortResult<Vec<tantra_core::Bar>> {
         let r = self.inner.read().unwrap().clone();
         r.read_bars(request).await
     }

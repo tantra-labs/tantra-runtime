@@ -16,7 +16,7 @@ use tantra_runtime_api::{
     MAX_SCREENER_UNIVERSE, ResolvedScreenerUniverse, ScreenerQuery, ScreenerResponse,
     ScreenerResultRow, ScreenerSortDir, check_scan_budget,
 };
-use tantra_runtime_engine::runtime::market_feed::ports::BarRequest;
+use tantra_runtime_engine::runtime::market_feed::ports::StoreBarRequest;
 use tantra_runtime_engine::runtime::market_feed::wire::UnixNanos;
 
 use crate::AppState;
@@ -135,7 +135,7 @@ pub(crate) async fn get_screener_scan(
             Ok(None) => return instrument_not_found(id),
             Err(error) => return port_failure(error),
         }
-        let request = match BarRequest::new(
+        let request = match StoreBarRequest::new(
             id.clone(),
             to_feed_spec(resolved.spec),
             None,

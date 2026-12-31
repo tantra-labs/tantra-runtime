@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tantra_agent_chat_tools::ports::strategy::StrategyRunner;
+use tantra_core::PortResult;
 use tantra_core::rust_decimal::Decimal;
 use tantra_core::{Currency, Exchange, InstrumentId, InstrumentKind, OptionType};
-use tantra_runtime_server::market_feed::ports::{BarReader, BarRequest, PortResult, QuoteReader};
+use tantra_runtime_server::market_feed::ports::{BarReader, QuoteReader, StoreBarRequest};
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, QuoteTick, UnixNanos,
 };
@@ -203,7 +204,7 @@ struct MultiTfBarReader {
 
 #[axum::async_trait]
 impl BarReader for MultiTfBarReader {
-    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<tantra_core::Bar>> {
+    async fn read_bars(&self, request: &StoreBarRequest) -> PortResult<Vec<tantra_core::Bar>> {
         if request.spec().aggregation() == BarAggregation::Minute && request.spec().step() == 5 {
             self.min5.read_bars(request).await
         } else {

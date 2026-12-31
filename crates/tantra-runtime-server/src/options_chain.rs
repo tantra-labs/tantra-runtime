@@ -29,7 +29,7 @@ use crate::experimental_analysis::read_live_spot;
 use crate::market::{ApiQuery, instrument_not_found, port_failure, success, unprocessable};
 use tantra_core::Bar;
 use tantra_core::rust_decimal::prelude::ToPrimitive;
-use tantra_runtime_engine::runtime::market_feed::ports::{BarRequest, TradeReader as _};
+use tantra_runtime_engine::runtime::market_feed::ports::{StoreBarRequest, TradeReader as _};
 use tantra_runtime_engine::runtime::market_feed::wire::{
     BarAggregation, BarSpecification, Instrument, PriceType, UnixNanos,
 };
@@ -76,7 +76,7 @@ async fn resolve_underlying_instrument(
     state: &AppState,
     canonical: &InstrumentId,
     fno_root: &str,
-) -> Result<Option<Instrument>, tantra_runtime_engine::runtime::market_feed::ports::PortError> {
+) -> Result<Option<Instrument>, tantra_core::PortError> {
     for cand in build_underlying_candidates(canonical, fno_root) {
         if let Some(inst) = state.instruments.get_instrument(&cand).await? {
             return Ok(Some(inst));
@@ -103,7 +103,7 @@ async fn load_underlying_bars(
     state: &AppState,
     candidates: &[InstrumentId],
     as_of: NaiveDate,
-) -> Result<Vec<Bar>, tantra_runtime_engine::runtime::market_feed::ports::PortError> {
+) -> Result<Vec<Bar>, tantra_core::PortError> {
     let from_utc: DateTime<Utc> = (as_of - Duration::days(120))
         .and_hms_opt(0, 0, 0)
         .unwrap_or_default()
@@ -118,7 +118,7 @@ async fn load_underlying_bars(
         BarSpecification::new(1, BarAggregation::Minute, PriceType::Last),
     ] {
         for cand in candidates {
-            let Ok(req) = BarRequest::new(
+            let Ok(req) = StoreBarRequest::new(
                 cand.clone(),
                 spec,
                 Some(UnixNanos::from_datetime(from_utc)),
@@ -129,9 +129,7 @@ async fn load_underlying_bars(
             match state.bars.read_bars(&req).await {
                 Ok(bars) if !bars.is_empty() => return Ok(bars),
                 Ok(_) => {}
-                Err(
-                    tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(_),
-                ) => {}
+                Err(tantra_core::PortError::Unsupported(_)) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -520,7 +518,7 @@ pub(crate) async fn get_options_chain(
                     }
                 }
             }
-            Err(tantra_runtime_engine::runtime::market_feed::ports::PortError::Unsupported(_)) => {}
+            Err(tantra_core::PortError::Unsupported(_)) => {}
             Err(err) => return port_failure(err),
         }
     }

@@ -30,6 +30,8 @@ pub enum ActorStatus {
 }
 
 /// Commands and events dispatched to the `MarketDataActor`.
+// `Tick` (core v29 `SessionStats`) is large; boxing would change the public message API.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum MarketDataMsg {
     /// Ingest an inbound tick from an external broker or feed stream.

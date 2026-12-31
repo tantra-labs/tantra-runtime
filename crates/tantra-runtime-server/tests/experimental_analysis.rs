@@ -8,8 +8,9 @@ use axum::http::{Request, StatusCode};
 use chrono::{Datelike as _, NaiveDate, TimeZone as _, Utc};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tantra_core::PortResult;
 use tantra_core::{Exchange, InstrumentId};
-use tantra_runtime_server::market_feed::ports::{BarReader, BarRequest, PortResult};
+use tantra_runtime_server::market_feed::ports::{BarReader, StoreBarRequest};
 use tantra_runtime_server::market_feed::wire::{
     BarAggregation, BarSpecification, PriceType, UnixNanos,
 };
@@ -130,7 +131,7 @@ struct MultiTfBarReader {
 
 #[axum::async_trait]
 impl BarReader for MultiTfBarReader {
-    async fn read_bars(&self, request: &BarRequest) -> PortResult<Vec<tantra_core::Bar>> {
+    async fn read_bars(&self, request: &StoreBarRequest) -> PortResult<Vec<tantra_core::Bar>> {
         if request.spec().aggregation() == BarAggregation::Minute && request.spec().step() == 5 {
             self.min5.read_bars(request).await
         } else {

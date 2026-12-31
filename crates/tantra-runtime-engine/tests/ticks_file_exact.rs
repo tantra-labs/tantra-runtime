@@ -3,7 +3,7 @@
 use rust_decimal_macros::dec;
 use tantra_core::{Exchange, InstrumentId, Price, Quantity};
 use tantra_runtime_engine::runtime::market_feed::ParquetTickStore;
-use tantra_runtime_engine::runtime::market_feed::ports::{TickReader, TickRequest};
+use tantra_runtime_engine::runtime::market_feed::ports::{StoreTickRequest, TickReader};
 use tantra_runtime_engine::runtime::ticks_file::{import_ticks_ndjson, parse_ticks_ndjson};
 
 const HEAD: &str = r#"{"honba_ticks":1}"#;
@@ -23,7 +23,7 @@ fn qty(d: rust_decimal::Decimal) -> Quantity {
 }
 
 async fn assert_exact(reader: &dyn TickReader) {
-    let req = TickRequest::new(tcs(), None, None).unwrap();
+    let req = StoreTickRequest::new(tcs(), None, None).unwrap();
     let quotes = reader.read_quotes(&req).await.unwrap();
     let trades = reader.read_trades(&req).await.unwrap();
     assert_eq!(quotes.len(), 1);

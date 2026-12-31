@@ -27,7 +27,7 @@ use tantra_runtime_api::wire::{
     BarAggregation, BarSpecification, ErrorCode, ErrorDetail, PriceType,
 };
 use tantra_runtime_engine::runtime::market_feed::core_interval;
-use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, BarRequest};
+use tantra_runtime_engine::runtime::market_feed::ports::{BarReader, StoreBarRequest};
 
 use crate::market::{port_failure, success, unprocessable};
 use crate::{ApiJson, AppState};
@@ -77,13 +77,13 @@ fn to_feed_spec(
     )
 }
 
-fn daily_bar_request(instrument: InstrumentId) -> Result<BarRequest, String> {
+fn daily_bar_request(instrument: InstrumentId) -> Result<StoreBarRequest, String> {
     let spec = tantra_runtime_engine::runtime::market_feed::wire::BarSpecification::new(
         1,
         tantra_runtime_engine::runtime::market_feed::wire::BarAggregation::Day,
         tantra_runtime_engine::runtime::market_feed::wire::PriceType::Last,
     );
-    BarRequest::new(instrument, spec, None, None).map_err(|e| e.to_string())
+    StoreBarRequest::new(instrument, spec, None, None).map_err(|e| e.to_string())
 }
 
 fn apply_overrides(
@@ -124,7 +124,7 @@ fn apply_overrides(
 #[derive(Debug)]
 enum PlanBuildError {
     InvalidInput(String),
-    Port(tantra_runtime_engine::runtime::market_feed::ports::PortError),
+    Port(tantra_core::PortError),
 }
 
 async fn compute_trade_plan(
@@ -436,7 +436,7 @@ impl PatternPort for RuntimePatternPort {
                 request.timeframe
             ))
         })?;
-        let bar_req = BarRequest::new(instrument, feed_spec, None, None)
+        let bar_req = StoreBarRequest::new(instrument, feed_spec, None, None)
             .map_err(|e| ResearchPortError::InvalidArgument(e.to_string()))?;
         let bars: Vec<Bar> = bar_reader
             .read_bars(&bar_req)
