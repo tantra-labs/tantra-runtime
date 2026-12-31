@@ -283,6 +283,8 @@ async fn feed_market_reader_wires_oi_timeseries_and_futures_buildup_cycle() {
                 implied_volatility: None,
                 delta: None,
                 gamma: None,
+                theta: None,
+                vega: None,
                 ltp: Some(dec!(120)),
             },
             IntradayChainStrikeRow {
@@ -296,6 +298,8 @@ async fn feed_market_reader_wires_oi_timeseries_and_futures_buildup_cycle() {
                 implied_volatility: None,
                 delta: None,
                 gamma: None,
+                theta: None,
+                vega: None,
                 ltp: Some(dec!(110)),
             },
         ],

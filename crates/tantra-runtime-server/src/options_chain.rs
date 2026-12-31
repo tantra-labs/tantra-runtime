@@ -15,7 +15,9 @@ use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, Utc};
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tantra_core::{Exchange, InstrumentId, OptionType, Price};
-use tantra_market_compute::finance::pricing::{BlackScholesModel, PriceParams, PricingModel};
+use tantra_market_compute::finance::option_chain::{
+    ChainGreeksInput, black76_chain_greeks, carry_forward, time_to_expiry_years,
+};
 use tantra_market_store::{ChainContract, ChainReader as _, InstrumentChainReader};
 use tantra_runtime_api::options_chain::{
     AtmIvSource, LegValueProvenance, OptionChainRowDto, OptionChainSource, OptionExpiryDto,
@@ -203,86 +205,131 @@ struct LegGreeks {
     vega: Option<Decimal>,
 }
 
-fn bs_greeks_for_leg(
+/// Nearest-expiry (on/after `as_of`) quoted futures contract of `fno_root`, as `(expiry, mid)`.
+async fn nearest_futures_price(
+    state: &AppState,
+    fno_root: &str,
+    as_of: NaiveDate,
+) -> Option<(NaiveDate, Decimal)> {
+    let mut futs: Vec<(NaiveDate, InstrumentId)> = state
+        .instruments
+        .list_instruments()
+        .await
+        .ok()?
+        .into_iter()
+        .filter_map(|i| {
+            let id = i.id();
+            let expiry = i.expiry()?;
+            (i.strike().is_none()
+                && i.option_type().is_none()
+                && expiry >= as_of
+                && id.symbol().starts_with(fno_root)
+                && id.symbol().ends_with("FUT"))
+            .then(|| (expiry, id.clone()))
+        })
+        .collect();
+    futs.sort();
+    for (expiry, id) in futs {
+        if let Ok(Some(q)) = state.quotes.read_quote(&id, None).await {
+            let (b, a) = (q.bid_price().value(), q.ask_price().value());
+            if b > Decimal::ZERO && a > Decimal::ZERO {
+                return Some((expiry, tantra_market_store::wire::midpoint(b, a)));
+            }
+        }
+    }
+    None
+}
+
+/// Per-request pricing context: Black-76 forward selection, exchange cutoff and clock.
+struct GreeksCtx {
     spot: Decimal,
+    /// Nearest-expiry futures `(expiry, mid/last price)` when one is listed and quoted.
+    futures: Option<(NaiveDate, Decimal)>,
+    exchange: Exchange,
+    as_of_utc: DateTime<Utc>,
+}
+
+impl GreeksCtx {
+    /// Forward for an option expiring on `expiry`: the nearest-expiry futures price
+    /// carried to `expiry` at the risk-free rate, else `spot * e^(r*t)`.
+    fn forward(&self, expiry: NaiveDate) -> Decimal {
+        let Some(t_opt) = time_to_expiry_years(self.as_of_utc, self.exchange, expiry) else {
+            return self.spot;
+        };
+        let carried = match self.futures {
+            Some((fexp, fpx)) => {
+                let t_fut =
+                    time_to_expiry_years(self.as_of_utc, self.exchange, fexp).unwrap_or(t_opt);
+                carry_forward(fpx, RISK_FREE_RATE, t_opt - t_fut)
+            }
+            None => carry_forward(self.spot, RISK_FREE_RATE, t_opt),
+        };
+        carried.unwrap_or(self.spot)
+    }
+}
+
+fn chain_greeks_for_leg(
+    ctx: &GreeksCtx,
     strike: Decimal,
-    dte: u32,
+    expiry: NaiveDate,
     fallback_iv_pct: Decimal,
     option_type: OptionType,
     observed_ltp: Option<Decimal>,
 ) -> LegGreeks {
-    let model = BlackScholesModel;
-    let time_to_expiry = Decimal::from(dte.max(1)) / Decimal::from(365);
     let fallback_vol = (fallback_iv_pct / Decimal::from(100)).max(Decimal::new(4, 2));
-
-    let base_params = PriceParams {
-        spot: Price::try_new(spot).unwrap_or(Price::ZERO),
+    let min_px = Decimal::new(5, 2);
+    let input = ChainGreeksInput {
+        forward: Price::try_new(ctx.forward(expiry)).unwrap_or(Price::ZERO),
         strike: Price::try_new(strike).unwrap_or(Price::ZERO),
-        time_to_expiry,
-        risk_free_rate: RISK_FREE_RATE,
-        dividend_yield: Decimal::ZERO,
-        volatility: fallback_vol,
         option_type,
+        expiry,
+        exchange: ctx.exchange,
+        market_price: observed_ltp
+            .filter(|p| *p > Decimal::ZERO)
+            .and_then(|p| Price::try_new(p).ok()),
+        fallback_vol: Some(fallback_vol),
+        risk_free_rate: RISK_FREE_RATE,
     };
-
-    let (eff_vol, eff_ltp, ltp_source, iv_source) = match observed_ltp {
-        Some(target) if target > Decimal::ZERO => {
-            match model
-                .implied_volatility(&base_params, target)
-                .ok()
-                .filter(|v| *v > Decimal::ZERO)
-            {
-                Some(solved) => (
-                    solved,
-                    target,
-                    LegValueProvenance::Quoted,
-                    LegValueProvenance::Derived,
-                ),
-                None => (
-                    fallback_vol,
-                    target,
-                    LegValueProvenance::Quoted,
-                    LegValueProvenance::Modelled,
-                ),
+    let quoted = observed_ltp.is_some_and(|p| p > Decimal::ZERO);
+    let ltp_source = if quoted {
+        LegValueProvenance::Quoted
+    } else {
+        LegValueProvenance::Modelled
+    };
+    match black76_chain_greeks(&input, ctx.as_of_utc) {
+        Ok(g) => {
+            let (eff_vol, iv_source) = match g.iv {
+                Some(v) => (v, LegValueProvenance::Derived),
+                None => (fallback_vol, LegValueProvenance::Modelled),
+            };
+            let ltp = match observed_ltp {
+                Some(p) if p > Decimal::ZERO => p,
+                _ => g.model_price.max(min_px),
+            };
+            LegGreeks {
+                ltp: ltp.round_dp(2),
+                ltp_source,
+                iv_pct: (eff_vol * Decimal::from(100)).round_dp(2),
+                iv_source,
+                delta: Some(g.delta.round_dp(3)),
+                gamma: Some(g.gamma.round_dp(5)),
+                theta: Some(g.theta.round_dp(2)),
+                vega: Some(g.vega.round_dp(2)),
             }
         }
-        _ => {
-            let fair = model
-                .price(&base_params)
-                .unwrap_or_else(|_| Decimal::new(5, 2))
-                .max(Decimal::new(5, 2));
-            (
-                fallback_vol,
-                fair,
-                LegValueProvenance::Modelled,
-                LegValueProvenance::Modelled,
-            )
-        }
-    };
-
-    let greek_params = PriceParams {
-        volatility: eff_vol,
-        ..base_params
-    };
-    let (delta, gamma, theta, vega) = match model.greeks(&greek_params) {
-        Ok(g) => (
-            Some(g.delta.round_dp(3)),
-            Some(g.gamma.round_dp(5)),
-            Some((g.theta / Decimal::from(365)).round_dp(2)),
-            Some((g.vega / Decimal::from(100)).round_dp(2)),
-        ),
-        Err(_) => (None, None, None, None),
-    };
-
-    LegGreeks {
-        ltp: eff_ltp.round_dp(2),
-        ltp_source,
-        iv_pct: (eff_vol * Decimal::from(100)).round_dp(2),
-        iv_source,
-        delta,
-        gamma,
-        theta,
-        vega,
+        Err(_) => LegGreeks {
+            ltp: observed_ltp
+                .filter(|p| *p > Decimal::ZERO)
+                .unwrap_or(min_px)
+                .round_dp(2),
+            ltp_source,
+            iv_pct: (fallback_vol * Decimal::from(100)).round_dp(2),
+            iv_source: LegValueProvenance::Modelled,
+            delta: None,
+            gamma: None,
+            theta: None,
+            vega: None,
+        },
     }
 }
 
@@ -337,8 +384,7 @@ async fn resolve_oi_with_change(
 async fn build_live_leg(
     state: &AppState,
     contract: &ChainContract,
-    spot: Decimal,
-    dte: u32,
+    ctx: &GreeksCtx,
     fallback_iv_pct: Decimal,
     as_of: NaiveDate,
 ) -> OptionLegSnapshotDto {
@@ -346,7 +392,7 @@ async fn build_live_leg(
     let ask = contract.ask.map(|p| p.value().round_dp(2));
 
     let mut observed_trade_ltp = contract.last_price.map(|p| p.value());
-    let mut volume: Option<Decimal> = None;
+    let mut volume: Option<Decimal> = contract.volume.map(|q| q.value().round_dp(0));
     let mut ltp_change_pct: Option<Decimal> = None;
 
     if let Some(live) = state.live_quotes() {
@@ -383,10 +429,10 @@ async fn build_live_leg(
     let observed_ltp = observed_trade_ltp.or(quote_mid);
     let live_quoted = observed_trade_ltp.is_some() || bid.is_some() || ask.is_some();
 
-    let g = bs_greeks_for_leg(
-        spot,
+    let g = chain_greeks_for_leg(
+        ctx,
         contract.strike.value(),
-        dte,
+        contract.expiry,
         fallback_iv_pct,
         contract.option_type,
         observed_ltp,
@@ -424,13 +470,12 @@ fn build_theoretical_leg(
     fno_root: &str,
     expiry: NaiveDate,
     strike: Decimal,
-    spot: Decimal,
-    dte: u32,
+    ctx: &GreeksCtx,
     leg_iv_pct: Decimal,
     option_type: OptionType,
 ) -> OptionLegSnapshotDto {
     let is_call = option_type == OptionType::Call;
-    let g = bs_greeks_for_leg(spot, strike, dte, leg_iv_pct, option_type, None);
+    let g = chain_greeks_for_leg(ctx, strike, expiry, leg_iv_pct, option_type, None);
 
     OptionLegSnapshotDto {
         contract_symbol: format_contract_symbol(fno_root, expiry, strike, is_call),
@@ -615,6 +660,25 @@ pub(crate) async fn get_options_chain(
         .or(meta_lot_size)
         .unwrap_or_else(|| default_lot_size(&resolved.fno_root));
 
+    let as_of_utc = match resolved.as_of {
+        // Historical date: 09:15 IST (03:45 UTC) on that day.
+        Some(d) => d
+            .and_hms_opt(3, 45, 0)
+            .map_or_else(|| state.clock.now(), |t| t.and_utc()),
+        None => state.clock.now(),
+    };
+    let deriv_exchange = match canonical_id.exchange() {
+        Exchange::Nse => Exchange::Nfo,
+        other => other,
+    };
+    let futures = nearest_futures_price(&state, &resolved.fno_root, as_of).await;
+    let ctx = GreeksCtx {
+        spot: spot_price,
+        futures,
+        exchange: deriv_exchange,
+        as_of_utc,
+    };
+
     let step = strike_step_for(&resolved.fno_root, spot_price);
 
     let (expiries, active_expiry_date, rows, source, live_contract_count, availability_note) =
@@ -633,8 +697,6 @@ pub(crate) async fn get_options_chain(
                 .expiry
                 .or_else(|| expiry_dates.iter().copied().next())
                 .unwrap_or(as_of);
-            let dte = u32::try_from(active_expiry.signed_duration_since(as_of).num_days().max(1))
-                .unwrap_or(1);
 
             let filtered: Vec<&ChainContract> = contracts
                 .iter()
@@ -659,8 +721,7 @@ pub(crate) async fn get_options_chain(
                 let fallback_iv = skew_iv_pct(atm_iv_pct, strike, spot_price, step);
                 let call = match call_opt {
                     Some(c) => {
-                        let leg =
-                            build_live_leg(&state, c, spot_price, dte, fallback_iv, as_of).await;
+                        let leg = build_live_leg(&state, c, &ctx, fallback_iv, as_of).await;
                         if leg.live_quoted {
                             any_live_quote_or_oi = true;
                             quoted_leg_count += 1;
@@ -674,16 +735,14 @@ pub(crate) async fn get_options_chain(
                         &resolved.fno_root,
                         active_expiry,
                         strike,
-                        spot_price,
-                        dte,
+                        &ctx,
                         fallback_iv,
                         OptionType::Call,
                     ),
                 };
                 let put = match put_opt {
                     Some(p) => {
-                        let leg =
-                            build_live_leg(&state, p, spot_price, dte, fallback_iv, as_of).await;
+                        let leg = build_live_leg(&state, p, &ctx, fallback_iv, as_of).await;
                         if leg.live_quoted {
                             any_live_quote_or_oi = true;
                             quoted_leg_count += 1;
@@ -697,8 +756,7 @@ pub(crate) async fn get_options_chain(
                         &resolved.fno_root,
                         active_expiry,
                         strike,
-                        spot_price,
-                        dte,
+                        &ctx,
                         fallback_iv,
                         OptionType::Put,
                     ),
@@ -751,8 +809,6 @@ pub(crate) async fn get_options_chain(
                         .and_then(|e| NaiveDate::parse_from_str(&e.expiry, "%Y-%m-%d").ok())
                 })
                 .unwrap_or(as_of);
-            let dte = u32::try_from(active_expiry.signed_duration_since(as_of).num_days().max(1))
-                .unwrap_or(1);
 
             let safe_step = if step > Decimal::ZERO {
                 step
@@ -774,8 +830,7 @@ pub(crate) async fn get_options_chain(
                     &resolved.fno_root,
                     active_expiry,
                     strike,
-                    spot_price,
-                    dte,
+                    &ctx,
                     leg_iv,
                     OptionType::Call,
                 );
@@ -783,8 +838,7 @@ pub(crate) async fn get_options_chain(
                     &resolved.fno_root,
                     active_expiry,
                     strike,
-                    spot_price,
-                    dte,
+                    &ctx,
                     leg_iv,
                     OptionType::Put,
                 );

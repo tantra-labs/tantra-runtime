@@ -50,6 +50,8 @@ fn row(
         implied_volatility: None,
         delta: None,
         gamma: None,
+        theta: None,
+        vega: None,
         ltp,
     }
 }
