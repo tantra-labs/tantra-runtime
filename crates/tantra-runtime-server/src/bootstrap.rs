@@ -1432,11 +1432,13 @@ pub async fn build_live_execution_config_with(
                 let password = resolve_secret_from_lookup("TANTRA_ANGELONE_PASSWORD", lookup)?;
                 let totp_secret =
                     resolve_secret_from_lookup("TANTRA_ANGELONE_TOTP_SECRET", lookup)?;
+                let identity = tantra_exec_auth::AngelOneNetworkIdentity::from_lookup(lookup)
+                    .context("Angel One network identity (registered static IP / MAC)")?;
                 let http = Arc::new(
                     tantra_exec_auth::ReqwestAuthHttpClient::new()
                         .context("building Angel One auth HTTP client")?,
                 );
-                let login = tantra_exec_auth::AngelOneSmartLogin::new(http);
+                let login = tantra_exec_auth::AngelOneSmartLogin::new(http, identity.clone());
                 let creds = tantra_exec_auth::BrokerCredentials {
                     broker: "angelone".to_string(),
                     api_key: api_key.expose_secret().to_string(),
@@ -1455,6 +1457,7 @@ pub async fn build_live_execution_config_with(
                         client_code.expose_secret(),
                         api_key.expose_secret(),
                         &tokens,
+                        identity,
                     ));
                 let feed_token = tokens
                     .feed_token
