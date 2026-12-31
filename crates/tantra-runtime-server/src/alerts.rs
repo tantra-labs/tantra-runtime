@@ -916,7 +916,9 @@ pub(crate) async fn delete_alert_rule(
         Err(d) => return detail_response(d),
     };
     match store.delete_rule(&owner, &id).await {
-        Ok(true) => success(json!({ "deleted": true, "id": id })),
+        Ok(true) => {
+            success(tantra_runtime_api::order_flow::AlertRuleDeletedResponse { deleted: true, id })
+        }
         Ok(false) => failure(
             StatusCode::NOT_FOUND,
             ErrorDetail::new(ErrorCode::NotFound, format!("alert rule `{id}` not found")),

@@ -234,18 +234,32 @@ fn table() -> RouteTable {
         .get("/openapi.json", openapi::get_openapi, PUBLIC)
         .get("/instruments", market::get_instruments, READ)
         .get("/instruments/:id", market::get_instrument_by_id, READ)
+        .with_enveloped_response::<tantra_runtime_api::InstrumentDto>("One reference instrument")
         .get("/quotes", market::get_quotes, READ)
+        .with_enveloped_response::<tantra_runtime_api::QuotesResponse>(
+            "Latest top-of-book per requested symbol",
+        )
         .get("/bars/:id", market::get_bars, READ)
+        .with_enveloped_response::<tantra_runtime_api::BarsResponse>(
+            "Bars in ascending ts_event order",
+        )
         .post_capped(
             "/bars/download",
             market::post_bars_download,
             RESEARCH,
             4_096,
         )
+        .with_request_schema::<market::BarsDownloadRequest>()
+        .with_enveloped_response::<market::BarsDownloadResponse>("Bars downloaded and ingested")
         .get("/depth/:id", market::get_depth, READ)
+        .with_enveloped_response::<tantra_runtime_api::DepthResponse>("Order book depth per side")
         // Market reference data (Phase 3): symbol profile + calendar, backed
         // by tantra-data's symbol-profile / calendar ingestion.
         .post_capped("/bars", ingest::post_bars, TRADE, BARS_BODY_BYTES)
+        .with_request_schema::<tantra_runtime_api::BarsIngestRequest>()
+        .with_enveloped_response::<tantra_runtime_api::BarsIngestResponse>(
+            "Number of bars queued for the bar pump",
+        )
         .get("/trading-state", trading_state::get_trading_state, ADMIN)
         .with_response_schema::<ResponseEnvelope<tantra_runtime_api::TradingStateResponse>>(
             "Current operator trading state",
@@ -342,15 +356,32 @@ fn table() -> RouteTable {
         .get("/sweeps/:id", get_sweep_by_id, RESEARCH)
         .get("/sweeps/:id/journal", runs::get_sweep_journal, RESEARCH)
         .post("/orders", post_orders, TRADE)
+        .with_request_schema::<tantra_runtime_api::OrdersRequest>()
+        .with_enveloped_response::<tantra_runtime_api::order_flow::PlaceOrderResponse>(
+            "The recorded order, or the approval-queue acknowledgement",
+        )
         .post_capped(
             "/orders/basket",
             post_orders_basket,
             TRADE,
             BASKET_BODY_BYTES,
         )
+        .with_request_schema::<tantra_runtime_api::OrdersBasketRequest>()
+        .with_enveloped_response::<tantra_runtime_api::order_flow::BasketQueuedResponse>(
+            "Basket staged in the approval queue",
+        )
         .get("/orders", get_orders, TRADE)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrdersResponse>(
+            "The caller's ledger orders, oldest first",
+        )
         .get("/orders/:id/fills", get_order_fills, READ)
+        .with_enveloped_response::<tantra_runtime_api::OrderFillsResponse>(
+            "Fills belonging to the order",
+        )
         .post("/positions/close", post_close_positions, TRADE)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::PositionsCloseResponse>(
+            "Closing orders were generated",
+        )
         .post_capped(
             "/studies/strategy-loop/evaluate",
             strategy_loop::post_evaluate,

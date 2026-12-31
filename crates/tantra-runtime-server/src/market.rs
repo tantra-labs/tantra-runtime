@@ -483,7 +483,7 @@ pub(crate) async fn get_depth(
 // tantra-runtime/docs/plans/0003-trade-journal-and-market-reference-rest-endpoints.md.
 
 /// One symbol profile (vela `public-get-symbol-profile` shape).
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct SymbolProfileDto {
     pub symbol: String,
     pub name: String,
@@ -525,7 +525,7 @@ pub struct SymbolProfileDto {
 }
 
 /// One calendar event (vela calendar shape).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CalendarEventDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instrument: Option<String>,
@@ -545,7 +545,7 @@ pub struct CalendarEventDto {
     pub period_label: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct MarketCalendarResponse {
     pub events: Vec<CalendarEventDto>,
 }
@@ -690,8 +690,10 @@ pub struct MarketCalendarQuery {
 }
 
 /// `GET /block-deals` response: every matching block/bulk deal.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct BlockDealsResponse {
+    /// Schema mirrors the foreign `BlockDeal` as `BlockDealDto` (tantra-runtime gap 0079, plan 0020).
+    #[schemars(with = "Vec<tantra_runtime_api::order_flow::BlockDealDto>")]
     pub deals: Vec<tantra_agent_chat_tools::ports::market::BlockDeal>,
 }
 
@@ -789,7 +791,7 @@ pub(crate) async fn get_block_deals(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct BarsDownloadRequest {
     pub instrument_id: String,
     pub timeframe: String,
@@ -797,7 +799,7 @@ pub(crate) struct BarsDownloadRequest {
     pub end_date: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct BarsDownloadResponse {
     pub status: String,
     pub bars_ingested: usize,

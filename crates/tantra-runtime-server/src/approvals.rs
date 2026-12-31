@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tantra_runtime_api::{ErrorCode, ErrorDetail, OrdersRequest};
 use tantra_runtime_engine::runtime::approval::{ApprovalQueue, ApprovedOrder};
 use tantra_runtime_persistence::{
@@ -221,7 +221,10 @@ pub(crate) async fn enqueue_batch(
     }
 }
 
-fn item_json(row: &StoredApproval, now: DateTime<Utc>) -> Value {
+fn item_json(
+    row: &StoredApproval,
+    now: DateTime<Utc>,
+) -> tantra_runtime_api::order_flow::ApprovalQueueItem {
     let (instrument, side, qty, price) =
         match serde_json::from_str::<StoredRequest>(&row.request_json) {
             Ok(StoredRequest { request: r, .. }) => (
@@ -234,16 +237,16 @@ fn item_json(row: &StoredApproval, now: DateTime<Utc>) -> Value {
             ),
             Err(_) => (None, None, None, None),
         };
-    json!({
-        "queue_id": row.queue_id,
-        "owner": row.owner,
-        "instrument_id": instrument,
-        "side": side,
-        "qty": qty,
-        "price": price,
-        "status": "pending",
-        "queued_at": (now - row.queued_at).num_milliseconds() as f64 / 1000.0,
-    })
+    tantra_runtime_api::order_flow::ApprovalQueueItem {
+        queue_id: row.queue_id.clone(),
+        owner: Some(row.owner.clone()),
+        instrument_id: instrument,
+        side,
+        qty,
+        price,
+        status: "pending".to_string(),
+        queued_at: (now - row.queued_at).num_milliseconds() as f64 / 1000.0,
+    }
 }
 
 /// `GET /approvals` body.
@@ -255,8 +258,8 @@ pub(crate) async fn list(state: &AppState, queue: &ApprovalQueue) -> Response {
     match &state.approval_store {
         Some(store) => match store.list_pending().await {
             Ok(rows) => {
-                let items: Vec<Value> = rows.iter().map(|r| item_json(r, now)).collect();
-                success(json!({"queue": items}))
+                let queue = rows.iter().map(|r| item_json(r, now)).collect();
+                success(tantra_runtime_api::order_flow::ApprovalQueueResponse { queue })
             }
             Err(e) => unavailable(&e),
         },

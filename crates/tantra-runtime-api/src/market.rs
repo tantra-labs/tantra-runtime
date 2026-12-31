@@ -332,11 +332,30 @@ pub fn parse_instrument_id(text: &str) -> Result<InstrumentId, ErrorDetail> {
     })
 }
 
-/// Maps an [`Instrument`] to its wire object.
+/// Wire object for one reference instrument (`GET /instruments/{id}`).
 ///
-/// `id` is the canonical display string (`NSE:INFY`), `currency` the ISO code
-/// (`INR`), and `lot_size`/`tick_size` decimal strings.
-pub fn instrument_json(instrument: &Instrument) -> Value {
+/// `id` is the canonical display string (`NSE:INFY`), `kind` a snake_case kind name
+/// (`equity`, `etf`, `bond`, `ipo`, `future`, `option`, `fx`, `index`, `mutual_fund`, `other`),
+/// `currency` the ISO code (`INR`), and `lot_size`/`tick_size` decimal strings
+/// (tantra-runtime gap 0079, plan 0020).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct InstrumentDto {
+    /// Canonical `EXCHANGE:SYMBOL` id.
+    pub id: String,
+    /// Snake_case instrument kind.
+    pub kind: String,
+    /// ISO currency code.
+    pub currency: String,
+    /// Lot size as a decimal string.
+    #[schemars(with = "String")]
+    pub lot_size: rust_decimal::Decimal,
+    /// Tick size as a decimal string.
+    #[schemars(with = "String")]
+    pub tick_size: rust_decimal::Decimal,
+}
+
+/// Maps an [`Instrument`] to its typed wire object.
+pub fn instrument_dto(instrument: &Instrument) -> InstrumentDto {
     let kind = match instrument.kind() {
         InstrumentKind::Equity => "equity",
         InstrumentKind::Etf => "etf",
@@ -349,13 +368,18 @@ pub fn instrument_json(instrument: &Instrument) -> Value {
         InstrumentKind::MutualFund => "mutual_fund",
         InstrumentKind::Other => "other",
     };
-    json!({
-        "id": instrument.id().to_string(),
-        "kind": kind,
-        "currency": instrument.currency().to_string(),
-        "lot_size": instrument.lot_size(),
-        "tick_size": instrument.tick_size(),
-    })
+    InstrumentDto {
+        id: instrument.id().to_string(),
+        kind: kind.to_owned(),
+        currency: instrument.currency().to_string(),
+        lot_size: instrument.lot_size(),
+        tick_size: instrument.tick_size(),
+    }
+}
+
+/// Maps an [`Instrument`] to its wire object as JSON (see [`InstrumentDto`]).
+pub fn instrument_json(instrument: &Instrument) -> Value {
+    serde_json::to_value(instrument_dto(instrument)).unwrap_or(Value::Null)
 }
 
 impl QuotesQuery {

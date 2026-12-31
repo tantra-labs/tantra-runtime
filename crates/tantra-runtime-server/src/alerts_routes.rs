@@ -6,13 +6,14 @@
 use axum::extract::{Path, State};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::str::FromStr;
 use std::sync::Arc;
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertStatus, AlertWriter, PriceAlert};
 use tantra_agent_chat_tools::ports::error::{PortError, PortErrorKind};
 use tantra_core::Price;
+use tantra_runtime_api::order_flow::{PriceAlertDto, PriceAlertsResponse};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
 use axum::http::StatusCode;
@@ -37,8 +38,12 @@ fn table() -> RouteTable {
     const AUTHED: RouteScope = RouteScope::Authenticated;
     RouteTable::new()
         .get("/alerts", list_alerts, AUTHED)
+        .with_enveloped_response::<PriceAlertsResponse>("The caller's price alerts")
         .post("/alerts", create_alert, AUTHED)
+        .with_request_schema::<CreateAlertRequest>()
+        .with_enveloped_response::<PriceAlertDto>("The created price alert")
         .delete("/alerts/:id", delete_alert, AUTHED)
+        .with_enveloped_response::<PriceAlertDto>("The deleted price alert")
 }
 
 /// Query parameters of `GET /api/v2/alerts`.
@@ -66,6 +71,15 @@ pub struct CreateAlertRequest {
     /// `active` (default) or `paused`; `triggered` is server-set only.
     #[serde(default)]
     pub status: Option<String>,
+}
+
+/// Body of `GET /api/v2/alerts`; the schema is the camelCase [`PriceAlertsResponse`] mirror
+/// (tantra-runtime gap 0079, plan 0020) because `PriceAlert` lives in another repo.
+///
+/// [`PriceAlertsResponse`]: tantra_runtime_api::order_flow::PriceAlertsResponse
+#[derive(Serialize)]
+struct AlertsListBody {
+    alerts: Vec<PriceAlert>,
 }
 
 fn invalid(message: impl Into<String>, field: &str) -> Response {
@@ -111,7 +125,7 @@ pub(crate) async fn list_alerts(
         Err(r) => return *r,
     };
     match store.list_alerts(q.workspace.as_deref()).await {
-        Ok(alerts) => success(json!({ "alerts": alerts })),
+        Ok(alerts) => success(AlertsListBody { alerts }),
         Err(e) => port_failure(e),
     }
 }

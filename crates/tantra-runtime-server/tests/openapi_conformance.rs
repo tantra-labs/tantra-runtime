@@ -261,3 +261,75 @@ fn path_items_have_no_null_methods_and_version_is_v2() {
         }
     }
 }
+
+/// `"METHOD /path"` keys whose 200 response schema (or, with `include_request`, request body)
+/// is the untyped `AnyValue`.
+fn any_value_operations(include_request: bool) -> std::collections::BTreeSet<String> {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let mut out = std::collections::BTreeSet::new();
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        for (method, op) in item.as_object().expect("path item") {
+            let req = &op["requestBody"];
+            let res = &op["responses"]["200"];
+            let req_any = include_request && req.to_string().contains("AnyValue");
+            if req_any || res.to_string().contains("AnyValue") {
+                out.insert(format!("{} {path}", method.to_uppercase()));
+            }
+        }
+    }
+    out
+}
+
+/// tantra-runtime gap 0079, plan 0020 wave 2a: these operations carry real typed schemas.
+#[test]
+fn wave_2a_operations_are_typed() {
+    const TYPED: &[&str] = &[
+        "POST /bars",
+        "POST /bars/download",
+        "GET /bars/{id}",
+        "GET /depth/{id}",
+        "GET /instruments/{id}",
+        "GET /quotes",
+        "GET /orders",
+        "POST /orders",
+        "POST /orders/basket",
+        "GET /orders/{id}/fills",
+        "POST /positions/close",
+        "POST /alerts/evaluate",
+        "DELETE /alerts/rules/{id}",
+        "GET /approvals",
+        "POST /approvals/{id}/approve",
+        "POST /approvals/{id}/reject",
+        "GET /block-deals",
+        "GET /calendar",
+        "GET /instruments/{id}/profile",
+        "GET /orders/events",
+        "GET /orders/{id}",
+        "POST /orders/{id}/cancel",
+        "GET /alerts",
+        "POST /alerts",
+        "DELETE /alerts/{id}",
+    ];
+    // Handlers with no body extractor still carry a synthesized request body; wave 2d removes
+    // it, so only their responses are checked here.
+    const NO_BODY: &[&str] = &[
+        "POST /positions/close",
+        "POST /alerts/evaluate",
+        "POST /approvals/{id}/approve",
+        "POST /approvals/{id}/reject",
+        "POST /orders/{id}/cancel",
+    ];
+    let with_req = any_value_operations(true);
+    let resp_only = any_value_operations(false);
+    let still: Vec<&&str> = TYPED
+        .iter()
+        .filter(|k| {
+            if NO_BODY.contains(*k) {
+                resp_only.contains(**k)
+            } else {
+                with_req.contains(**k)
+            }
+        })
+        .collect();
+    assert!(still.is_empty(), "still AnyValue: {still:?}");
+}

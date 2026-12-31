@@ -526,12 +526,12 @@ pub(crate) async fn post_orders_basket(
     }
     let keys: Vec<String> = batch.iter().map(|(k, _)| k.clone()).collect();
     match crate::approvals::enqueue_batch(&state, queue, batch, owner).await {
-        Ok(positions) => success(json!({
-            "status": "queued",
-            "basket_id": req.basket_id,
-            "queue_ids": keys,
-            "queue_positions": positions,
-        })),
+        Ok(positions) => success(tantra_runtime_api::order_flow::BasketQueuedResponse {
+            status: "queued".to_string(),
+            basket_id: req.basket_id,
+            queue_ids: keys,
+            queue_positions: positions,
+        }),
         Err(response) => response,
     }
 }
@@ -738,16 +738,10 @@ pub(crate) async fn post_orders(
                 Ok(pos) => pos,
                 Err(response) => return response,
             };
-        #[derive(serde::Serialize)]
-        struct QueuedResponse {
-            status: &'static str,
-            queue_position: usize,
-            message: &'static str,
-        }
-        return success(QueuedResponse {
-            status: "queued",
+        return success(tantra_runtime_api::order_flow::QueuedOrderResponse {
+            status: "queued".to_string(),
             queue_position: position,
-            message: "Order held in approval queue; awaiting operator approval",
+            message: "Order held in approval queue; awaiting operator approval".to_string(),
         });
     }
 
@@ -873,7 +867,9 @@ pub(crate) async fn delete_order(
     if account.orders.cancel(id.as_str()) == Some(true) {
         account.exec.cancel(&account.orders, id.as_str());
     }
-    success(serde_json::json!({"status": "cancelled"}))
+    success(tantra_runtime_api::order_flow::OrderCancelResponse {
+        status: "cancelled".to_string(),
+    })
 }
 
 /// `POST /positions/close`: for each instrument with a position, a market order on the closing
@@ -935,7 +931,9 @@ pub(crate) async fn post_close_positions(
             return response;
         }
     }
-    success(serde_json::json!({"status": "closing"}))
+    success(tantra_runtime_api::order_flow::PositionsCloseResponse {
+        status: "closing".to_string(),
+    })
 }
 
 /// GET /approvals: list pending orders in the approval queue (E5-S4).
@@ -943,7 +941,7 @@ pub(crate) async fn get_approval_queue(State(state): State<Arc<AppState>>) -> Re
     if let Some(queue) = &state.approval_queue {
         crate::approvals::list(&state, queue).await
     } else {
-        success(json!({"queue": []}))
+        success(tantra_runtime_api::order_flow::ApprovalQueueResponse { queue: Vec::new() })
     }
 }
 
@@ -1254,10 +1252,10 @@ async fn reject_with(state: Arc<AppState>, id: String) -> Response {
             Err(response) => return response,
         };
         if rejected {
-            success(json!({
-                "status": "rejected",
-                "message": "Order rejected by operator"
-            }))
+            success(tantra_runtime_api::order_flow::ApprovalRejectResponse {
+                status: "rejected".to_string(),
+                message: "Order rejected by operator".to_string(),
+            })
         } else {
             failure(
                 StatusCode::NOT_FOUND,

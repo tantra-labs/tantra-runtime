@@ -26,7 +26,7 @@ schemars.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 sha2.workspace = true
-rust_decimal.workspace = true
+rust_decimal = { workspace = true, features = ["serde-with-float"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
 [dev-dependencies]

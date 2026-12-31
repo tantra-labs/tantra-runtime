@@ -33,3 +33,31 @@ fn envelope_meta_is_omitted_when_unset_and_round_trips() {
         Some("abc")
     );
 }
+
+/// `GET /instruments/{id}` wire stays a string id with decimal strings (tantra-runtime gap 0079).
+#[test]
+fn instrument_json_is_the_typed_dto_shape() {
+    use rust_decimal_macros::dec;
+    use tantra_runtime_api::wire::{Instrument, InstrumentKind};
+    let id = tantra_core::InstrumentId::try_new(tantra_core::Exchange::Nse, "INFY").expect("id");
+    let inst = Instrument::new(
+        id,
+        InstrumentKind::Equity,
+        tantra_core::Currency::Inr,
+        dec!(1),
+        dec!(0.05),
+    );
+    let got = tantra_runtime_api::instrument_json(&inst);
+    assert_eq!(
+        got,
+        serde_json::json!({
+            "id": "NSE:INFY",
+            "kind": "equity",
+            "currency": "INR",
+            "lot_size": "1",
+            "tick_size": "0.05",
+        })
+    );
+    let dto: tantra_runtime_api::InstrumentDto = serde_json::from_value(got.clone()).expect("dto");
+    assert_eq!(serde_json::to_value(dto).expect("value"), got);
+}

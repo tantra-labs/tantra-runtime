@@ -26,23 +26,42 @@ fn v2_only_table() -> RouteTable {
     const ADMIN: RouteScope = RouteScope::Required("admin");
     RouteTable::new()
         .get("/orders/events", orders::get_order_events, TRADE)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrderEventsPageDto>(
+            "Order row changes after the cursor",
+        )
         .get("/orders/:id", orders::get_order_by_id, TRADE)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>("The ledger row")
         .post("/orders/:id/cancel", orders::delete_order, TRADE)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrderCancelResponse>(
+            "Cancel acknowledged",
+        )
         .get("/approvals", orders::get_approval_queue, ADMIN)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::ApprovalQueueResponse>(
+            "Pending approval-queue items",
+        )
         .post(
             "/approvals/:id/approve",
             orders::post_approve_order_by_id,
             ADMIN,
+        )
+        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>(
+            "The order placed on approval",
         )
         .post(
             "/approvals/:id/reject",
             orders::post_reject_order_by_id,
             ADMIN,
         )
+        .with_enveloped_response::<tantra_runtime_api::order_flow::ApprovalRejectResponse>(
+            "Order rejected",
+        )
         .get("/screener/scans", screener::get_screener_scan, READ)
         .get("/instruments/:id/profile", market::get_symbol_profile, READ)
+        .with_enveloped_response::<market::SymbolProfileDto>("Company profile")
         .get("/calendar", market::get_market_calendar, READ)
+        .with_enveloped_response::<market::MarketCalendarResponse>("Calendar events")
         .get("/block-deals", market::get_block_deals, READ)
+        .with_enveloped_response::<market::BlockDealsResponse>("Matching block and bulk deals")
         .get("/options/chain", options_chain::get_options_chain, READ)
         // Dry-run preview: reads the stored portfolio and live marks, places no orders and
         // mutates nothing (documented as such in the OpenAPI summary), so READ is the scope.
@@ -103,6 +122,9 @@ fn v2_only_table() -> RouteTable {
         .with_request_schema::<tantra_runtime_api::UpdateAlertRuleRequest>()
         .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Updated group alpha-alert rule")
         .delete("/alerts/rules/:id", alerts::delete_alert_rule, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::order_flow::AlertRuleDeletedResponse>(
+            "Rule deleted",
+        )
         .with_op_id("deleteAlertRule")
         .with_summary("Delete a caller-scoped group alpha-alert rule")
         .with_tag("alerts")

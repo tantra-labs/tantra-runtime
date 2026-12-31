@@ -27,6 +27,7 @@ pub mod fees;
 pub mod ingest;
 pub mod market;
 pub mod options_chain;
+pub mod order_flow;
 pub mod profile;
 pub mod rebalance;
 pub mod requests;
@@ -77,9 +78,9 @@ pub use experimental_analysis::{
 };
 pub use ingest::{MAX_INGEST_BARS, check_ingest_batch};
 pub use market::{
-    DEFAULT_DEPTH_LEVELS, DEFAULT_TIMEFRAME, MAX_DEPTH_LEVELS, MAX_INSTRUMENTS_LIMIT,
-    ResolvedBarsQuery, ResolvedInstrumentsQuery, ResolvedQuotesQuery, fuzzy_score_instrument,
-    instrument_json, parse_instrument_id, parse_timeframe,
+    DEFAULT_DEPTH_LEVELS, DEFAULT_TIMEFRAME, InstrumentDto, MAX_DEPTH_LEVELS,
+    MAX_INSTRUMENTS_LIMIT, ResolvedBarsQuery, ResolvedInstrumentsQuery, ResolvedQuotesQuery,
+    fuzzy_score_instrument, instrument_dto, instrument_json, parse_instrument_id, parse_timeframe,
 };
 pub use options_chain::{
     AtmIvSource, LegValueProvenance, OptionChainRowDto, OptionChainSource, OptionExpiryDto,

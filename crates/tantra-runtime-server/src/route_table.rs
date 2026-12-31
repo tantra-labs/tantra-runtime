@@ -238,6 +238,15 @@ impl RouteTable {
         self
     }
 
+    /// Registers `ResponseEnvelope<T>` as the `200` schema: the body every `success(..)` handler
+    /// actually sends (tantra-runtime gap 0079, plan 0020).
+    pub(crate) fn with_enveloped_response<T: schemars::JsonSchema>(
+        self,
+        description: &'static str,
+    ) -> Self {
+        self.with_response_schema::<tantra_runtime_api::ResponseEnvelope<T>>(description)
+    }
+
     bodyless!(get, "GET", get);
     bodyless!(delete, "DELETE", delete);
     with_body!(post, post_capped, "POST", post);
