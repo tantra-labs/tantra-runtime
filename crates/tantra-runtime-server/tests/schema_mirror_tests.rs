@@ -128,13 +128,16 @@ fn approval_queue_item_matches_in_memory_pending_json() {
     let now = Utc.with_ymd_and_hms(2026, 11, 11, 4, 0, 0).unwrap();
     let req = OrdersRequest {
         instrument_id: Some(iid("RELIANCE")),
-        side: Some("buy".to_string()),
-        order_type: Some("limit".to_string()),
+        side: Some(tantra_runtime_api::order_flow::OrderSideDto::Buy),
+        order_type: Some(tantra_runtime_api::OrderKindDto::Limit),
         qty: Some(dec!(10)),
         price: Some(dec!(99.5)),
         tif: None,
         client_order_id: None,
         product: None,
+        trigger_price: None,
+        variety: None,
+        disclosed_qty: None,
     };
     queue.enqueue("q1".to_string(), req, now).unwrap();
     let items = queue.pending(now + chrono::Duration::milliseconds(1500));

@@ -252,7 +252,49 @@ pub struct OrdersQuery {
     pub symbol: Option<String>,
 }
 
+/// Order type on `POST /orders` (lowercase wire spelling).
+///
+/// tantra-runtime gap 0080, plan 0020.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKindDto {
+    /// Market order.
+    Market,
+    /// Limit order (needs `price`).
+    Limit,
+    /// Stop-market order (trigger from `trigger_price`, or legacy `price`).
+    StopMarket,
+    /// Stop-limit order (`trigger_price` + limit `price`, or legacy `price` for both).
+    StopLimit,
+}
+
+/// Time in force on `POST /orders` (lowercase wire spelling).
+///
+/// tantra-runtime gap 0080, plan 0020.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeInForceDto {
+    /// Good for the day.
+    Day,
+    /// Immediate or cancel.
+    Ioc,
+    /// Good till cancelled (the paper exchange rests it with day semantics).
+    Gtc,
+}
+
+impl From<TimeInForceDto> for tantra_core::TimeInForce {
+    fn from(tif: TimeInForceDto) -> Self {
+        match tif {
+            TimeInForceDto::Day => Self::Day,
+            TimeInForceDto::Ioc => Self::Ioc,
+            TimeInForceDto::Gtc => Self::Gtc,
+        }
+    }
+}
+
 /// Orders request.
+///
+/// tantra-runtime gap 0080, plan 0020.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OrdersRequest {
@@ -261,19 +303,20 @@ pub struct OrdersRequest {
     pub instrument_id: Option<InstrumentId>,
     /// Side: buy or sell.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub side: Option<String>,
-    /// Order type: market or limit.
+    pub side: Option<crate::order_flow::OrderSideDto>,
+    /// Order type: market, limit, stop_market or stop_limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub order_type: Option<String>,
+    pub order_type: Option<OrderKindDto>,
     /// Quantity, as a decimal string on the wire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qty: Option<Decimal>,
-    /// Limit price, as a decimal string on the wire.
+    /// Limit price, as a decimal string on the wire. For stop orders without
+    /// `trigger_price` this is the legacy trigger.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<Decimal>,
-    /// Time in force: day, gtc, ioc, fok.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tif: Option<String>,
+    /// Time in force: day, ioc or gtc (default day).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tif: Option<TimeInForceDto>,
     /// Client order id: the idempotency key (ADR 0019 decision 3). The ledger
     /// records the order under it; a repeat of the same key is a duplicate
     /// no-op that returns the first row.
@@ -283,6 +326,16 @@ pub struct OrdersRequest {
     /// bracket_order); defaults to delivery. Orders and fills carry it (core plan 0009).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<tantra_core::Product>,
+    /// Stop trigger price (decimal string) for stop_market and stop_limit orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_price: Option<Decimal>,
+    /// Order variety; only `regular` (the default) is supported on the paper ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variety: Option<tantra_core::OrderVariety>,
+    /// Disclosed quantity (decimal string), at most `qty`. Validated only: it has
+    /// no effect on paper fills and is not stored on the order row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclosed_qty: Option<Decimal>,
 }
 
 /// Maximum placements in one `POST /orders/basket`.

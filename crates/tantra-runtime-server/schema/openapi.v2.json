@@ -4394,7 +4394,7 @@
             "application/json": {
               "schema": {
                 "title": "OrdersRequest",
-                "description": "Orders request.",
+                "description": "Orders request.\n\ntantra-runtime gap 0080, plan 0020.",
                 "type": "object",
                 "properties": {
                   "client_order_id": {
@@ -4403,6 +4403,14 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "disclosed_qty": {
+                    "description": "Disclosed quantity (decimal string), at most `qty`. Validated only: it has no effect on paper fills and is not stored on the order row.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
                   },
                   "instrument_id": {
                     "description": "Instrument to trade.",
@@ -4416,14 +4424,18 @@
                     ]
                   },
                   "order_type": {
-                    "description": "Order type: market or limit.",
-                    "type": [
-                      "string",
-                      "null"
+                    "description": "Order type: market, limit, stop_market or stop_limit.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/OrderKindDto"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   },
                   "price": {
-                    "description": "Limit price, as a decimal string on the wire.",
+                    "description": "Limit price, as a decimal string on the wire. For stop orders without `trigger_price` this is the legacy trigger.",
                     "type": [
                       "string",
                       "null"
@@ -4451,16 +4463,43 @@
                   },
                   "side": {
                     "description": "Side: buy or sell.",
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/OrderSideDto"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   },
                   "tif": {
-                    "description": "Time in force: day, gtc, ioc, fok.",
+                    "description": "Time in force: day, ioc or gtc (default day).",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/TimeInForceDto"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "trigger_price": {
+                    "description": "Stop trigger price (decimal string) for stop_market and stop_limit orders.",
                     "type": [
                       "string",
                       "null"
+                    ],
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "variety": {
+                    "description": "Order variety; only `regular` (the default) is supported on the paper ledger.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/OrderVariety"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   }
                 },
@@ -22596,25 +22635,6 @@
           }
         }
       },
-      "LedgerSideDto": {
-        "description": "Lowercase order side on ledger rows.\n\ntantra-runtime gap 0079, plan 0020.",
-        "oneOf": [
-          {
-            "description": "Buy.",
-            "type": "string",
-            "enum": [
-              "buy"
-            ]
-          },
-          {
-            "description": "Sell.",
-            "type": "string",
-            "enum": [
-              "sell"
-            ]
-          }
-        ]
-      },
       "LegValueProvenance": {
         "title": "LegValueProvenance",
         "description": "Provenance of a leg's price or implied-volatility value.",
@@ -25005,7 +25025,7 @@
             "description": "Lowercase `buy` or `sell`.",
             "allOf": [
               {
-                "$ref": "#/definitions/LedgerSideDto"
+                "$ref": "#/definitions/OrderSideDto"
               }
             ]
           },
@@ -25094,6 +25114,39 @@
           }
         }
       },
+      "OrderKindDto": {
+        "description": "Order type on `POST /orders` (lowercase wire spelling).\n\ntantra-runtime gap 0080, plan 0020.",
+        "oneOf": [
+          {
+            "description": "Market order.",
+            "type": "string",
+            "enum": [
+              "market"
+            ]
+          },
+          {
+            "description": "Limit order (needs `price`).",
+            "type": "string",
+            "enum": [
+              "limit"
+            ]
+          },
+          {
+            "description": "Stop-market order (trigger from `trigger_price`, or legacy `price`).",
+            "type": "string",
+            "enum": [
+              "stop_market"
+            ]
+          },
+          {
+            "description": "Stop-limit order (`trigger_price` + limit `price`, or legacy `price` for both).",
+            "type": "string",
+            "enum": [
+              "stop_limit"
+            ]
+          }
+        ]
+      },
       "OrderRateLimit": {
         "description": "Rate limit: maximum number of approved orders in an event-time window.",
         "type": "object",
@@ -25132,6 +25185,25 @@
             "type": "string",
             "enum": [
               "SELL"
+            ]
+          }
+        ]
+      },
+      "OrderSideDto": {
+        "description": "Lowercase order side on ledger rows.\n\ntantra-runtime gap 0079, plan 0020.",
+        "oneOf": [
+          {
+            "description": "Buy.",
+            "type": "string",
+            "enum": [
+              "buy"
+            ]
+          },
+          {
+            "description": "Sell.",
+            "type": "string",
+            "enum": [
+              "sell"
             ]
           }
         ]
@@ -25287,6 +25359,60 @@
           }
         ]
       },
+      "OrderVariety": {
+        "description": "Structural variety of an order (selects the venue route).",
+        "oneOf": [
+          {
+            "description": "Plain order.",
+            "type": "string",
+            "enum": [
+              "regular"
+            ]
+          },
+          {
+            "description": "After-market order.",
+            "type": "string",
+            "enum": [
+              "amo"
+            ]
+          },
+          {
+            "description": "Cover order (entry + mandatory stop-loss).",
+            "type": "string",
+            "enum": [
+              "cover"
+            ]
+          },
+          {
+            "description": "Super / bracket order (entry + target + stop-loss).",
+            "type": "string",
+            "enum": [
+              "super_bracket"
+            ]
+          },
+          {
+            "description": "Forever / good-till-triggered order.",
+            "type": "string",
+            "enum": [
+              "forever_gtt"
+            ]
+          },
+          {
+            "description": "Iceberg order.",
+            "type": "string",
+            "enum": [
+              "iceberg"
+            ]
+          },
+          {
+            "description": "Auction order.",
+            "type": "string",
+            "enum": [
+              "auction"
+            ]
+          }
+        ]
+      },
       "OrdersBasketRequest": {
         "title": "OrdersBasketRequest",
         "description": "`POST /orders/basket`: stage several placements in the approval queue at once (never placed directly).",
@@ -25312,7 +25438,7 @@
       },
       "OrdersRequest": {
         "title": "OrdersRequest",
-        "description": "Orders request.",
+        "description": "Orders request.\n\ntantra-runtime gap 0080, plan 0020.",
         "type": "object",
         "properties": {
           "client_order_id": {
@@ -25321,6 +25447,14 @@
               "string",
               "null"
             ]
+          },
+          "disclosed_qty": {
+            "description": "Disclosed quantity (decimal string), at most `qty`. Validated only: it has no effect on paper fills and is not stored on the order row.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
           },
           "instrument_id": {
             "description": "Instrument to trade.",
@@ -25334,14 +25468,18 @@
             ]
           },
           "order_type": {
-            "description": "Order type: market or limit.",
-            "type": [
-              "string",
-              "null"
+            "description": "Order type: market, limit, stop_market or stop_limit.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrderKindDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "price": {
-            "description": "Limit price, as a decimal string on the wire.",
+            "description": "Limit price, as a decimal string on the wire. For stop orders without `trigger_price` this is the legacy trigger.",
             "type": [
               "string",
               "null"
@@ -25369,16 +25507,43 @@
           },
           "side": {
             "description": "Side: buy or sell.",
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrderSideDto"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "tif": {
-            "description": "Time in force: day, gtc, ioc, fok.",
+            "description": "Time in force: day, ioc or gtc (default day).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TimeInForceDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger_price": {
+            "description": "Stop trigger price (decimal string) for stop_market and stop_limit orders.",
             "type": [
               "string",
               "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "variety": {
+            "description": "Order variety; only `regular` (the default) is supported on the paper ledger.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrderVariety"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -39437,6 +39602,32 @@
               }
             },
             "additionalProperties": false
+          }
+        ]
+      },
+      "TimeInForceDto": {
+        "description": "Time in force on `POST /orders` (lowercase wire spelling).\n\ntantra-runtime gap 0080, plan 0020.",
+        "oneOf": [
+          {
+            "description": "Good for the day.",
+            "type": "string",
+            "enum": [
+              "day"
+            ]
+          },
+          {
+            "description": "Immediate or cancel.",
+            "type": "string",
+            "enum": [
+              "ioc"
+            ]
+          },
+          {
+            "description": "Good till cancelled (the paper exchange rests it with day semantics).",
+            "type": "string",
+            "enum": [
+              "gtc"
+            ]
           }
         ]
       },

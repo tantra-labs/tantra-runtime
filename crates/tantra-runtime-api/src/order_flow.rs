@@ -289,7 +289,7 @@ pub struct OrderDto {
     /// Instrument traded.
     pub instrument_id: InstrumentId,
     /// Lowercase `buy` or `sell`.
-    pub side: LedgerSideDto,
+    pub side: OrderSideDto,
     /// Order type.
     pub order_type: LedgerOrderTypeDto,
     /// Holding product (`intraday`, `delivery`, ...).
@@ -325,9 +325,29 @@ pub struct OrderDto {
 /// tantra-runtime gap 0079, plan 0020.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum LedgerSideDto {
+pub enum OrderSideDto {
     /// Buy.
     Buy,
     /// Sell.
     Sell,
+}
+
+impl OrderSideDto {
+    /// Lowercase wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Buy => "buy",
+            Self::Sell => "sell",
+        }
+    }
+}
+
+impl From<OrderSideDto> for tantra_core::OrderSide {
+    fn from(side: OrderSideDto) -> Self {
+        match side {
+            OrderSideDto::Buy => Self::Buy,
+            OrderSideDto::Sell => Self::Sell,
+        }
+    }
 }

@@ -67,7 +67,8 @@ use tantra_ledger::AccountRecord as LedgerAccountRecord;
 use tantra_ledger::OrderRecord as LedgerOrderRecord;
 use tantra_risk::{GlobalState, HaltCause, RiskRefusal};
 use tantra_runtime_api::{
-    ErrorCode, ErrorDetail, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
+    ErrorCode, ErrorDetail, MAX_BASKET_ORDERS, OrderKindDto, OrdersBasketRequest, OrdersQuery,
+    OrdersRequest, order_flow::OrderSideDto,
 };
 
 use crate::caller::Caller;
@@ -536,24 +537,28 @@ pub(crate) async fn post_orders_basket(
     }
 }
 
-fn parse_order(
-    req: &OrdersRequest,
-) -> Result<(InstrumentId, OrderSide, OrderType, Decimal, Option<Decimal>), ErrorDetail> {
+/// A validated `POST /orders` placement (tantra-runtime gap 0080, plan 0020).
+struct ParsedOrder {
+    instrument_id: InstrumentId,
+    side: OrderSide,
+    order_type: OrderType,
+    quantity: Decimal,
+    /// The row price: the trigger for stops, the limit for limit orders, none for market.
+    price: Option<Decimal>,
+    tif: TimeInForce,
+}
+
+fn parse_order(req: &OrdersRequest) -> Result<ParsedOrder, ErrorDetail> {
     let instrument_id = req.instrument_id.clone().ok_or_else(|| {
         ErrorDetail::new(
             ErrorCode::ValidationInvalidRequest,
             "orders need instrument_id",
         )
     })?;
-    let side = match req.side.as_deref() {
-        Some("buy") => OrderSide::Buy,
-        Some("sell") => OrderSide::Sell,
-        other => {
-            return Err(invalid(format!(
-                "orders need side buy or sell, got {other:?}"
-            )));
-        }
-    };
+    let side: OrderSide = req
+        .side
+        .ok_or_else(|| invalid("orders need side buy or sell"))?
+        .into();
     let quantity = match req.qty {
         Some(qty) if qty > Decimal::ZERO => qty,
         other => {
@@ -562,28 +567,62 @@ fn parse_order(
             )));
         }
     };
-    let order_type = match req.order_type.as_deref() {
-        None | Some("market") => OrderType::Market,
-        Some("limit") => OrderType::Limit,
-        Some("stop_market") => OrderType::StopMarket {
-            trigger: req
-                .price
-                .ok_or_else(|| invalid("stop_market orders need price (trigger)"))?,
-        },
-        Some("stop_limit") => OrderType::StopLimit {
-            trigger: req
-                .price
-                .ok_or_else(|| invalid("stop_limit orders need price (trigger)"))?,
-            // note: the wire carries a single `price` field (the trigger); plan 0005 D1 keeps
-            // the stop-limit limit equal to the trigger until the wire struct gains a second
-            // price field (it is `deny_unknown_fields` and cannot be extended in this task).
-            limit: req
-                .price
-                .ok_or_else(|| invalid("stop_limit orders need price (trigger)"))?,
-        },
-        Some(other) => {
-            return Err(invalid(format!("unsupported order_type {other:?}")));
+    for (name, value) in [
+        ("price", req.price),
+        ("trigger_price", req.trigger_price),
+        ("disclosed_qty", req.disclosed_qty),
+    ] {
+        if value.is_some_and(|v| v <= Decimal::ZERO) {
+            return Err(invalid(format!("{name} must be positive")));
         }
+    }
+    if req.disclosed_qty.is_some_and(|d| d > quantity) {
+        return Err(invalid("disclosed_qty must not exceed qty"));
+    }
+    match req.variety {
+        None | Some(tantra_core::OrderVariety::Regular) => {}
+        Some(other) => {
+            let name = serde_json::to_value(other)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            return Err(invalid(format!(
+                "variety {name} is not supported on POST /orders (paper ledger); see tantra-runtime gap 0080"
+            )));
+        }
+    }
+    let order_type = match req.order_type {
+        None | Some(OrderKindDto::Market) => OrderType::Market,
+        Some(OrderKindDto::Limit) => {
+            if req.trigger_price.is_some() {
+                return Err(invalid("limit orders take no trigger_price"));
+            }
+            OrderType::Limit
+        }
+        Some(OrderKindDto::StopMarket) => OrderType::StopMarket {
+            trigger: req
+                .trigger_price
+                .or(req.price)
+                .ok_or_else(|| invalid("stop_market orders need trigger_price"))?,
+        },
+        Some(OrderKindDto::StopLimit) => match req.trigger_price {
+            Some(trigger) => OrderType::StopLimit {
+                trigger,
+                limit: req
+                    .price
+                    .ok_or_else(|| invalid("stop_limit orders need price (the limit)"))?,
+            },
+            // Legacy wire: a single `price` is both trigger and limit (plan 0005 D1).
+            None => {
+                let px = req
+                    .price
+                    .ok_or_else(|| invalid("stop_limit orders need trigger_price or price"))?;
+                OrderType::StopLimit {
+                    trigger: px,
+                    limit: px,
+                }
+            }
+        },
     };
     // The row carries the stop trigger as its `price`, so the collar/tick checks and the wire
     // row see it; a market order carries none.
@@ -595,7 +634,14 @@ fn parse_order(
         },
         OrderType::StopMarket { trigger } | OrderType::StopLimit { trigger, .. } => Some(trigger),
     };
-    Ok((instrument_id, side, order_type, quantity, price))
+    Ok(ParsedOrder {
+        instrument_id,
+        side,
+        order_type,
+        quantity,
+        price,
+        tif: req.tif.map_or(TimeInForce::Day, Into::into),
+    })
 }
 
 /// The `ErrorCode` a `RiskRefusal` is reported under. The operator-state rules have dedicated
@@ -892,9 +938,9 @@ pub(crate) async fn post_close_positions(
     let base_len = account.orders.list().len();
     for (idx, (instrument_id, _net)) in account.orders.positions().into_iter().enumerate() {
         let (side, closable) = match account.orders.closable(&instrument_id, OrderSide::Sell) {
-            sell if sell > Decimal::ZERO => ("sell", sell),
+            sell if sell > Decimal::ZERO => (OrderSideDto::Sell, sell),
             _ => (
-                "buy",
+                OrderSideDto::Buy,
                 account.orders.closable(&instrument_id, OrderSide::Buy),
             ),
         };
@@ -912,12 +958,15 @@ pub(crate) async fn post_close_positions(
             // The position carries no product: the close is Delivery (core plan 0009).
             product: None,
             instrument_id: Some(instrument_id),
-            side: Some(side.to_string()),
-            order_type: Some("market".to_string()),
+            side: Some(side),
+            order_type: Some(OrderKindDto::Market),
             qty: Some(closable),
             price: None,
             tif: None,
             client_order_id: Some(key.clone()),
+            trigger_price: None,
+            variety: None,
+            disclosed_qty: None,
         };
         if let Some(queue) = &state.approval_queue {
             if let Err(response) =
@@ -1135,8 +1184,14 @@ async fn gate_and_record(
     record_refusal: bool,
     close_only: bool,
 ) -> Result<Order, Response> {
-    let (instrument_id, side, order_type, quantity, price) =
-        parse_order(req).map_err(|detail| failure(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    let ParsedOrder {
+        instrument_id,
+        side,
+        order_type,
+        quantity,
+        price,
+        tif,
+    } = parse_order(req).map_err(|detail| failure(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     if let Err(detail) = state
         .paper_accounts
         .check_client_order_id(order_id.as_str(), &account.owner)
@@ -1173,7 +1228,7 @@ async fn gate_and_record(
                 order_type,
                 quantity,
                 price,
-                TimeInForce::Day,
+                tif,
                 state.clock.now(),
             )
             .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))
@@ -1220,7 +1275,7 @@ async fn gate_and_record(
                     order_type,
                     quantity,
                     price,
-                    TimeInForce::Day,
+                    tif,
                     state.clock.now(),
                 )
                 .with_product(req.product.unwrap_or(tantra_core::Product::Delivery))

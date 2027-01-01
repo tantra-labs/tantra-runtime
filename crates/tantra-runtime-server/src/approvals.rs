@@ -29,14 +29,34 @@ const DAY_SECS: i64 = 86_400;
 
 /// What the store keeps in `request_json`.
 #[derive(Debug, Serialize, Deserialize)]
-struct StoredRequest {
+pub struct StoredRequest {
     request: OrdersRequest,
     close_only: bool,
 }
 
+/// Decodes a stored row. Rows queued before `tif` was typed may carry any string there (the old
+/// server ignored it, so such orders really were day orders): an unknown `tif` is dropped and
+/// the decode retried (tantra-runtime gap 0080, plan 0020).
+pub fn decode_stored(json: &str) -> Result<StoredRequest, serde_json::Error> {
+    let strict = serde_json::from_str::<StoredRequest>(json);
+    if strict.is_ok() {
+        return strict;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(json)?;
+    if let Some(request) = value.get_mut("request").and_then(|r| r.as_object_mut())
+        && request
+            .get("tif")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| !matches!(t, "day" | "ioc" | "gtc"))
+    {
+        request.remove("tif");
+    }
+    serde_json::from_value(value)
+}
+
 /// Fails when a stored row's body no longer decodes (used at boot to refuse a corrupt queue).
 pub fn validate_stored(row: &StoredApproval) -> Result<(), serde_json::Error> {
-    serde_json::from_str::<StoredRequest>(&row.request_json).map(|_| ())
+    decode_stored(&row.request_json).map(|_| ())
 }
 
 /// Start of the IST calendar day containing `now`, as UTC.
@@ -225,18 +245,17 @@ fn item_json(
     row: &StoredApproval,
     now: DateTime<Utc>,
 ) -> tantra_runtime_api::order_flow::ApprovalQueueItem {
-    let (instrument, side, qty, price) =
-        match serde_json::from_str::<StoredRequest>(&row.request_json) {
-            Ok(StoredRequest { request: r, .. }) => (
-                r.instrument_id
-                    .as_ref()
-                    .map(|id| format!("{}.{}", id.symbol(), id.exchange())),
-                r.side,
-                r.qty.map(|d| d.to_string()),
-                r.price.map(|d| d.to_string()),
-            ),
-            Err(_) => (None, None, None, None),
-        };
+    let (instrument, side, qty, price) = match decode_stored(&row.request_json) {
+        Ok(StoredRequest { request: r, .. }) => (
+            r.instrument_id
+                .as_ref()
+                .map(|id| format!("{}.{}", id.symbol(), id.exchange())),
+            r.side.map(|s| s.as_str().to_owned()),
+            r.qty.map(|d| d.to_string()),
+            r.price.map(|d| d.to_string()),
+        ),
+        Err(_) => (None, None, None, None),
+    };
     tantra_runtime_api::order_flow::ApprovalQueueItem {
         queue_id: row.queue_id.clone(),
         owner: Some(row.owner.clone()),
@@ -284,7 +303,7 @@ pub(crate) async fn approve(
     if row.status != ApprovalStatus::Pending {
         return Ok(None);
     }
-    let stored = match serde_json::from_str::<StoredRequest>(&row.request_json) {
+    let stored = match decode_stored(&row.request_json) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(queue_id = %row.queue_id, error = %e, "stored approval does not decode");

@@ -1270,13 +1270,20 @@ pub(crate) async fn post_portfolio_rebalance(
             let client_order_id = format!("rebalance-{id}-{}-{idx}", doc.revision);
             let orders_req = tantra_runtime_api::OrdersRequest {
                 instrument_id: Some(instrument.clone()),
-                side: Some(side_str.to_owned()),
-                order_type: Some("market".to_owned()),
+                side: Some(if side_str == "buy" {
+                    tantra_runtime_api::order_flow::OrderSideDto::Buy
+                } else {
+                    tantra_runtime_api::order_flow::OrderSideDto::Sell
+                }),
+                order_type: Some(tantra_runtime_api::OrderKindDto::Market),
                 qty: Some(qty.value()),
                 price: None,
-                tif: Some("day".to_owned()),
+                tif: Some(tantra_runtime_api::TimeInForceDto::Day),
                 client_order_id: Some(client_order_id.clone()),
                 product: Some(tantra_core::Product::Delivery),
+                trigger_price: None,
+                variety: None,
+                disclosed_qty: None,
             };
             let resp = crate::orders::post_orders(
                 State(Arc::clone(&state)),

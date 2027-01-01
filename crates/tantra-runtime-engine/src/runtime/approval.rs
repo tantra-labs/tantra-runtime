@@ -207,7 +207,7 @@ impl ApprovalQueue {
                 json!({
                     "queue_id": q.id.as_str(),
                     "instrument_id": instrument,
-                    "side": q.request.side.as_deref(),
+                    "side": q.request.side.map(|s| s.as_str()),
                     "qty": q.request.qty.map(|d| d.to_string()),
                     "price": q.request.price.map(|d| d.to_string()),
                     "status": q.status,

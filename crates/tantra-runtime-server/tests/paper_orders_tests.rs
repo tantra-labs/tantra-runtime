@@ -293,3 +293,72 @@ fn v2(uri: &str) -> String {
         format!("/api/v2{uri}")
     }
 }
+
+fn stop_limit_body(id: &str) -> Value {
+    json!({
+        "instrument_id": {"symbol": "X", "exchange": "NSE"},
+        "side": "sell", "qty": 25.0, "client_order_id": id,
+        "order_type": "stop_limit", "trigger_price": "105", "price": "106",
+    })
+}
+
+async fn post(st: &AppState, body: Value) -> (StatusCode, Value) {
+    call(
+        api_router_with(st.clone()),
+        Method::POST,
+        "/orders",
+        Some(body),
+    )
+    .await
+}
+
+// tantra-runtime gap 0080: stop_limit carries a separate trigger and limit.
+#[tokio::test]
+async fn stop_limit_with_trigger_price_keeps_trigger_and_limit_apart() {
+    let st = state();
+    let (s, _) = post(&st, stop_limit_body("sl2")).await;
+    assert_eq!(s, StatusCode::OK);
+    let order_type = row(&st, "sl2")["order_type"].to_string();
+    assert!(order_type.contains("105"), "{order_type}");
+    assert!(order_type.contains("106"), "{order_type}");
+}
+
+#[tokio::test]
+async fn unsupported_variety_is_refused_422() {
+    let st = state();
+    let mut body = order("buy", 1.0, "va1", None);
+    body["variety"] = json!("amo");
+    let (s, v) = post(&st, body).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v.to_string().contains("validation_invalid_request"), "{v}");
+    assert!(v.to_string().contains("gap 0080"), "{v}");
+}
+
+#[tokio::test]
+async fn disclosed_qty_above_qty_is_refused_422() {
+    let st = state();
+    let mut body = order("buy", 5.0, "dq1", None);
+    body["disclosed_qty"] = json!("6");
+    let (s, _) = post(&st, body).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn limit_with_trigger_price_is_refused_422() {
+    let st = state();
+    let mut body = order("buy", 5.0, "lt1", Some(99.0));
+    body["trigger_price"] = json!("98");
+    let (s, _) = post(&st, body).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn bad_side_or_tif_is_refused_422() {
+    let st = state();
+    let (s, _) = post(&st, order("hold", 1.0, "bs1", None)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut body = order("buy", 1.0, "bt1", None);
+    body["tif"] = json!("fok");
+    let (s, _) = post(&st, body).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}

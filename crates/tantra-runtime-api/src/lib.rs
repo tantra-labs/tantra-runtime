@@ -98,9 +98,9 @@ pub use profile::{
 };
 pub use requests::{
     BacktestEventsQuery, BacktestRequest, BarsIngestRequest, BarsQuery, DepthQuery,
-    InstrumentsQuery, MAX_BASKET_ORDERS, OrdersBasketRequest, OrdersQuery, OrdersRequest,
-    PortfolioRiskQuery, QuotesQuery, ScreenerQuery, StrategiesRequest, SweepRequest,
-    TradingStateRequest,
+    InstrumentsQuery, MAX_BASKET_ORDERS, OrderKindDto, OrdersBasketRequest, OrdersQuery,
+    OrdersRequest, PortfolioRiskQuery, QuotesQuery, ScreenerQuery, StrategiesRequest, SweepRequest,
+    TimeInForceDto, TradingStateRequest,
 };
 pub use responses::{
     AuditEntry, BacktestEquityPoint, BacktestHoldingDto, BacktestMetrics, BacktestRebalanceDto,
