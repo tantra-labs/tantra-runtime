@@ -138,3 +138,122 @@ fn approval_queue_item_matches_in_memory_pending_json() {
     assert_eq!(items.len(), 1);
     round_trip::<ApprovalQueueItem>(items[0].clone());
 }
+
+/// tantra-runtime gap 0079, plan 0020 wave 2b: `PortfolioDocumentDto` mirrors the stored
+/// portfolio document that `PUT /portfolios/{id}` and `GET /portfolios/{id}/document` use.
+#[test]
+fn portfolio_document_dto_matches_portfolio_document() {
+    use tantra_core::{
+        Currency, FillReport, Money, PortfolioGreeks, PortfolioMode, PortfolioPosition,
+        PortfolioSource, PositionSide, Product,
+    };
+    use tantra_runtime_api::portfolio_flow::PortfolioDocumentDto;
+    use tantra_runtime_persistence::portfolios::{
+        CashEntryKind, CashLedgerEntry, ManualOrderRecord, PortfolioAccountRecord,
+        PortfolioDocument, PortfolioDocumentMeta, PortfolioHeldPosition, TargetWeight,
+    };
+
+    let price = |d| Price::try_new(d).unwrap();
+    let qty = |d| Quantity::try_new(d).unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+    let position = |tags: Vec<String>, filled: bool| PortfolioHeldPosition {
+        position: PortfolioPosition {
+            instrument: iid("RELIANCE"),
+            side: PositionSide::Long,
+            quantity: qty(dec!(10)),
+            avg_price: price(dec!(2500.50)),
+            unrealized_pnl: Money::inr(dec!(12.5)),
+            realized_pnl: Money::inr(dec!(-3)),
+        },
+        product: Product::Delivery,
+        group_name: filled.then(|| "core".to_string()),
+        tags,
+        strategy_id: filled.then(|| "momo".to_string()),
+    };
+    let account = |filled: bool| PortfolioAccountRecord {
+        id: "acc1".to_string(),
+        name: "Main".to_string(),
+        mode: PortfolioMode::Paper,
+        source: PortfolioSource::Simulated,
+        broker: filled.then(|| "zerodha".to_string()),
+        currency: Currency::Inr,
+        cash: Money::inr(dec!(100000.25)),
+        leverage: dec!(1.5),
+        margin_used: Money::inr(dec!(10)),
+        margin_available: Money::inr(dec!(90)),
+        positions: vec![position(
+            if filled {
+                vec!["a".to_string()]
+            } else {
+                vec![]
+            },
+            filled,
+        )],
+        greeks: filled.then(|| PortfolioGreeks {
+            delta: dec!(0.5),
+            gamma: dec!(0.01),
+            theta: dec!(-1.5),
+            vega: dec!(2),
+        }),
+    };
+    let mut trade = FillReport::new(
+        "f1",
+        "o1",
+        uuid::Uuid::new_v4(),
+        iid("RELIANCE"),
+        OrderSide::Buy,
+        price(dec!(2500.50)),
+        qty(dec!(10)),
+        "rest-api",
+        Utc.with_ymd_and_hms(2026, 11, 11, 4, 0, 0).unwrap(),
+        "acc1",
+    );
+    trade.client_id = Some("c1".to_string());
+    let order = |filled: bool| ManualOrderRecord {
+        id: "m1".to_string(),
+        instrument: iid("TCS"),
+        side: OrderSide::Sell,
+        order_type: tantra_core::OrderType::Limit(price(dec!(3400))),
+        quantity: qty(dec!(5)),
+        status: tantra_core::OrderStatus::Filled,
+        created_on: date,
+        filled_on: filled.then_some(date),
+        filled_price: filled.then(|| price(dec!(3400))),
+    };
+    for filled in [false, true] {
+        let doc = PortfolioDocument {
+            revision: 7,
+            base_currency: Currency::Inr,
+            accounts: vec![account(filled)],
+            trades: vec![trade.clone()],
+            meta: PortfolioDocumentMeta {
+                name: "Growth".to_string(),
+                workspace_id: filled.then(|| "main".to_string()),
+                description: filled.then(|| "d".to_string()),
+                kind: filled.then(|| "model".to_string()),
+                benchmark: filled.then(|| "NIFTY".to_string()),
+                risk_profile_id: filled.then(|| "rp".to_string()),
+                starting_capital: filled.then(|| dec!(250000.75)),
+                fractional_units: filled,
+                target_weights: if filled {
+                    vec![TargetWeight {
+                        instrument: iid("TCS"),
+                        weight_pct: dec!(12.5),
+                    }]
+                } else {
+                    vec![]
+                },
+            },
+            cash_ledger: vec![CashLedgerEntry {
+                id: "c1".to_string(),
+                date,
+                kind: CashEntryKind::Dividend,
+                instrument: filled.then(|| iid("TCS")),
+                amount: dec!(42.5),
+                note: filled.then(|| "div".to_string()),
+            }],
+            orders: vec![order(filled)],
+        };
+        round_trip::<PortfolioDocumentDto>(serde_json::to_value(&doc).unwrap());
+    }
+}

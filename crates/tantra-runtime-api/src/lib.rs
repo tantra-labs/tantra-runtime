@@ -28,6 +28,7 @@ pub mod ingest;
 pub mod market;
 pub mod options_chain;
 pub mod order_flow;
+pub mod portfolio_flow;
 pub mod profile;
 pub mod rebalance;
 pub mod requests;
@@ -90,8 +91,8 @@ pub use options_chain::{
     resolve_underlying_symbol, strike_step_for,
 };
 pub use profile::{
-    LayoutDocument, LayoutsResponse, Module, ModulesResponse, Profile, ProfileRevision, Source,
-    Watchlist,
+    FreeFormJson, LayoutDocument, LayoutsResponse, Module, ModulesResponse, Profile,
+    ProfileRevision, Source, Watchlist,
 };
 pub use requests::{
     BacktestEventsQuery, BacktestRequest, BarsIngestRequest, BarsQuery, DepthQuery,

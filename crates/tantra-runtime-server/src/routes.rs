@@ -270,21 +270,53 @@ fn table() -> RouteTable {
             "Updated operator trading state",
         )
         .get("/profile", profile::get_profile, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::Profile>("The caller's profile")
         .put("/profile", profile::put_profile, AUTHED)
+        .with_request_schema::<tantra_runtime_api::Profile>()
+        .with_enveloped_response::<tantra_runtime_api::Profile>(
+            "The stored profile after the write",
+        )
         .get("/profile/layouts", profile::get_layouts, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::LayoutsResponse>("Named layouts")
         .put("/profile/layouts/:name", profile::put_layout, AUTHED)
+        .with_request_schema::<tantra_runtime_api::LayoutDocument>()
+        .with_enveloped_response::<tantra_runtime_api::ProfileRevision>(
+            "Profile revision after the write",
+        )
         .delete("/profile/layouts/:name", profile::delete_layout, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::ProfileRevision>(
+            "Profile revision after the delete",
+        )
         .get("/profile/modules", profile::get_modules, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::ModulesResponse>("Modules by id")
         .put("/profile/modules/:id", profile::put_module, AUTHED)
+        .with_request_schema::<tantra_runtime_api::Module>()
+        .with_enveloped_response::<tantra_runtime_api::ProfileRevision>(
+            "Profile revision after the write",
+        )
         .delete("/profile/modules/:id", profile::delete_module, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::ProfileRevision>(
+            "Profile revision after the delete",
+        )
         .get("/portfolio", portfolio::get_portfolio, READ)
         .get("/portfolio/accounts", portfolio::get_accounts, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioAccountsResponse>("Valued accounts")
         .get("/portfolio/positions", portfolio::get_positions, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioPositionsResponse>(
+            "Valued open positions",
+        )
         .get("/portfolio/holdings", portfolio::get_holdings, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioHoldingsResponse>("Valued holdings")
         .get("/portfolio/trades", portfolio::get_trades, READ)
+        .with_enveloped_response::<tantra_runtime_api::TradesResponse>("Trade history")
         .get("/portfolios", portfolio::list_portfolios, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfoliosListResponse>("Stored portfolios")
         .get("/portfolios/:id", portfolio::get_portfolio_by_id, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioSummaryResponse>(
+            "One valued portfolio",
+        )
         .get("/portfolios/:id/risk", portfolio::get_portfolio_risk, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioRiskResponse>("Portfolio risk")
         .get(
             "/portfolios/:id/capital-gains",
             portfolio::get_portfolio_capital_gains,
@@ -295,10 +327,17 @@ fn table() -> RouteTable {
             portfolio::post_portfolio_impact,
             READ,
         )
+        .with_request_schema::<tantra_runtime_api::PortfolioImpactRequest>()
+        .with_enveloped_response::<tantra_runtime_api::PortfolioImpactResponse>(
+            "What-if impact and gate verdict",
+        )
         .get(
             "/portfolios/:id/document",
             portfolio::get_portfolio_document,
             READ,
+        )
+        .with_enveloped_response::<tantra_runtime_api::portfolio_flow::PortfolioDocumentDto>(
+            "The stored portfolio document",
         )
         .put_capped(
             "/portfolios/:id",
@@ -306,7 +345,14 @@ fn table() -> RouteTable {
             AUTHED,
             tantra_runtime_engine::portfolio::portfolio_store::MAX_PORTFOLIO_BYTES,
         )
+        .with_request_schema::<tantra_runtime_api::portfolio_flow::PortfolioDocumentDto>()
+        .with_enveloped_response::<tantra_runtime_api::portfolio_flow::PortfolioDocumentDto>(
+            "The stored portfolio document after the write",
+        )
         .delete("/portfolios/:id", portfolio::delete_portfolio, AUTHED)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioDeletedResponse>(
+            "Deleted portfolio id",
+        )
         .get("/research/dossiers", dossiers::list_dossiers, READ)
         .get("/research/dossiers/:id", dossiers::get_dossier, READ)
         .post_capped(
@@ -322,13 +368,29 @@ fn table() -> RouteTable {
             DOSSIER_VERIFY_BODY_BYTES,
         )
         .get("/reports/ledger", get_ledger, READ)
+        .with_enveloped_response::<tantra_runtime_api::LedgerHistoryResponse>("Ledger history page")
         .get("/reports/tax", get_tax_report, READ)
+        .with_enveloped_response::<tantra_runtime_api::TaxReportResponse>("Tax report")
         .get("/reports/snapshots", get_portfolio_snapshots, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioSnapshotsResponse>(
+            "Portfolio snapshots",
+        )
         .get("/reports/audit", get_position_audit, READ)
+        .with_enveloped_response::<tantra_runtime_api::PositionAuditTrailResponse>(
+            "Position audit trail page",
+        )
         .get("/reports/concentration", get_concentration_risk, READ)
+        .with_enveloped_response::<tantra_runtime_api::ConcentrationRiskResponse>(
+            "Concentration risk",
+        )
         .get("/reports/wac", get_weighted_average_cost, READ)
+        .with_enveloped_response::<tantra_runtime_api::WeightedAverageCostResponse>(
+            "Weighted average cost",
+        )
         .get("/reports/fees", get_fees_report, READ)
+        .with_enveloped_response::<tantra_runtime_api::FeesReportResponse>("Fees report")
         .get("/reports/equity-curve", get_equity_curve, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioValueChartResponse>("Equity curve")
         .post_capped("/strategies", post_strategies, RESEARCH, STUDY_BODY_BYTES)
         .get("/strategies", get_strategies, RESEARCH)
         .post_capped(

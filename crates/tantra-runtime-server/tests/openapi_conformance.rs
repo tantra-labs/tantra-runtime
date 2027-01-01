@@ -333,3 +333,76 @@ fn wave_2a_operations_are_typed() {
         .collect();
     assert!(still.is_empty(), "still AnyValue: {still:?}");
 }
+
+/// tantra-runtime gap 0079, plan 0020 wave 2b: portfolio, portfolios, profile and reports
+/// operations carry real typed schemas.
+#[test]
+fn wave_2b_operations_are_typed() {
+    const TYPED: &[&str] = &[
+        "GET /portfolio/accounts",
+        "GET /portfolio/holdings",
+        "GET /portfolio/positions",
+        "GET /portfolio/trades",
+        "GET /portfolios",
+        "GET /portfolios/{id}",
+        "PUT /portfolios/{id}",
+        "DELETE /portfolios/{id}",
+        "GET /portfolios/{id}/document",
+        "POST /portfolios/{id}/impact",
+        "GET /portfolios/{id}/risk",
+        "GET /profile",
+        "PUT /profile",
+        "GET /profile/layouts",
+        "PUT /profile/layouts/{name}",
+        "DELETE /profile/layouts/{name}",
+        "GET /profile/modules",
+        "PUT /profile/modules/{id}",
+        "DELETE /profile/modules/{id}",
+        "GET /reports/audit",
+        "GET /reports/concentration",
+        "GET /reports/equity-curve",
+        "GET /reports/fees",
+        "GET /reports/ledger",
+        "GET /reports/snapshots",
+        "GET /reports/tax",
+        "GET /reports/wac",
+    ];
+    // Handlers with no body extractor carry no request schema to check.
+    const NO_BODY: &[&str] = &[
+        "GET /portfolio/accounts",
+        "GET /portfolio/holdings",
+        "GET /portfolio/positions",
+        "GET /portfolio/trades",
+        "GET /portfolios",
+        "GET /portfolios/{id}",
+        "DELETE /portfolios/{id}",
+        "GET /portfolios/{id}/document",
+        "GET /portfolios/{id}/risk",
+        "GET /profile",
+        "GET /profile/layouts",
+        "DELETE /profile/layouts/{name}",
+        "GET /profile/modules",
+        "DELETE /profile/modules/{id}",
+        "GET /reports/audit",
+        "GET /reports/concentration",
+        "GET /reports/equity-curve",
+        "GET /reports/fees",
+        "GET /reports/ledger",
+        "GET /reports/snapshots",
+        "GET /reports/tax",
+        "GET /reports/wac",
+    ];
+    let with_req = any_value_operations(true);
+    let resp_only = any_value_operations(false);
+    let still: Vec<&&str> = TYPED
+        .iter()
+        .filter(|k| {
+            if NO_BODY.contains(*k) {
+                resp_only.contains(**k)
+            } else {
+                with_req.contains(**k)
+            }
+        })
+        .collect();
+    assert!(still.is_empty(), "still AnyValue: {still:?}");
+}
