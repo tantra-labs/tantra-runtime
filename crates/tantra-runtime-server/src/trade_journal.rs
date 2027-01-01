@@ -43,7 +43,7 @@ use tantra_runtime_persistence::{AnnotationPatch, TradeJournalError, TradeJourna
 // ---------------------------------------------------------------------------
 
 /// `POST /trade-journal/accounts` request body.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateAccountRequest {
     pub display_name: String,
     pub provenance: String, // "Manual" | "Imported" | "BrokerSynced"
@@ -92,7 +92,7 @@ pub struct NotesQuery {
 }
 
 /// `POST /trade-journal/notes` request body.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateNoteRequest {
     pub account_id: String,
     pub day: String, // "YYYY-MM-DD"
@@ -113,7 +113,7 @@ pub struct CompareQuery {
 }
 
 /// `PATCH /trade-journal/trades/:id` request body.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct PatchTradeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
@@ -126,7 +126,7 @@ pub struct PatchTradeRequest {
 }
 
 /// Lightweight account summary for the journal (distinct from OMS accounts).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct JournalAccountDto {
     pub id: String,
     pub display_name: String,
@@ -136,8 +136,31 @@ pub struct JournalAccountDto {
     pub starting_balance: Option<String>,
 }
 
+/// `GET /trade-journal/accounts` response (tantra-runtime gap 0079, plan 0020).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct JournalAccountsResponse {
+    pub accounts: Vec<JournalAccountDto>,
+}
+
+/// `POST /trade-journal/accounts` response: the created account. Unlike [`JournalAccountDto`]
+/// an absent `starting_balance` is an explicit `null` (tantra-runtime gap 0079, plan 0020).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct JournalAccountCreatedDto {
+    pub id: String,
+    pub display_name: String,
+    pub provenance: String,
+    pub currency: String,
+    pub starting_balance: Option<String>,
+}
+
+/// `POST /trade-journal/notes` response (tantra-runtime gap 0079, plan 0020).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct JournalNoteSavedResponse {
+    pub ok: bool,
+}
+
 /// One closed trade with its annotation (the `/trade-journal/trades` row).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ClosedTradeDto {
     pub trade_id: String,
     pub instrument: String,
@@ -155,7 +178,7 @@ pub struct ClosedTradeDto {
 }
 
 /// Trade annotation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct TradeAnnotationDto {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,14 +190,14 @@ pub struct TradeAnnotationDto {
 }
 
 /// Money: exact Decimal amount serialized as a string.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct MoneyDto {
     pub amount: String,
     pub currency: String,
 }
 
 /// `GET /trade-journal/overview` response (vela `/api/journal/overview` shape).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct OverviewResponse {
     pub as_of: String,
     pub time_zone: String,
@@ -187,14 +210,14 @@ pub struct OverviewResponse {
     pub previous: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct RangeDto {
     pub from: Option<String>,
     pub to: Option<String>,
 }
 
 /// Performance metrics (vela field names, exact-Decimal amounts as strings).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct PerformanceMetricsDto {
     pub total_trades: u64,
     pub closed_trades: u64,
@@ -242,7 +265,7 @@ pub struct PerformanceMetricsDto {
 }
 
 /// Edge score composite (0-100).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct EdgeScoreDto {
     pub version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,7 +274,7 @@ pub struct EdgeScoreDto {
     pub closed_trades: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct EdgeScoreComponentsDto {
     pub win_rate: String,
     pub profit_factor: String,
@@ -262,7 +285,7 @@ pub struct EdgeScoreComponentsDto {
 }
 
 /// `GET /trade-journal/trades` response (cursor-paginated).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct TradesListResponse {
     pub trades: Vec<ClosedTradeDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,24 +293,24 @@ pub struct TradesListResponse {
 }
 
 /// `GET /trade-journal/calendar` response (vela `/api/journal/calendar` shape).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CalendarResponse {
     pub calendar: CalendarDto,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CalendarDto {
     pub year: i32,
     pub month: u32,
     pub weeks: Vec<WeekDto>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct WeekDto {
     pub days: Vec<DayDto>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DayDto {
     pub date: String,
     pub net_pnl: String,
@@ -301,12 +324,12 @@ pub struct DayDto {
 }
 
 /// `GET /trade-journal/notes` response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct NotesListResponse {
     pub notes: Vec<NoteDto>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct NoteDto {
     pub account_id: String,
     pub day: String,
@@ -314,14 +337,14 @@ pub struct NoteDto {
 }
 
 /// `GET /trade-journal/compare` response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CompareResponse {
     pub account_a: AccountComparisonSideDto,
     pub account_b: AccountComparisonSideDto,
     pub is_prior_period: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct AccountComparisonSideDto {
     pub account_id: String,
     pub metrics: PerformanceMetricsDto,
@@ -729,7 +752,7 @@ pub async fn get_trade_journal_accounts(
             .collect(),
         Err(e) => return journal_failure(e),
     };
-    success(serde_json::json!({"accounts": accounts}))
+    success(JournalAccountsResponse { accounts })
 }
 
 /// `POST /trade-journal/accounts` — create a journal account.
@@ -767,13 +790,13 @@ pub async fn post_trade_journal_account(
     if let Err(e) = repo.create_account(&caller.0, &account).await {
         return journal_failure(e);
     }
-    created(serde_json::json!({
-        "id": account.id,
-        "display_name": account.display_name,
-        "provenance": format!("{:?}", account.provenance),
-        "currency": account.currency.code(),
-        "starting_balance": account.starting_balance.map(|m| m.amount().to_string()),
-    }))
+    created(JournalAccountCreatedDto {
+        id: account.id.0,
+        display_name: account.display_name,
+        provenance: format!("{:?}", account.provenance),
+        currency: account.currency.code().to_string(),
+        starting_balance: account.starting_balance.map(|m| m.amount().to_string()),
+    })
 }
 
 /// `GET /trade-journal/overview` — metrics + edge score.
@@ -1026,7 +1049,7 @@ pub async fn post_trade_journal_note(
     if let Err(e) = repo.set_note(&caller.0, &note).await {
         return journal_failure(e);
     }
-    created(serde_json::json!({"ok": true}))
+    created(JournalNoteSavedResponse { ok: true })
 }
 
 /// Journal account a trade belongs to: the one it was booked to, or the owner's paper account for

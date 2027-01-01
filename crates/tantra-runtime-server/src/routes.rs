@@ -49,18 +49,25 @@ pub async fn get_session_status(
 /// Get health status.
 pub async fn get_health(
     State(state): State<Arc<AppState>>,
-) -> Json<ResponseEnvelope<serde_json::Value>> {
+) -> Json<ResponseEnvelope<tantra_runtime_api::research_flow::HealthResponse>> {
     let library = match state.library() {
         None => "disabled",
         Some(c) if c.is_healthy() => "healthy",
         Some(_) => "unhealthy",
     };
-    Json(ApiResponse::success(serde_json::json!({
-        "status": "ok",
-        "library": library,
-        "risk": state.risk_engine.status(),
-        "risk_persistence": if state.risk_persistence_enabled() { "enabled" } else { "disabled" },
-    })))
+    Json(ApiResponse::success(
+        tantra_runtime_api::research_flow::HealthResponse {
+            status: "ok".to_owned(),
+            library: library.to_owned(),
+            risk: state.risk_engine.status(),
+            risk_persistence: if state.risk_persistence_enabled() {
+                "enabled"
+            } else {
+                "disabled"
+            }
+            .to_owned(),
+        },
+    ))
 }
 
 /// Lists the strategies compiled in this process, ordered by id.
@@ -223,7 +230,13 @@ pub async fn post_orders_basket(
 fn table() -> RouteTable {
     RouteTable::new()
         .get("/capabilities", get_capabilities, PUBLIC)
+        .with_enveloped_response::<tantra_runtime_api::CapabilitiesResponse>(
+            "Compiled-in capabilities",
+        )
         .get("/health", get_health, PUBLIC)
+        .with_enveloped_response::<tantra_runtime_api::research_flow::HealthResponse>(
+            "Server health and risk gate status",
+        )
         .get("/session", get_session_status, PUBLIC)
         .with_op_id("getSessionStatus")
         .with_summary("Current broker session lease and outbound egress status")
@@ -354,18 +367,31 @@ fn table() -> RouteTable {
             "Deleted portfolio id",
         )
         .get("/research/dossiers", dossiers::list_dossiers, READ)
+        .with_enveloped_response::<tantra_runtime_api::ResearchDossiersListResponse>(
+            "The caller's dossiers, newest first",
+        )
         .get("/research/dossiers/:id", dossiers::get_dossier, READ)
+        .with_enveloped_response::<tantra_runtime_api::ResearchDossierResponse>(
+            "One stored dossier with its server check",
+        )
         .post_capped(
             "/research/dossiers",
             dossiers::post_dossier,
             AUTHED,
             DOSSIER_BODY_BYTES,
         )
+        .with_request_schema::<tantra_research::ResearchDossier>()
+        .with_enveloped_response::<tantra_runtime_api::ResearchDossierResponse>(
+            "The stored dossier with its server check",
+        )
         .post_capped(
             "/research/dossiers/:id/verify",
             dossiers::verify_dossier,
             AUTHED,
             DOSSIER_VERIFY_BODY_BYTES,
+        )
+        .with_enveloped_response::<tantra_runtime_api::ResearchDossierResponse>(
+            "The dossier after the receipt re-check",
         )
         .get("/reports/ledger", get_ledger, READ)
         .with_enveloped_response::<tantra_runtime_api::LedgerHistoryResponse>("Ledger history page")
@@ -392,12 +418,23 @@ fn table() -> RouteTable {
         .get("/reports/equity-curve", get_equity_curve, READ)
         .with_enveloped_response::<tantra_runtime_api::PortfolioValueChartResponse>("Equity curve")
         .post_capped("/strategies", post_strategies, RESEARCH, STUDY_BODY_BYTES)
+        .with_request_schema::<tantra_runtime_api::StrategiesRequest>()
+        .with_enveloped_response::<tantra_runtime_api::CompiledStrategy>(
+            "The compiled strategy kept in the session catalog",
+        )
         .get("/strategies", get_strategies, RESEARCH)
+        .with_enveloped_response::<tantra_runtime_api::StrategiesResponse>(
+            "Strategies compiled in this process and the builtin registry",
+        )
         .post_capped(
             "/strategies/verify",
             post_verify_strategy,
             RESEARCH,
             STUDY_BODY_BYTES,
+        )
+        .with_request_schema::<tantra_runtime_api::VerifyStrategyRequest>()
+        .with_enveloped_response::<tantra_runtime_api::VerifyStrategyResponse>(
+            "The verified strategy IR",
         )
         .post_capped(
             "/backtests",
@@ -405,18 +442,38 @@ fn table() -> RouteTable {
             RESEARCH,
             STUDY_BODY_BYTES,
         )
+        .with_request_schema::<tantra_runtime_api::BacktestRequest>()
+        .with_enveloped_response::<tantra_runtime_api::BacktestResponse>(
+            "The submitted backtest run",
+        )
         .get("/backtests", runs::get_backtests, RESEARCH)
+        .with_enveloped_response::<Vec<tantra_runtime_api::RunManifest>>(
+            "The caller's backtest run manifests",
+        )
         .get("/backtests/:id", runs::get_backtest_by_id, RESEARCH)
+        .with_enveloped_response::<tantra_runtime_api::BacktestResponse>("One backtest run")
         .get(
             "/backtests/:id/journal",
             runs::get_backtest_journal,
             RESEARCH,
         )
+        .with_enveloped_response::<tantra_runtime_api::TradesResponse>(
+            "Trades reconstructed from the run journal",
+        )
         .get("/backtests/:id/events", get_backtest_events, RESEARCH)
         .post_capped("/sweeps", post_sweeps, RESEARCH, STUDY_BODY_BYTES)
+        .with_request_schema::<tantra_runtime_api::SweepRequest>()
+        .with_enveloped_response::<tantra_runtime_api::SweepResponse>("The submitted sweep job")
         .get("/sweeps", runs::get_sweeps, RESEARCH)
+        .with_enveloped_response::<Vec<tantra_runtime_api::RunManifest>>(
+            "The caller's sweep run manifests",
+        )
         .get("/sweeps/:id", get_sweep_by_id, RESEARCH)
+        .with_enveloped_response::<tantra_runtime_api::SweepResponse>("One sweep job")
         .get("/sweeps/:id/journal", runs::get_sweep_journal, RESEARCH)
+        .with_enveloped_response::<()>(
+            "Never succeeds: a sweep has one journal per trial, so the route answers 422",
+        )
         .post("/orders", post_orders, TRADE)
         .with_request_schema::<tantra_runtime_api::OrdersRequest>()
         .with_enveloped_response::<tantra_runtime_api::order_flow::PlaceOrderResponse>(
@@ -465,18 +522,46 @@ fn table() -> RouteTable {
         // Trade-performance journal (distinct from run/backtest journals and
         // the operator journal): backed by tantra-ledger-performance.
         .get("/trade-journal/accounts", get_trade_journal_accounts, READ)
+        .with_enveloped_response::<crate::trade_journal::JournalAccountsResponse>(
+            "Journal accounts",
+        )
         .post("/trade-journal/accounts", post_trade_journal_account, TRADE)
+        .with_request_schema::<crate::trade_journal::CreateAccountRequest>()
+        .with_enveloped_response::<crate::trade_journal::JournalAccountCreatedDto>(
+            "The created journal account",
+        )
         .get("/trade-journal/overview", get_trade_journal_overview, READ)
+        .with_enveloped_response::<crate::trade_journal::OverviewResponse>(
+            "Performance metrics and edge score",
+        )
         .get("/trade-journal/trades", get_trade_journal_trades, READ)
+        .with_enveloped_response::<crate::trade_journal::TradesListResponse>(
+            "Closed trades, cursor-paginated",
+        )
         .patch(
             "/trade-journal/trades/:id",
             patch_trade_journal_trade,
             TRADE,
         )
+        .with_request_schema::<crate::trade_journal::PatchTradeRequest>()
+        .with_enveloped_response::<crate::trade_journal::TradeAnnotationDto>(
+            "The updated trade annotation",
+        )
         .get("/trade-journal/calendar", get_trade_journal_calendar, READ)
+        .with_enveloped_response::<crate::trade_journal::CalendarResponse>(
+            "Daily P&L calendar for a month",
+        )
         .get("/trade-journal/notes", get_trade_journal_notes, READ)
+        .with_enveloped_response::<crate::trade_journal::NotesListResponse>(
+            "Day-keyed journal notes",
+        )
         .post("/trade-journal/notes", post_trade_journal_note, TRADE)
+        .with_request_schema::<crate::trade_journal::CreateNoteRequest>()
+        .with_enveloped_response::<crate::trade_journal::JournalNoteSavedResponse>("Note saved")
         .get("/trade-journal/compare", get_trade_journal_compare, READ)
+        .with_enveloped_response::<crate::trade_journal::CompareResponse>(
+            "Two-account or prior-period comparison",
+        )
         // Paper-exchange live socket: accepts place/cancel order commands.
         // Chat WebSocket: hits a real LLM, so it requires any valid token.
         .get("/ws/chat", chat_ws_handler, AUTHED)

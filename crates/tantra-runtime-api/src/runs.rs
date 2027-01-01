@@ -1,5 +1,6 @@
 //! The run state machine and the run manifest (ADR 0017 decisions 1 and 3).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -70,7 +71,7 @@ impl RunStatus {
 }
 
 /// What a run executes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunKind {
     /// `run_id` space, `/backtests`.
@@ -83,7 +84,7 @@ pub enum RunKind {
 ///
 /// Pins the resolved strategy and request. It deliberately has no data root or journals
 /// path: those stay in the REST layer and never reach a response or an error.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunManifest {
     /// [`MANIFEST_VERSION`] at write time; a reader rejects an unknown value.
     pub manifest_version: u32,
@@ -120,6 +121,7 @@ pub struct RunManifest {
     pub metrics: Option<BacktestMetrics>,
     /// What a backtest did not model, once terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<crate::profile::FreeFormJson>")]
     pub assumptions: Option<Value>,
     /// Sweep report, once completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -32,6 +32,7 @@ pub mod portfolio_flow;
 pub mod profile;
 pub mod rebalance;
 pub mod requests;
+pub mod research_flow;
 pub mod responses;
 pub mod run_id;
 pub mod run_ports;

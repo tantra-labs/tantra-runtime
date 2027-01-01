@@ -134,18 +134,32 @@ fn v2_only_table() -> RouteTable {
     const READ: RouteScope = RouteScope::Required("read");
     RouteTable::new()
         .get("/studies/library/entries", get_entries, READ)
+        .with_enveloped_response::<tantra_runtime_api::profile::FreeFormJson>(
+            "Library search result, as returned by the library server",
+        )
         .get("/studies/library/entries/:id", get_entry, READ)
+        .with_enveloped_response::<tantra_runtime_api::profile::FreeFormJson>(
+            "Library entry description, as returned by the library server",
+        )
         .post_capped(
             "/studies/indicators/compute",
             post_compute,
             READ,
             MAX_BODY_BYTES,
         )
+        .with_request_schema::<IndicatorComputeRequest>()
+        .with_enveloped_response::<tantra_runtime_api::profile::FreeFormJson>(
+            "Indicator series, as returned by the library server",
+        )
         .post_capped(
             "/studies/signal-study",
             post_signal_study,
             READ,
             MAX_BODY_BYTES,
+        )
+        .with_request_schema::<SignalStudyRequest>()
+        .with_enveloped_response::<tantra_runtime_api::profile::FreeFormJson>(
+            "Signal study result, as returned by the library server",
         )
         .get(
             "/studies/experimental-analysis/catalog",

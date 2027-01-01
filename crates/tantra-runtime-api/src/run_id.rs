@@ -139,3 +139,29 @@ fn encode(value: u128) -> String {
         })
         .collect()
 }
+
+impl schemars::JsonSchema for RunId {
+    fn schema_name() -> String {
+        "RunId".into()
+    }
+
+    fn json_schema(_: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject, StringValidation};
+        Schema::Object(SchemaObject {
+            instance_type: Some(InstanceType::String.into()),
+            metadata: Some(Box::new(Metadata {
+                description: Some(
+                    "ULID-shaped run id: 26 uppercase Crockford Base32 characters \
+                     (tantra-runtime gap 0079, plan 0020)"
+                        .into(),
+                ),
+                ..Default::default()
+            })),
+            string: Some(Box::new(StringValidation {
+                pattern: Some("^[0-9A-HJKMNP-TV-Z]{26}$".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    }
+}

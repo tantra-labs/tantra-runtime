@@ -7,6 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -45,7 +46,7 @@ pub const MAX_COMMISSION_PER_FILL: Decimal = Decimal::from_parts(1_000_000_000, 
 pub const MAX_SLIPPAGE_BPS: Decimal = Decimal::from_parts(10_000, 0, 0, false, 0);
 
 /// A [`BacktestRequest`] with every required field present and valid.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedBacktest {
     /// Strategy content id or registered name (not yet looked up).
     pub strategy: String,
@@ -87,6 +88,7 @@ pub struct ResolvedBacktest {
     pub cashflow_schedule: Option<tantra_core::CashFlowSchedule>,
     /// Strategy parameters, if any.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[schemars(with = "std::collections::BTreeMap<String, crate::profile::FreeFormJson>")]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
     /// Portfolio id to backtest against, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,11 +96,12 @@ pub struct ResolvedBacktest {
 }
 
 /// A [`SweepRequest`] with every required field present and valid.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedSweep {
     /// Strategy content id or registered name (not yet looked up).
     pub strategy: String,
     /// Parameter ranges: a non-empty JSON object.
+    #[schemars(with = "crate::profile::FreeFormJson")]
     pub params: Value,
     /// Number of trials, at least one.
     pub trials: u64,
@@ -117,7 +120,7 @@ pub struct ResolvedSweep {
 }
 
 /// A resolved run request of either kind (what a manifest pins).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResolvedRequest {
     /// A single backtest.

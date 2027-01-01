@@ -406,3 +406,57 @@ fn wave_2b_operations_are_typed() {
         .collect();
     assert!(still.is_empty(), "still AnyValue: {still:?}");
 }
+
+/// tantra-runtime gap 0079, plan 0020 wave 2c: backtest, sweep, strategy, dossier, library,
+/// trade-journal and meta operations carry real typed schemas. `GET /backtests/{id}/events` is
+/// an SSE stream and is left for wave 2d.
+#[test]
+fn wave_2c_operations_are_typed() {
+    const TYPED: &[&str] = &[
+        "GET /backtests",
+        "POST /backtests",
+        "GET /backtests/{id}",
+        "GET /backtests/{id}/journal",
+        "GET /sweeps",
+        "POST /sweeps",
+        "GET /sweeps/{id}",
+        "GET /sweeps/{id}/journal",
+        "GET /strategies",
+        "POST /strategies",
+        "POST /strategies/verify",
+        "GET /research/dossiers",
+        "POST /research/dossiers",
+        "GET /research/dossiers/{id}",
+        "POST /research/dossiers/{id}/verify",
+        "GET /trade-journal/accounts",
+        "POST /trade-journal/accounts",
+        "GET /trade-journal/calendar",
+        "GET /trade-journal/compare",
+        "GET /trade-journal/notes",
+        "POST /trade-journal/notes",
+        "GET /trade-journal/overview",
+        "GET /trade-journal/trades",
+        "PATCH /trade-journal/trades/{id}",
+        "GET /capabilities",
+        "GET /health",
+        "POST /studies/indicators/compute",
+        "GET /studies/library/entries",
+        "GET /studies/library/entries/{id}",
+        "POST /studies/signal-study",
+    ];
+    // Handlers with no body extractor carry a synthesized request body; wave 2d removes it.
+    const NO_BODY: &[&str] = &["POST /research/dossiers/{id}/verify"];
+    let with_req = any_value_operations(true);
+    let resp_only = any_value_operations(false);
+    let still: Vec<&&str> = TYPED
+        .iter()
+        .filter(|k| {
+            if NO_BODY.contains(*k) || k.starts_with("GET ") {
+                resp_only.contains(**k)
+            } else {
+                with_req.contains(**k)
+            }
+        })
+        .collect();
+    assert!(still.is_empty(), "still AnyValue: {still:?}");
+}
