@@ -242,6 +242,20 @@ impl Order {
         self
     }
 
+    /// Returns `self` with its type, quantity and row price replaced (an amendment; tantra-runtime
+    /// gap 0080, plan 0020).
+    pub fn with_amendment(
+        mut self,
+        order_type: OrderType,
+        quantity: Decimal,
+        price: Option<Decimal>,
+    ) -> Self {
+        self.order_type = order_type;
+        self.quantity = quantity;
+        self.price = price;
+        self
+    }
+
     /// Returns `self` with `filled_qty`/`avg_fill_price` set.
     pub fn with_fill(mut self, filled_qty: Decimal, avg_price: Decimal) -> Self {
         self.filled_qty = filled_qty;
@@ -501,6 +515,17 @@ pub struct OrderEventsPage {
 pub struct SettledOverflow {
     /// The instrument whose total would overflow.
     pub instrument_id: InstrumentId,
+}
+
+/// Why [`OrderLedger::amend`] refused (tantra-runtime gap 0080, plan 0020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AmendRefusal {
+    /// The row is not working (terminal or never submitted).
+    #[error("order is not working")]
+    NotWorking,
+    /// The new quantity does not exceed what already filled.
+    #[error("new quantity must exceed the filled quantity")]
+    QuantityNotAboveFilled,
 }
 
 /// An order-event cursor newer than any event issued so far.
@@ -896,6 +921,33 @@ impl OrderLedger {
         } else {
             Some(false)
         }
+    }
+
+    /// Amends the working row `order_id` (type, quantity, row price); `None` for an unknown id.
+    ///
+    /// Refused when the row is not `Submitted`/`Accepted`/`PartiallyFilled` or when `quantity` is
+    /// not above the filled quantity. tantra-runtime gap 0080, plan 0020.
+    pub fn amend(
+        &self,
+        order_id: &str,
+        order_type: OrderType,
+        quantity: Decimal,
+        price: Option<Decimal>,
+    ) -> Option<Result<Order, AmendRefusal>> {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let row = guard.get_mut(order_id)?;
+        if !matches!(
+            row.status(),
+            OrderStatus::Submitted | OrderStatus::Accepted | OrderStatus::PartiallyFilled
+        ) {
+            return Some(Err(AmendRefusal::NotWorking));
+        }
+        if quantity <= row.filled_qty() {
+            return Some(Err(AmendRefusal::QuantityNotAboveFilled));
+        }
+        *row = row.clone().with_amendment(order_type, quantity, price);
+        self.log_event(row);
+        Some(Ok(row.clone()))
     }
 }
 

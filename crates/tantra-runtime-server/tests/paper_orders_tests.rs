@@ -298,7 +298,7 @@ fn stop_limit_body(id: &str) -> Value {
     json!({
         "instrument_id": {"symbol": "X", "exchange": "NSE"},
         "side": "sell", "qty": 25.0, "client_order_id": id,
-        "order_type": "stop_limit", "trigger_price": "105", "price": "106",
+        "order_type": "stop_limit", "trigger_price": "106", "price": "105",
     })
 }
 

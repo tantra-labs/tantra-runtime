@@ -31,6 +31,16 @@ fn v2_only_table() -> RouteTable {
         )
         .get("/orders/:id", orders::get_order_by_id, TRADE)
         .with_enveloped_response::<tantra_runtime_api::order_flow::OrderDto>("The ledger row")
+        .patch("/orders/:id", orders::patch_order, TRADE)
+        .with_request_schema::<tantra_runtime_api::order_flow::OrderModifyRequest>()
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrderDto>(
+            "The amended ledger row",
+        )
+        .post("/orders/cancel-all", orders::post_cancel_all, TRADE)
+        .without_request_body()
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrdersCancelAllResponse>(
+            "Orders cancelled",
+        )
         .post("/orders/:id/cancel", orders::delete_order, TRADE)
         .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::OrderCancelResponse>(

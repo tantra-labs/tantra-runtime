@@ -4741,6 +4741,83 @@
         "x-tantra-max-body-bytes": 262144
       }
     },
+    "/orders/cancel-all": {
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "POST /orders/cancel-all",
+        "operationId": "postOrdersCancelAll",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Orders cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_OrdersCancelAllResponse",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v2",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/OrdersCancelAllResponse"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "trade"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
+      }
+    },
     "/orders/events": {
       "get": {
         "tags": [
@@ -4920,6 +4997,130 @@
             ]
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "PATCH /orders/{id}",
+        "operationId": "patchOrdersById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "String",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "OrderModifyRequest",
+                "description": "`PATCH /orders/{id}` body: the fields to change on a working order; at least one is needed.\n\n`price` is the limit (limit and stop-limit rows), `trigger_price` the stop trigger (stop-market and stop-limit rows).\n\ntantra-runtime gap 0080, plan 0020.",
+                "type": "object",
+                "properties": {
+                  "price": {
+                    "description": "New limit price (decimal string).",
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "qty": {
+                    "description": "New total quantity (decimal string); must exceed the filled quantity.",
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "trigger_price": {
+                    "description": "New stop trigger price (decimal string).",
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The amended ledger row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "ResponseEnvelope_for_OrderDto",
+                  "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "description": "The API version the server answered under.",
+                      "default": "v2",
+                      "type": "string"
+                    },
+                    "data": {
+                      "description": "The payload; absent on a failure.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/OrderDto"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "description": "The failure; absent on a success.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/ErrorDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EnvelopeMeta"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "schema_version": {
+                      "description": "The wire schema version the payload was written against.",
+                      "default": "4",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [
+              "trade"
+            ]
+          }
+        ],
+        "x-tantra-max-body-bytes": 1048576
       }
     },
     "/orders/{id}/cancel": {
@@ -25147,6 +25348,38 @@
           }
         ]
       },
+      "OrderModifyRequest": {
+        "title": "OrderModifyRequest",
+        "description": "`PATCH /orders/{id}` body: the fields to change on a working order; at least one is needed.\n\n`price` is the limit (limit and stop-limit rows), `trigger_price` the stop trigger (stop-market and stop-limit rows).\n\ntantra-runtime gap 0080, plan 0020.",
+        "type": "object",
+        "properties": {
+          "price": {
+            "description": "New limit price (decimal string).",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qty": {
+            "description": "New total quantity (decimal string); must exceed the filled quantity.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger_price": {
+            "description": "New stop trigger price (decimal string).",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "OrderRateLimit": {
         "description": "Rate limit: maximum number of approved orders in an event-time window.",
         "type": "object",
@@ -25435,6 +25668,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "OrdersCancelAllResponse": {
+        "description": "`POST /orders/cancel-all` data.\n\ntantra-runtime gap 0080, plan 0020.",
+        "type": "object",
+        "required": [
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "description": "Ledger ids of the working orders this call cancelled, in ledger order.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "OrdersRequest": {
         "title": "OrdersRequest",
@@ -31522,6 +31771,56 @@
             "anyOf": [
               {
                 "$ref": "#/definitions/OrderFillsResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
+      "ResponseEnvelope_for_OrdersCancelAllResponse": {
+        "title": "ResponseEnvelope_for_OrdersCancelAllResponse",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v2",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrdersCancelAllResponse"
               },
               {
                 "type": "null"

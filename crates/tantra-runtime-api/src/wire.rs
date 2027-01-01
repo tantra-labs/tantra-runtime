@@ -491,6 +491,8 @@ pub static WRITE_PATHS: &[(&str, &str)] = &[
     ("PUT", "/trading-state"),
     ("POST", "/orders"),
     ("POST", "/orders/basket"),
+    ("PATCH", "/orders/{id}"),
+    ("POST", "/orders/cancel-all"),
     ("POST", "/orders/{id}/cancel"),
     ("POST", "/positions/close"),
 ];

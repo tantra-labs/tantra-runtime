@@ -46,6 +46,38 @@ pub struct OrderCancelResponse {
     pub status: String,
 }
 
+/// `PATCH /orders/{id}` body: the fields to change on a working order; at least one is needed.
+///
+/// `price` is the limit (limit and stop-limit rows), `trigger_price` the stop trigger
+/// (stop-market and stop-limit rows).
+///
+/// tantra-runtime gap 0080, plan 0020.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrderModifyRequest {
+    /// New total quantity (decimal string); must exceed the filled quantity.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schemars(with = "Option<String>")]
+    pub qty: Option<Decimal>,
+    /// New limit price (decimal string).
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schemars(with = "Option<String>")]
+    pub price: Option<Decimal>,
+    /// New stop trigger price (decimal string).
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schemars(with = "Option<String>")]
+    pub trigger_price: Option<Decimal>,
+}
+
+/// `POST /orders/cancel-all` data.
+///
+/// tantra-runtime gap 0080, plan 0020.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OrdersCancelAllResponse {
+    /// Ledger ids of the working orders this call cancelled, in ledger order.
+    pub cancelled: Vec<String>,
+}
+
 /// `POST /positions/close` data.
 ///
 /// tantra-runtime gap 0079, plan 0020.

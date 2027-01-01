@@ -142,11 +142,13 @@ fn state_refusal(
 /// rule-sourcing hook. The lot/tick/collar rules are therefore evaluated here, against the
 /// bar store's own instrument master, and only `RiskEngine`'s built-in checks run through the
 /// engine itself.
+#[allow(clippy::too_many_arguments)]
 async fn check_risk(
     state: &AppState,
     ledger: &OrderLedger,
     instrument_id: &InstrumentId,
     side: OrderSide,
+    row_type: &OrderType,
     quantity: Decimal,
     price: Option<Decimal>,
     close_only: bool,
@@ -197,38 +199,17 @@ async fn check_risk(
         }
         Err(detail) => return Err(detail),
     };
-    // Lot size: a quantity must be a whole number of lots.
-    let lot = instrument.lot_size();
-    if !is_lot_multiple(quantity, lot) {
-        return Err(ErrorDetail::new(
-            ErrorCode::RiskLotMultipleViolation,
-            format!(
-                "order refused by risk: lot_multiple: quantity {quantity} is not a multiple of the {lot} lot size"
-            ),
-        )
-        .with_context(json!({"rule": "lot_multiple", "lot": lot.to_f64()})));
-    }
-    // Tick size: a limit price must sit on the instrument's tick grid.
-    if let Some(px) = price {
-        let tick = instrument.tick_size();
-        if !on_tick_grid(px, tick) {
-            return Err(ErrorDetail::new(
-                ErrorCode::RiskTickSizeViolation,
-                format!("order refused by risk: tick_size: price {px} is off the {tick} tick grid"),
-            )
-            .with_context(json!({
-                "rule": "tick_size",
-                "field": "price",
-                "reason": "off_tick",
-                "tick": tick.to_f64(),
-            })));
-        }
-    }
+    check_lot_and_tick(
+        quantity,
+        instrument.lot_size(),
+        instrument.tick_size(),
+        &row_ticks(row_type, price),
+    )?;
     // Price collar (ADR 0018 addendum): a market order whose expected touch deviates from the
     // reference (the latest pre-live quote) by more than `price_collar_bps` is refused. Limit
     // orders carry their own price and are exempt; without a configured collar the rule is off.
     let collar_bps = state.risk_engine.read(|e| e.limits().price_collar_bps);
-    if let (Some(bps), None) = (collar_bps, price) {
+    if let (Some(bps), true) = (collar_bps, matches!(row_type, OrderType::Market)) {
         let reference = reference_price(state, instrument_id).await;
         let touch = state
             .quotes
@@ -268,15 +249,7 @@ async fn check_risk(
     }
     // The engine's own pre-trade checks (SEBI algo-id/OTR, price bands, quantity/notional/loss
     // and rate limits).
-    let order_type = match price {
-        Some(px) => {
-            let valid = Price::try_new(px).map_err(|e| {
-                ErrorDetail::new(ErrorCode::ValidationInvalidRequest, e.to_string())
-            })?;
-            tantra_core::OrderType::Limit(valid)
-        }
-        None => tantra_core::OrderType::Market,
-    };
+    let order_type = core_order_type(row_type, price)?;
     let valid_qty = Quantity::try_new(quantity)
         .map_err(|e| ErrorDetail::new(ErrorCode::ValidationInvalidRequest, e.to_string()))?;
     // Evaluation-only request (never placed or persisted): a throwaway unique id.
@@ -298,6 +271,75 @@ async fn check_risk(
             engine.check_order(&request, now)
         };
         verdict.map_err(|r| refusal_detail(&r))
+    })
+}
+
+/// The `(field, value)` prices of a row that must sit on the tick grid: the row price (limit or
+/// stop trigger), plus a stop-limit's limit.
+fn row_ticks(row_type: &OrderType, price: Option<Decimal>) -> Vec<(&'static str, Decimal)> {
+    let mut ticks: Vec<(&'static str, Decimal)> = price.map(|p| ("price", p)).into_iter().collect();
+    if let OrderType::StopLimit { limit, .. } = row_type {
+        ticks.push(("limit", *limit));
+    }
+    ticks
+}
+
+/// Lot-multiple and tick-grid rules shared by placement and modify.
+///
+/// tantra-runtime gap 0080, plan 0020.
+fn check_lot_and_tick(
+    quantity: Decimal,
+    lot: Decimal,
+    tick: Decimal,
+    prices: &[(&'static str, Decimal)],
+) -> Result<(), ErrorDetail> {
+    // Lot size: a quantity must be a whole number of lots.
+    if !is_lot_multiple(quantity, lot) {
+        return Err(ErrorDetail::new(
+            ErrorCode::RiskLotMultipleViolation,
+            format!(
+                "order refused by risk: lot_multiple: quantity {quantity} is not a multiple of the {lot} lot size"
+            ),
+        )
+        .with_context(json!({"rule": "lot_multiple", "lot": lot.to_f64()})));
+    }
+    // Tick size: a limit or trigger price must sit on the instrument's tick grid.
+    for (field, px) in prices {
+        if !on_tick_grid(*px, tick) {
+            return Err(ErrorDetail::new(
+                ErrorCode::RiskTickSizeViolation,
+                format!(
+                    "order refused by risk: tick_size: {field} {px} is off the {tick} tick grid"
+                ),
+            )
+            .with_context(json!({
+                "rule": "tick_size",
+                "field": field,
+                "reason": "off_tick",
+                "tick": tick.to_f64(),
+            })));
+        }
+    }
+    Ok(())
+}
+
+/// The canonical core order type of a ledger row (`price` is the row price: the limit for a
+/// limit row, the trigger for stops). tantra-runtime gap 0080, plan 0020.
+fn core_order_type(
+    order_type: &OrderType,
+    price: Option<Decimal>,
+) -> Result<tantra_core::OrderType, ErrorDetail> {
+    let px = |value: Decimal| Price::try_new(value).map_err(|e| invalid(e.to_string()));
+    Ok(match order_type {
+        OrderType::Market => tantra_core::OrderType::Market,
+        OrderType::Limit => tantra_core::OrderType::Limit(px(
+            price.ok_or_else(|| invalid("limit orders need price"))?
+        )?),
+        OrderType::StopMarket { trigger } => tantra_core::OrderType::StopLoss(px(*trigger)?),
+        OrderType::StopLimit { trigger, limit } => tantra_core::OrderType::StopLimit {
+            trigger: px(*trigger)?,
+            limit: px(*limit)?,
+        },
     })
 }
 
@@ -909,6 +951,9 @@ pub(crate) async fn delete_order(
         Ok(acct) => acct,
         Err(detail) => return crate::market::error(detail),
     };
+    // Serialized with placements and `PATCH /orders/{id}`, so a cancel never lands between a
+    // modify's venue amend and its ledger amend (tantra-runtime gap 0080, plan 0020).
+    let _submission = account.orders.submission_guard().await;
     // Another caller's order does not exist in this caller's ledger -> 200 no-op.
     if account.orders.cancel(id.as_str()) == Some(true) {
         account.exec.cancel(&account.orders, id.as_str());
@@ -916,6 +961,222 @@ pub(crate) async fn delete_order(
     success(tantra_runtime_api::order_flow::OrderCancelResponse {
         status: "cancelled".to_string(),
     })
+}
+
+/// `POST /orders/cancel-all`: cancels every working order of the caller (same path as
+/// [`delete_order`]; never risk-checked, never queued). tantra-runtime gap 0080, plan 0020.
+pub(crate) async fn post_cancel_all(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+) -> Response {
+    if let Err(resp) = check_session_for_cancel(&state).await {
+        return resp;
+    }
+    let account = match state.paper_accounts.for_caller(&caller.0) {
+        Ok(acct) => acct,
+        Err(detail) => return crate::market::error(detail),
+    };
+    // Serialized with placements and modifies, like `delete_order`.
+    let _submission = account.orders.submission_guard().await;
+    let mut cancelled = Vec::new();
+    for row in account.orders.list() {
+        if !is_working(row.status()) {
+            continue;
+        }
+        let id = row.order_id();
+        if account.orders.cancel(id) == Some(true) {
+            account.exec.cancel(&account.orders, id);
+            cancelled.push(id.to_owned());
+        }
+    }
+    success(tantra_runtime_api::order_flow::OrdersCancelAllResponse { cancelled })
+}
+
+fn is_working(status: OrderStatus) -> bool {
+    matches!(
+        status,
+        OrderStatus::Submitted | OrderStatus::Accepted | OrderStatus::PartiallyFilled
+    )
+}
+
+/// `PATCH /orders/{id}`: amends a working order's quantity, limit and/or stop trigger. Risk
+/// checked as a modify (never queued); 404 for an unknown id, 409 when the order is not
+/// working, 422 for an invalid or refused change. tantra-runtime gap 0080, plan 0020.
+pub(crate) async fn patch_order(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    crate::ApiJson(req): crate::ApiJson<tantra_runtime_api::order_flow::OrderModifyRequest>,
+) -> Response {
+    if let Err(resp) = check_session_for_new_order(&state).await {
+        return resp;
+    }
+    let account = match state.paper_accounts.for_caller(&caller.0) {
+        Ok(acct) => acct,
+        Err(detail) => return crate::market::error(detail),
+    };
+    if req.qty.is_none() && req.price.is_none() && req.trigger_price.is_none() {
+        return crate::market::unprocessable(invalid("modify needs qty, price or trigger_price"));
+    }
+    for (name, value) in [
+        ("qty", req.qty),
+        ("price", req.price),
+        ("trigger_price", req.trigger_price),
+    ] {
+        if value.is_some_and(|v| v <= Decimal::ZERO) {
+            return crate::market::unprocessable(invalid(format!("{name} must be positive")));
+        }
+    }
+    let _submission = account.orders.submission_guard().await;
+    let Some(row) = account.orders.get(id.as_str()) else {
+        return crate::market::error(ErrorDetail::new(ErrorCode::NotFound, "order not found"));
+    };
+    if !is_working(row.status()) {
+        return failure(
+            StatusCode::CONFLICT,
+            ErrorDetail::new(ErrorCode::Conflict, "order is not working"),
+        );
+    }
+    let old_type = row.order_type();
+    // Effective values after the change: the row price is the limit (Limit) or the trigger.
+    let (new_type, new_price) = match (old_type, req.price, req.trigger_price) {
+        (OrderType::Market, ..) => {
+            return crate::market::unprocessable(invalid("market orders cannot be modified"));
+        }
+        (OrderType::Limit, _, Some(_)) => {
+            return crate::market::unprocessable(invalid("limit orders take no trigger_price"));
+        }
+        (OrderType::Limit, price, None) => (OrderType::Limit, price.or(row.price())),
+        (OrderType::StopMarket { .. }, Some(_), _) => {
+            return crate::market::unprocessable(invalid("stop_market orders take no price"));
+        }
+        (OrderType::StopMarket { trigger }, None, new_trigger) => {
+            let t = new_trigger.unwrap_or(trigger);
+            (OrderType::StopMarket { trigger: t }, Some(t))
+        }
+        (OrderType::StopLimit { trigger, limit }, new_limit, new_trigger) => {
+            let t = new_trigger.unwrap_or(trigger);
+            (
+                OrderType::StopLimit {
+                    trigger: t,
+                    limit: new_limit.unwrap_or(limit),
+                },
+                Some(t),
+            )
+        }
+    };
+    let new_qty = req.qty.unwrap_or_else(|| row.quantity());
+    if new_qty <= row.filled_qty() {
+        return crate::market::unprocessable(invalid("qty must exceed the filled quantity"));
+    }
+    let instrument = match crate::market::master_get(&state, row.instrument_id()).await {
+        Ok(Some(instrument)) => instrument,
+        Ok(None) => {
+            return crate::market::unprocessable(
+                ErrorDetail::new(
+                    ErrorCode::RiskInstrumentUnknown,
+                    format!(
+                        "order refused by risk: instrument_unknown: {}",
+                        row.instrument_id()
+                    ),
+                )
+                .with_context(json!({"rule": "instrument_unknown"})),
+            );
+        }
+        Err(detail) => return crate::market::error(detail),
+    };
+    if let Err(detail) = check_lot_and_tick(
+        new_qty,
+        instrument.lot_size(),
+        instrument.tick_size(),
+        &row_ticks(&new_type, new_price),
+    ) {
+        return crate::market::unprocessable(detail);
+    }
+    // Risk: the engine sees the resting order and only the changed fields.
+    let now = state.clock.now();
+    state.risk_engine.roll_to(now);
+    let risk = (|| -> Result<(), ErrorDetail> {
+        let algo = AlgoId::from(REST_ALGO_ID);
+        let snapshot = tantra_risk::RestingOrderSnapshot {
+            instrument: row.instrument_id().clone(),
+            side: row.side(),
+            open_qty: Quantity::try_new(row.quantity() - row.filled_qty())
+                .map_err(|e| invalid(e.to_string()))?,
+            order_type: core_order_type(&old_type, row.price())?,
+            algo_id: algo.clone(),
+        };
+        let mut modify = tantra_core::ModifyRequest::new(row.instrument_id().clone(), algo);
+        modify.client_order_id = Some(ClientOrderId::new(uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            id.as_bytes(),
+        )));
+        modify.new_qty = req
+            .qty
+            .map(|q| Quantity::try_new(q).map_err(|e| invalid(e.to_string())))
+            .transpose()?;
+        modify.new_price = req
+            .price
+            .map(|p| Price::try_new(p).map_err(|e| invalid(e.to_string())))
+            .transpose()?;
+        modify.new_trigger_price = req
+            .trigger_price
+            .map(|p| Price::try_new(p).map_err(|e| invalid(e.to_string())))
+            .transpose()?;
+        state.risk_engine.with(|engine| {
+            engine
+                .check_modify(&snapshot, &modify, now)
+                .map_err(|r| refusal_detail(&r))
+        })
+    })();
+    if let Err(detail) = risk {
+        return crate::market::unprocessable(detail);
+    }
+    // Venue first, then the ledger row.
+    let to_price = |v: Option<Decimal>| v.and_then(|p| Price::try_new(p).ok());
+    let to_qty = |v: Option<Decimal>| v.and_then(|q| Quantity::try_new(q).ok());
+    match account.exec.amend(
+        id.as_str(),
+        to_price(req.price),
+        to_price(req.trigger_price),
+        to_qty(req.qty),
+        now,
+    ) {
+        Ok(()) => {}
+        Err(tantra_runtime_engine::exec::paper_exchange::AmendError::NotResting) => {
+            return failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(ErrorCode::Conflict, "order is not resting on the venue"),
+            );
+        }
+        Err(e) => {
+            return crate::market::unprocessable(invalid(e.to_string()));
+        }
+    }
+    let account_id = account.shared_account_id();
+    match account
+        .orders
+        .amend(id.as_str(), new_type, new_qty, new_price)
+    {
+        Some(Ok(_)) => {}
+        _ => {
+            tracing::warn!(order_id = %id, "ledger amend refused after the venue amended (fill race)");
+            account
+                .exec
+                .drain(&account.orders, &account_id, &state.shared_ledger);
+            return failure(
+                StatusCode::CONFLICT,
+                ErrorDetail::new(ErrorCode::Conflict, "order is no longer working"),
+            );
+        }
+    }
+    account
+        .exec
+        .drain(&account.orders, &account_id, &state.shared_ledger);
+    match account.orders.get(id.as_str()) {
+        Some(order) => success(order_json(&order)),
+        None => crate::market::error(ErrorDetail::new(ErrorCode::NotFound, "order not found")),
+    }
 }
 
 /// `POST /positions/close`: for each instrument with a position, a market order on the closing
@@ -1208,6 +1469,7 @@ async fn gate_and_record(
         &account.orders,
         &instrument_id,
         side,
+        &order_type,
         quantity,
         price,
         close_only,

@@ -351,6 +351,17 @@ pub struct ExecGateway {
     clock: Arc<dyn WallClock>,
 }
 
+/// Why [`ExecGateway::amend`] failed (tantra-runtime gap 0080, plan 0020).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AmendError {
+    /// The order is unknown to the exchange or no longer working there.
+    #[error("order is not resting on the venue")]
+    NotResting,
+    /// The exchange refused the amendment.
+    #[error("exchange refused the amendment: {0}")]
+    Exchange(String),
+}
+
 impl ExecGateway {
     /// Wraps `exchange` behind a shared, lockable handle.
     pub fn new(exchange: PaperExchange) -> Self {
@@ -592,6 +603,51 @@ impl ExecGateway {
                 tracing::warn!(order_id, error = %e, "paper exchange cancel failed");
             }
         }
+    }
+
+    /// Amends the working order `order_id` on the exchange (price, trigger and/or quantity);
+    /// the ledger row is the caller's job, and the caller drains afterwards (an amend may fill
+    /// at once). tantra-runtime gap 0080, plan 0020.
+    pub fn amend(
+        &self,
+        order_id: &str,
+        new_price: Option<Price>,
+        new_trigger: Option<Price>,
+        new_qty: Option<Quantity>,
+        now: DateTime<Utc>,
+    ) -> Result<(), AmendError> {
+        let broker_id = self
+            .ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ledger_to_broker
+            .get(order_id)
+            .cloned()
+            .ok_or(AmendError::NotResting)?;
+        let result = self
+            .exchange
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .amend_order_full(&broker_id, new_price, new_trigger, new_qty, now);
+        match result {
+            Ok(()) => {
+                self.publish(serde_json::json!({
+                    "type": "Amended",
+                    "broker_order_id": broker_id,
+                    "timestamp": now.to_rfc3339(),
+                }));
+                Ok(())
+            }
+            Err(ExchangeError::OrderNotFound(_)) | Err(ExchangeError::Terminal(_)) => {
+                Err(AmendError::NotResting)
+            }
+            Err(e) => Err(AmendError::Exchange(e.to_string())),
+        }
+    }
+
+    /// Drains the exchange's new fills and events into the ledger (see `drain_fills`).
+    pub fn drain(&self, ledger: &OrderLedger, account_id: &AccountId, shared: &SharedLedger) {
+        self.drain_fills(ledger, account_id, shared);
     }
 
     /// Total fills recorded by the exchange, drained or not (the `paper serve` daemon's exit
