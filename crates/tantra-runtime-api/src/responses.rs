@@ -17,10 +17,11 @@ use tantra_core::{Bar, Currency, InstrumentId, OrderSide};
 use tantra_research::{DossierId, ResearchDossier, UseCaseKind, VerificationStatus};
 
 use crate::capabilities::Capabilities;
+use crate::order_flow::OrderDto;
 use crate::strategy_ir::StrategyIr;
 use crate::wire::{
-    ErrorDetail, Message, Order, PortfolioAccount, PortfolioHolding, PortfolioPosition, QuoteTick,
-    Trade, TradingState, ValidationBlock,
+    ErrorDetail, Message, PortfolioAccount, PortfolioHolding, PortfolioPosition, QuoteTick, Trade,
+    TradingState, ValidationBlock,
 };
 
 /// Capabilities response.
@@ -417,11 +418,13 @@ pub struct SweepReportResponse {
     pub validation: Option<ValidationBlock>,
 }
 
-/// Orders response.
+/// `GET /orders` data: the caller's ledger rows, oldest first.
+///
+/// tantra-runtime gap 0079, plan 0020.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OrdersResponse {
     /// Orders matching the query.
-    pub orders: Vec<Order>,
+    pub orders: Vec<OrderDto>,
 }
 
 /// Positions response.

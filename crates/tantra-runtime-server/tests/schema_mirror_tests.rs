@@ -11,7 +11,7 @@ use tantra_agent_chat_tools::ports::alert::{AlertStatus, PriceAlert};
 use tantra_agent_chat_tools::ports::market::BlockDeal;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Price, Quantity, TimeInForce};
 use tantra_runtime_api::order_flow::{
-    ApprovalQueueItem, BlockDealDto, LedgerOrderDto, OrderEventsPageDto, PriceAlertDto,
+    ApprovalQueueItem, BlockDealDto, OrderDto, OrderEventsPageDto, PriceAlertDto,
 };
 use tantra_runtime_api::{ErrorCode, OrdersRequest};
 use tantra_runtime_engine::exec::order_ledger::{
@@ -105,7 +105,10 @@ fn ledger_order_dto_matches_ledger_order_in_every_state() {
             .with_reject_reason(RejectReason::new(ErrorCode::NotFound, "refused")),
     ];
     for r in rows {
-        round_trip::<LedgerOrderDto>(serde_json::to_value(&r).unwrap());
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(json["quantity"].is_string(), "quantity is a decimal string");
+        assert!(json["product"].is_string(), "product is serialized");
+        round_trip::<OrderDto>(json);
     }
 }
 

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tantra_core::rust_decimal::Decimal;
-use tantra_core::rust_decimal::prelude::ToPrimitive;
 use tantra_core::{InstrumentId, OrderSide, Product, TimeInForce};
 use tantra_runtime_api::{ErrorCode, ErrorDetail};
 
@@ -270,7 +269,7 @@ impl Order {
 }
 
 /// The lossless storage shape of an [`Order`] (runtime gap 0021): decimals stay exact and the
-/// time-in-force is kept, unlike the REST wire shape below (JSON numbers, no `tif`).
+/// time-in-force is kept, unlike the REST wire shape below (no `tif`).
 #[derive(Serialize, Deserialize)]
 struct StoredOrder {
     order_id: String,
@@ -340,25 +339,28 @@ impl Order {
     }
 }
 
-/// The REST wire shape of a ledger row: `side` is the lowercase `buy`/`sell`, quantity and
-/// price fields are JSON numbers (not decimal strings), and the instrument is the canonical
-/// `{"symbol", "exchange"}` object. `tif` is internal to the row and is not serialized.
+/// The REST wire shape of a ledger row (`tantra_runtime_api::order_flow::OrderDto`): `side` is
+/// the lowercase `buy`/`sell`, quantity and price fields are decimal strings (never JSON
+/// numbers), `product` is serialized, and the instrument is the canonical `{"symbol",
+/// "exchange"}` object. `tif` is internal to the row and is not serialized (tantra-runtime
+/// gap 0079, plan 0020).
 impl Serialize for Order {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("Order", 12)?;
+        let mut state = serializer.serialize_struct("Order", 13)?;
         state.serialize_field("order_id", &self.order_id)?;
         state.serialize_field("instrument_id", &self.instrument_id)?;
         state.serialize_field("side", side_str(self.side))?;
         state.serialize_field("order_type", &self.order_type)?;
-        state.serialize_field("quantity", &json_number(&self.quantity))?;
-        state.serialize_field("price", &self.price.as_ref().map(json_number))?;
+        state.serialize_field("product", &self.product)?;
+        state.serialize_field("quantity", &self.quantity.to_string())?;
+        state.serialize_field("price", &self.price.as_ref().map(Decimal::to_string))?;
         state.serialize_field("created_at", &self.created_at)?;
         state.serialize_field("status", &self.status)?;
-        state.serialize_field("filled_qty", &json_number(&self.filled_qty))?;
+        state.serialize_field("filled_qty", &self.filled_qty.to_string())?;
         state.serialize_field(
             "avg_fill_price",
-            &self.avg_fill_price.as_ref().map(json_number),
+            &self.avg_fill_price.as_ref().map(Decimal::to_string),
         )?;
         state.serialize_field("filled_at", &self.filled_at)?;
         state.serialize_field("reject_reason", &self.reject_reason)?;
@@ -373,14 +375,6 @@ pub fn side_str(side: OrderSide) -> &'static str {
         OrderSide::Buy => "buy",
         OrderSide::Sell => "sell",
     }
-}
-
-/// A decimal quantity/price as a JSON number, the wire shape the REST API answers (the
-/// canonical core decimals serialize as strings; the API's rows are numbers).
-pub fn json_number(decimal: &Decimal) -> serde_json::Value {
-    serde_json::Number::from_f64(decimal.to_f64().unwrap_or(0.0))
-        .map(serde_json::Value::Number)
-        .unwrap_or(serde_json::Value::Null)
 }
 
 /// The unsigned quantity row `order` can contribute to the position: the part already filled

@@ -31,30 +31,6 @@ use tantra_runtime_engine::runtime::market_feed::wire::{BarAggregation, UnixNano
 
 use crate::AppState;
 
-/// Converts `tantra-feed`'s own instrument-kind vocabulary (really just
-/// `tantra_core::InstrumentKind`, reused as-is by that crate's `Instrument`) to the richer,
-/// REST-contract `tantra_runtime_api::wire::InstrumentKind`. Every `tantra_core` variant has a direct
-/// match; every core variant maps by name; `Commodity` folds into `Other`.
-fn to_api_kind(kind: tantra_core::InstrumentKind) -> tantra_runtime_api::wire::InstrumentKind {
-    match kind {
-        tantra_core::InstrumentKind::Equity => tantra_runtime_api::wire::InstrumentKind::Equity,
-        tantra_core::InstrumentKind::Future => tantra_runtime_api::wire::InstrumentKind::Future,
-        tantra_core::InstrumentKind::Option => tantra_runtime_api::wire::InstrumentKind::Option,
-        tantra_core::InstrumentKind::Index => tantra_runtime_api::wire::InstrumentKind::Index,
-        tantra_core::InstrumentKind::Etf => tantra_runtime_api::wire::InstrumentKind::Etf,
-        tantra_core::InstrumentKind::Bond => tantra_runtime_api::wire::InstrumentKind::Bond,
-        tantra_core::InstrumentKind::Ipo => tantra_runtime_api::wire::InstrumentKind::Ipo,
-        tantra_core::InstrumentKind::Fx => tantra_runtime_api::wire::InstrumentKind::Fx,
-        tantra_core::InstrumentKind::MutualFund => {
-            tantra_runtime_api::wire::InstrumentKind::MutualFund
-        }
-        // The wire enum has no `Commodity`.
-        tantra_core::InstrumentKind::Commodity | tantra_core::InstrumentKind::Other => {
-            tantra_runtime_api::wire::InstrumentKind::Other
-        }
-    }
-}
-
 /// Converts a `tantra-feed` reference-data record (this crate's instrument master port still
 /// answers in that shape; see `state.rs`'s module doc) to the `tantra_runtime_api::wire::Instrument`
 /// read model `GET /instruments` actually serializes. `lot_size`/`tick_size` are exact
@@ -64,7 +40,7 @@ fn to_api_instrument(
 ) -> tantra_runtime_api::wire::Instrument {
     tantra_runtime_api::wire::Instrument::new(
         instrument.id().clone(),
-        to_api_kind(instrument.kind()),
+        instrument.kind(),
         instrument.currency(),
         instrument.lot_size(),
         instrument.tick_size(),

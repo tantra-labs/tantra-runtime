@@ -162,8 +162,12 @@ async fn a_key_placed_before_a_restart_replays_after_it() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"]["order_id"], order_id);
     assert_eq!(
-        body["data"]["quantity"],
-        json!(25.0),
+        body["data"]["quantity"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::from(25),
         "the first answer, not a new order"
     );
     assert_eq!(row_count(&second).await, 1);
@@ -203,7 +207,14 @@ async fn a_second_replica_replays_the_first_answer_and_places_nothing() {
     let (status, replay) = call(&b, Method::POST, "/orders", Some(placement("K", 75.0))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay["data"]["order_id"], first["data"]["order_id"]);
-    assert_eq!(replay["data"]["quantity"], json!(25.0));
+    assert_eq!(
+        replay["data"]["quantity"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::from(25)
+    );
     assert_eq!(row_count(&b).await, 1);
 
     // Another caller's key is a 409.

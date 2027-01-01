@@ -174,7 +174,14 @@ async fn post_order_flows_to_sim_only() {
         json!({"symbol": "X", "exchange": "NSE"})
     );
     assert_eq!(orders[0]["side"], json!("buy"));
-    assert_eq!(orders[0]["quantity"], json!(25.0));
+    assert_eq!(
+        orders[0]["quantity"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::from(25)
+    );
     assert_eq!(orders[0]["status"], json!("filled"));
 }
 

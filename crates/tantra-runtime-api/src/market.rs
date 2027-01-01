@@ -298,23 +298,24 @@ impl InstrumentsQuery {
     }
 }
 
-/// Parses the `{id}` path segment, `SYMBOL.EXCHANGE`, splitting on the last dot.
+/// Parses the `{id}` path segment: canonical `EXCHANGE:SYMBOL` first, then the legacy
+/// `SYMBOL.EXCHANGE` (split on the last dot).
 ///
-/// The exchange must be one of NSE, BSE or MCX; the canonical string form of
-/// the parsed id is `EXCHANGE:SYMBOL` ([`InstrumentId`]'s `Display`), which is
-/// what responses and the screener universe use.
+/// The exchange must be a known one (NSE, BSE or MCX); the canonical string form of the
+/// parsed id is `EXCHANGE:SYMBOL` ([`InstrumentId`]'s `Display`), which is what responses and
+/// the screener universe use (tantra-runtime gap 0079, plan 0020).
 pub fn parse_instrument_id(text: &str) -> Result<InstrumentId, ErrorDetail> {
-    let (symbol, exchange) = match text.rsplit_once('.') {
-        Some((symbol, exchange)) if !symbol.is_empty() && !exchange.is_empty() => {
+    let (symbol, exchange) = match text.split_once(':') {
+        Some((exchange, symbol)) if !symbol.is_empty() && !exchange.is_empty() => {
             (symbol, exchange)
         }
-        _ => {
-            return Err(invalid(
-                "id",
-                "invalid_instrument_id",
-                format!("instrument id {text:?} is not SYMBOL.EXCHANGE"),
-            ));
-        }
+        Some(_) => return Err(not_canonical(text)),
+        None => match text.rsplit_once('.') {
+            Some((symbol, exchange)) if !symbol.is_empty() && !exchange.is_empty() => {
+                (symbol, exchange)
+            }
+            _ => return Err(not_canonical(text)),
+        },
     };
     let exchange = Exchange::from_str(exchange).map_err(|_| {
         invalid(
@@ -332,10 +333,18 @@ pub fn parse_instrument_id(text: &str) -> Result<InstrumentId, ErrorDetail> {
     })
 }
 
+fn not_canonical(text: &str) -> ErrorDetail {
+    invalid(
+        "id",
+        "invalid_instrument_id",
+        format!("instrument id {text:?} is not EXCHANGE:SYMBOL"),
+    )
+}
+
 /// Wire object for one reference instrument (`GET /instruments/{id}`).
 ///
 /// `id` is the canonical display string (`NSE:INFY`), `kind` a snake_case kind name
-/// (`equity`, `etf`, `bond`, `ipo`, `future`, `option`, `fx`, `index`, `mutual_fund`, `other`),
+/// (`equity`, `etf`, `bond`, `ipo`, `future`, `option`, `fx`, `index`, `mutual_fund`, `commodity`, `other`),
 /// `currency` the ISO code (`INR`), and `lot_size`/`tick_size` decimal strings
 /// (tantra-runtime gap 0079, plan 0020).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -366,6 +375,7 @@ pub fn instrument_dto(instrument: &Instrument) -> InstrumentDto {
         InstrumentKind::Fx => "fx",
         InstrumentKind::Index => "index",
         InstrumentKind::MutualFund => "mutual_fund",
+        InstrumentKind::Commodity => "commodity",
         InstrumentKind::Other => "other",
     };
     InstrumentDto {

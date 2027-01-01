@@ -501,7 +501,7 @@ fn table() -> RouteTable {
             "Basket staged in the approval queue",
         )
         .get("/orders", get_orders, TRADE)
-        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrdersResponse>(
+        .with_enveloped_response::<tantra_runtime_api::responses::OrdersResponse>(
             "The caller's ledger orders, oldest first",
         )
         .get("/orders/:id/fills", get_order_fills, READ)
@@ -534,21 +534,21 @@ fn table() -> RouteTable {
         // Trade-performance journal (distinct from run/backtest journals and
         // the operator journal): backed by tantra-ledger-performance.
         .get("/trade-journal/accounts", get_trade_journal_accounts, READ)
-        .with_enveloped_response::<crate::trade_journal::JournalAccountsResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::JournalAccountsResponse>(
             "Journal accounts",
         )
         .post("/trade-journal/accounts", post_trade_journal_account, TRADE)
-        .with_request_schema::<crate::trade_journal::CreateAccountRequest>()
-        .with_enveloped_response_status::<crate::trade_journal::JournalAccountCreatedDto>(
+        .with_request_schema::<tantra_runtime_api::trade_journal::CreateAccountRequest>()
+        .with_enveloped_response_status::<tantra_runtime_api::trade_journal::JournalAccountCreatedDto>(
             "201",
             "The created journal account",
         )
         .get("/trade-journal/overview", get_trade_journal_overview, READ)
-        .with_enveloped_response::<crate::trade_journal::OverviewResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::OverviewResponse>(
             "Performance metrics and edge score",
         )
         .get("/trade-journal/trades", get_trade_journal_trades, READ)
-        .with_enveloped_response::<crate::trade_journal::TradesListResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::TradesListResponse>(
             "Closed trades, cursor-paginated",
         )
         .patch(
@@ -556,26 +556,26 @@ fn table() -> RouteTable {
             patch_trade_journal_trade,
             TRADE,
         )
-        .with_request_schema::<crate::trade_journal::PatchTradeRequest>()
-        .with_enveloped_response::<crate::trade_journal::TradeAnnotationDto>(
+        .with_request_schema::<tantra_runtime_api::trade_journal::PatchTradeRequest>()
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::TradeAnnotationDto>(
             "The updated trade annotation",
         )
         .get("/trade-journal/calendar", get_trade_journal_calendar, READ)
-        .with_enveloped_response::<crate::trade_journal::CalendarResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::CalendarResponse>(
             "Daily P&L calendar for a month",
         )
         .get("/trade-journal/notes", get_trade_journal_notes, READ)
-        .with_enveloped_response::<crate::trade_journal::NotesListResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::NotesListResponse>(
             "Day-keyed journal notes",
         )
         .post("/trade-journal/notes", post_trade_journal_note, TRADE)
-        .with_request_schema::<crate::trade_journal::CreateNoteRequest>()
-        .with_enveloped_response_status::<crate::trade_journal::JournalNoteSavedResponse>(
+        .with_request_schema::<tantra_runtime_api::trade_journal::CreateNoteRequest>()
+        .with_enveloped_response_status::<tantra_runtime_api::trade_journal::JournalNoteSavedResponse>(
             "201",
             "Note saved",
         )
         .get("/trade-journal/compare", get_trade_journal_compare, READ)
-        .with_enveloped_response::<crate::trade_journal::CompareResponse>(
+        .with_enveloped_response::<tantra_runtime_api::trade_journal::CompareResponse>(
             "Two-account or prior-period comparison",
         )
         // Paper-exchange live socket: accepts place/cancel order commands.

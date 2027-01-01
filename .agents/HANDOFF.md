@@ -5,6 +5,7 @@
 
 ## Open gaps (order: root plan 0027)
 
+- Plan 0020 (root plan 0037 step 53): gap 0079 items 1-2 done (2027-01-01, `56fd569`..wave 3): wire `v2`, zero `AnyValue` in `openapi.v2.json` enforced by `openapi_conformance`, responses declare `ResponseEnvelope<T>`, raw transports marked; canonical `OrderDto` with decimal-string quantities/prices + `product` (wire change), core `InstrumentKind` (`commodity`), `EXCHANGE:SYMBOL` path ids (legacy `SYMBOL.EXCHANGE` still accepted), journal DTOs in `tantra_runtime_api::trade_journal`. Left in 0079: broker order ids/variety/algo on `OrderDto` (with 0080), approval-queue id form, dropping the legacy path fallback. Next: gap 0080 (routes), then 0081 (mode-aware `/stream`).
 - Operator-blocked: `0053` item 3 (Dhan credentials/accounts/opening cash, watched live trial),
   `0054` (risk reference data vs real NSE).
 - `0055` live broker path for Python `LiveContext`; `0074` OTLP export (config wired, crate not yet

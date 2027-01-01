@@ -1544,7 +1544,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "ResponseEnvelope_for_LedgerOrderDto",
+                  "title": "ResponseEnvelope_for_OrderDto",
                   "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
                   "type": "object",
                   "properties": {
@@ -1557,7 +1557,7 @@
                       "description": "The payload; absent on a failure.",
                       "anyOf": [
                         {
-                          "$ref": "#/definitions/LedgerOrderDto"
+                          "$ref": "#/definitions/OrderDto"
                         },
                         {
                           "type": "null"
@@ -4320,7 +4320,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "ResponseEnvelope_for_LedgerOrdersResponse",
+                  "title": "ResponseEnvelope_for_OrdersResponse",
                   "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
                   "type": "object",
                   "properties": {
@@ -4333,7 +4333,7 @@
                       "description": "The payload; absent on a failure.",
                       "anyOf": [
                         {
-                          "$ref": "#/definitions/LedgerOrdersResponse"
+                          "$ref": "#/definitions/OrdersResponse"
                         },
                         {
                           "type": "null"
@@ -4821,7 +4821,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "ResponseEnvelope_for_LedgerOrderDto",
+                  "title": "ResponseEnvelope_for_OrderDto",
                   "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
                   "type": "object",
                   "properties": {
@@ -4834,7 +4834,7 @@
                       "description": "The payload; absent on a failure.",
                       "anyOf": [
                         {
-                          "$ref": "#/definitions/LedgerOrderDto"
+                          "$ref": "#/definitions/OrderDto"
                         },
                         {
                           "type": "null"
@@ -21873,7 +21873,7 @@
         }
       },
       "InstrumentDto": {
-        "description": "Wire object for one reference instrument (`GET /instruments/{id}`).\n\n`id` is the canonical display string (`NSE:INFY`), `kind` a snake_case kind name (`equity`, `etf`, `bond`, `ipo`, `future`, `option`, `fx`, `index`, `mutual_fund`, `other`), `currency` the ISO code (`INR`), and `lot_size`/`tick_size` decimal strings (tantra-runtime gap 0079, plan 0020).",
+        "description": "Wire object for one reference instrument (`GET /instruments/{id}`).\n\n`id` is the canonical display string (`NSE:INFY`), `kind` a snake_case kind name (`equity`, `etf`, `bond`, `ipo`, `future`, `option`, `fx`, `index`, `mutual_fund`, `commodity`, `other`), `currency` the ISO code (`INR`), and `lot_size`/`tick_size` decimal strings (tantra-runtime gap 0079, plan 0020).",
         "type": "object",
         "required": [
           "currency",
@@ -21944,10 +21944,10 @@
       },
       "InstrumentKind": {
         "title": "InstrumentKind",
-        "description": "The instrument kind a reference instrument carries (`GET /instruments`).",
+        "description": "Broad instrument classification.",
         "oneOf": [
           {
-            "description": "Ordinary share.",
+            "description": "Cash equity.",
             "type": "string",
             "enum": [
               "equity"
@@ -21961,14 +21961,14 @@
             ]
           },
           {
-            "description": "Bond.",
+            "description": "Bond / debt security.",
             "type": "string",
             "enum": [
               "bond"
             ]
           },
           {
-            "description": "IPO allotment.",
+            "description": "Initial public offering allotment.",
             "type": "string",
             "enum": [
               "ipo"
@@ -21989,14 +21989,14 @@
             ]
           },
           {
-            "description": "Foreign exchange.",
+            "description": "Foreign-exchange pair.",
             "type": "string",
             "enum": [
               "fx"
             ]
           },
           {
-            "description": "Index (not directly tradable).",
+            "description": "Index (not directly tradable; underlying for derivatives).",
             "type": "string",
             "enum": [
               "index"
@@ -22010,7 +22010,14 @@
             ]
           },
           {
-            "description": "Anything else.",
+            "description": "Commodity (spot or non-derivative commodity instrument).",
+            "type": "string",
+            "enum": [
+              "commodity"
+            ]
+          },
+          {
+            "description": "Anything not covered by the other kinds.",
             "type": "string",
             "enum": [
               "other"
@@ -22435,110 +22442,6 @@
           }
         }
       },
-      "LedgerOrderDto": {
-        "description": "One order as the write ledger serializes it (`GET /orders`, `GET /orders/{id}`, order events, `POST /orders`).\n\nThe ledger wire emits quantities and prices as JSON numbers, not decimal strings. The fields are `Decimal` (no floats in Rust) serialized as JSON numbers to mirror that existing wire; moving it to string decimals is the canonical `OrderDto` item of tantra-runtime gap 0079 (plan 0020).",
-        "type": "object",
-        "required": [
-          "created_at",
-          "filled_qty",
-          "instrument_id",
-          "order_id",
-          "order_type",
-          "quantity",
-          "side",
-          "status"
-        ],
-        "properties": {
-          "avg_fill_price": {
-            "description": "Average fill price (JSON number), if any fill.",
-            "default": null,
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double"
-          },
-          "created_at": {
-            "description": "Row creation time.",
-            "type": "string",
-            "format": "date-time"
-          },
-          "filled_at": {
-            "description": "Time of the last fill.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "filled_qty": {
-            "description": "Filled quantity (JSON number).",
-            "type": "number",
-            "format": "double"
-          },
-          "instrument_id": {
-            "description": "Instrument traded.",
-            "allOf": [
-              {
-                "$ref": "#/definitions/InstrumentId"
-              }
-            ]
-          },
-          "order_id": {
-            "description": "Ledger key (the order's idempotency key).",
-            "type": "string"
-          },
-          "order_type": {
-            "description": "Order type.",
-            "allOf": [
-              {
-                "$ref": "#/definitions/LedgerOrderTypeDto"
-              }
-            ]
-          },
-          "price": {
-            "description": "Limit price (JSON number), if any.",
-            "default": null,
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double"
-          },
-          "quantity": {
-            "description": "Ordered quantity (JSON number).",
-            "type": "number",
-            "format": "double"
-          },
-          "reject_reason": {
-            "description": "Rejection detail, when rejected.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/LedgerRejectReasonDto"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "side": {
-            "description": "Lowercase `buy` or `sell`.",
-            "allOf": [
-              {
-                "$ref": "#/definitions/LedgerSideDto"
-              }
-            ]
-          },
-          "status": {
-            "description": "Lifecycle status.",
-            "allOf": [
-              {
-                "$ref": "#/definitions/LedgerOrderStatusDto"
-              }
-            ]
-          }
-        }
-      },
       "LedgerOrderStatusDto": {
         "description": "Lifecycle status of a write-ledger row.\n\ntantra-runtime gap 0079, plan 0020.",
         "oneOf": [
@@ -22670,22 +22573,6 @@
             "additionalProperties": false
           }
         ]
-      },
-      "LedgerOrdersResponse": {
-        "description": "`GET /orders` data.\n\ntantra-runtime gap 0079, plan 0020.",
-        "type": "object",
-        "required": [
-          "orders"
-        ],
-        "properties": {
-          "orders": {
-            "description": "The caller's ledger rows, oldest first.",
-            "type": "array",
-            "items": {
-              "$ref": "#/definitions/LedgerOrderDto"
-            }
-          }
-        }
       },
       "LedgerRejectReasonDto": {
         "description": "Why a ledger row was rejected.\n\ntantra-runtime gap 0079, plan 0020.",
@@ -25023,6 +24910,115 @@
           }
         }
       },
+      "OrderDto": {
+        "description": "The canonical order read model: `GET /orders`, `GET /orders/{id}`, `POST /orders` and order events.\n\nQuantities and prices are decimal strings (never JSON numbers). `client_order_id`, `exchange_order_id`, `variety` and `algo_id` join with the broker routes of tantra-runtime gap 0080. tantra-runtime gap 0079, plan 0020.",
+        "type": "object",
+        "required": [
+          "created_at",
+          "filled_qty",
+          "instrument_id",
+          "order_id",
+          "order_type",
+          "product",
+          "quantity",
+          "side",
+          "status"
+        ],
+        "properties": {
+          "avg_fill_price": {
+            "description": "Average fill price (decimal string), if any fill.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Row creation time.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "filled_at": {
+            "description": "Time of the last fill.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "filled_qty": {
+            "description": "Filled quantity (decimal string).",
+            "type": "string"
+          },
+          "instrument_id": {
+            "description": "Instrument traded.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/InstrumentId"
+              }
+            ]
+          },
+          "order_id": {
+            "description": "Ledger key (the order's idempotency key).",
+            "type": "string"
+          },
+          "order_type": {
+            "description": "Order type.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/LedgerOrderTypeDto"
+              }
+            ]
+          },
+          "price": {
+            "description": "Limit price (decimal string), if any.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product": {
+            "description": "Holding product (`intraday`, `delivery`, ...).",
+            "allOf": [
+              {
+                "$ref": "#/definitions/Product"
+              }
+            ]
+          },
+          "quantity": {
+            "description": "Ordered quantity (decimal string).",
+            "type": "string"
+          },
+          "reject_reason": {
+            "description": "Rejection detail, when rejected.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LedgerRejectReasonDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "side": {
+            "description": "Lowercase `buy` or `sell`.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/LedgerSideDto"
+              }
+            ]
+          },
+          "status": {
+            "description": "Lifecycle status.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/LedgerOrderStatusDto"
+              }
+            ]
+          }
+        }
+      },
       "OrderEventDto": {
         "description": "One order row change in the `GET /orders/events` feed.\n\ntantra-runtime gap 0079, plan 0020.",
         "type": "object",
@@ -25035,7 +25031,7 @@
             "description": "The row after the change.",
             "allOf": [
               {
-                "$ref": "#/definitions/LedgerOrderDto"
+                "$ref": "#/definitions/OrderDto"
               }
             ]
           },
@@ -25387,6 +25383,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "OrdersResponse": {
+        "description": "`GET /orders` data: the caller's ledger rows, oldest first.\n\ntantra-runtime gap 0079, plan 0020.",
+        "type": "object",
+        "required": [
+          "orders"
+        ],
+        "properties": {
+          "orders": {
+            "description": "Orders matching the query.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/OrderDto"
+            }
+          }
+        }
       },
       "OutlierAnalysis": {
         "description": "Survivability Outlier bundle for Tab 2.",
@@ -26573,7 +26585,7 @@
             "description": "The order the ledger now holds.",
             "allOf": [
               {
-                "$ref": "#/definitions/LedgerOrderDto"
+                "$ref": "#/definitions/OrderDto"
               }
             ]
           }
@@ -30987,106 +30999,6 @@
           }
         }
       },
-      "ResponseEnvelope_for_LedgerOrderDto": {
-        "title": "ResponseEnvelope_for_LedgerOrderDto",
-        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
-        "type": "object",
-        "properties": {
-          "api_version": {
-            "description": "The API version the server answered under.",
-            "default": "v2",
-            "type": "string"
-          },
-          "data": {
-            "description": "The payload; absent on a failure.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/LedgerOrderDto"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error": {
-            "description": "The failure; absent on a success.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ErrorDetail"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "meta": {
-            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/EnvelopeMeta"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "schema_version": {
-            "description": "The wire schema version the payload was written against.",
-            "default": "4",
-            "type": "string"
-          }
-        }
-      },
-      "ResponseEnvelope_for_LedgerOrdersResponse": {
-        "title": "ResponseEnvelope_for_LedgerOrdersResponse",
-        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
-        "type": "object",
-        "properties": {
-          "api_version": {
-            "description": "The API version the server answered under.",
-            "default": "v2",
-            "type": "string"
-          },
-          "data": {
-            "description": "The payload; absent on a failure.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/LedgerOrdersResponse"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error": {
-            "description": "The failure; absent on a success.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ErrorDetail"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "meta": {
-            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
-            "anyOf": [
-              {
-                "$ref": "#/definitions/EnvelopeMeta"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "schema_version": {
-            "description": "The wire schema version the payload was written against.",
-            "default": "4",
-            "type": "string"
-          }
-        }
-      },
       "ResponseEnvelope_for_MarketCalendarResponse": {
         "title": "ResponseEnvelope_for_MarketCalendarResponse",
         "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
@@ -31330,6 +31242,56 @@
           }
         }
       },
+      "ResponseEnvelope_for_OrderDto": {
+        "title": "ResponseEnvelope_for_OrderDto",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v2",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrderDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
       "ResponseEnvelope_for_OrderEventsPageDto": {
         "title": "ResponseEnvelope_for_OrderEventsPageDto",
         "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
@@ -31395,6 +31357,56 @@
             "anyOf": [
               {
                 "$ref": "#/definitions/OrderFillsResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "description": "The failure; absent on a success.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Response metadata (provenance, pagination cursor); absent when unset. tantra-runtime gap 0079, plan 0020.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EnvelopeMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_version": {
+            "description": "The wire schema version the payload was written against.",
+            "default": "4",
+            "type": "string"
+          }
+        }
+      },
+      "ResponseEnvelope_for_OrdersResponse": {
+        "title": "ResponseEnvelope_for_OrdersResponse",
+        "description": "The response envelope every transport wraps a payload in (ADR 0012).\n\nA success carries `data`; a failure carries `error`. Both are optional on the wire so a payload from a newer server (extra fields, both absent) still parses for an older client.",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The API version the server answered under.",
+            "default": "v2",
+            "type": "string"
+          },
+          "data": {
+            "description": "The payload; absent on a failure.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OrdersResponse"
               },
               {
                 "type": "null"

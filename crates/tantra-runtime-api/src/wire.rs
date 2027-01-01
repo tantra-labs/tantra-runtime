@@ -542,7 +542,7 @@ pub enum Event {
     /// An aggregated OHLCV bar.
     Bar(Bar),
     /// An order state change.
-    Order(Order),
+    Order(OrderRequest),
     /// An execution fill.
     Fill(Trade),
     /// A named scalar metric, e.g. an equity mark.
@@ -649,9 +649,6 @@ impl QuoteTick {
         self
     }
 }
-
-/// The order read model (`GET /orders`): a placed order as the ledger holds it.
-pub type Order = OrderRequest;
 
 /// The trade read model (`GET /trades` and the journal fill records): one realized execution.
 ///
@@ -791,33 +788,9 @@ pub struct ValidationBlock {
     pub number_of_trials: Option<u64>,
 }
 
-/// The instrument kind a reference instrument carries (`GET /instruments`).
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum InstrumentKind {
-    /// Ordinary share.
-    Equity,
-    /// Exchange-traded fund.
-    Etf,
-    /// Bond.
-    Bond,
-    /// IPO allotment.
-    Ipo,
-    /// Futures contract.
-    Future,
-    /// Options contract.
-    Option,
-    /// Foreign exchange.
-    Fx,
-    /// Index (not directly tradable).
-    Index,
-    /// Mutual fund unit.
-    MutualFund,
-    /// Anything else.
-    Other,
-}
+/// The instrument kind a reference instrument carries (`GET /instruments`): the canonical core
+/// kind (tantra-runtime gap 0079, plan 0020).
+pub use tantra_core::InstrumentKind;
 
 /// The reference-data read model (`GET /instruments`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

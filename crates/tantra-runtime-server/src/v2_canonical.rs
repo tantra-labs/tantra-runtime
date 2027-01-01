@@ -30,7 +30,7 @@ fn v2_only_table() -> RouteTable {
             "Order row changes after the cursor",
         )
         .get("/orders/:id", orders::get_order_by_id, TRADE)
-        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>("The ledger row")
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrderDto>("The ledger row")
         .post("/orders/:id/cancel", orders::delete_order, TRADE)
         .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::OrderCancelResponse>(
@@ -46,7 +46,7 @@ fn v2_only_table() -> RouteTable {
             ADMIN,
         )
         .without_request_body()
-        .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>(
+        .with_enveloped_response::<tantra_runtime_api::order_flow::OrderDto>(
             "The order placed on approval",
         )
         .post(

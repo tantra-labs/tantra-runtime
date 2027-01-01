@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tantra_core::{InstrumentId, Price, Quantity};
+use tantra_core::{InstrumentId, Price, Product, Quantity};
 
 use crate::wire::ErrorCode;
 
@@ -34,7 +34,7 @@ pub enum PlaceOrderResponse {
     /// The order was held in the approval queue.
     Queued(QueuedOrderResponse),
     /// The order the ledger now holds.
-    Placed(Box<LedgerOrderDto>),
+    Placed(Box<OrderDto>),
 }
 
 /// `POST /orders/{id}/cancel` data.
@@ -122,7 +122,7 @@ pub struct OrderEventDto {
     /// Strictly increasing event number, starting at 1.
     pub seq: u64,
     /// The row after the change.
-    pub order: LedgerOrderDto,
+    pub order: OrderDto,
 }
 
 /// `GET /orders/events` data.
@@ -276,15 +276,14 @@ pub struct LedgerRejectReasonDto {
     pub message: String,
 }
 
-/// One order as the write ledger serializes it (`GET /orders`, `GET /orders/{id}`, order
-/// events, `POST /orders`).
+/// The canonical order read model: `GET /orders`, `GET /orders/{id}`, `POST /orders` and order
+/// events.
 ///
-/// The ledger wire emits quantities and prices as JSON numbers, not decimal strings. The fields
-/// are `Decimal` (no floats in Rust) serialized as JSON numbers to mirror that existing wire;
-/// moving it to string decimals is the canonical `OrderDto` item of tantra-runtime gap 0079
-/// (plan 0020).
+/// Quantities and prices are decimal strings (never JSON numbers). `client_order_id`,
+/// `exchange_order_id`, `variety` and `algo_id` join with the broker routes of tantra-runtime
+/// gap 0080. tantra-runtime gap 0079, plan 0020.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct LedgerOrderDto {
+pub struct OrderDto {
     /// Ledger key (the order's idempotency key).
     pub order_id: String,
     /// Instrument traded.
@@ -293,25 +292,27 @@ pub struct LedgerOrderDto {
     pub side: LedgerSideDto,
     /// Order type.
     pub order_type: LedgerOrderTypeDto,
-    /// Ordered quantity (JSON number).
-    #[serde(with = "rust_decimal::serde::float")]
-    #[schemars(with = "f64")]
+    /// Holding product (`intraday`, `delivery`, ...).
+    pub product: Product,
+    /// Ordered quantity (decimal string).
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schemars(with = "String")]
     pub quantity: Decimal,
-    /// Limit price (JSON number), if any.
-    #[serde(default, with = "rust_decimal::serde::float_option")]
-    #[schemars(with = "Option<f64>")]
+    /// Limit price (decimal string), if any.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schemars(with = "Option<String>")]
     pub price: Option<Decimal>,
     /// Row creation time.
     pub created_at: DateTime<Utc>,
     /// Lifecycle status.
     pub status: LedgerOrderStatusDto,
-    /// Filled quantity (JSON number).
-    #[serde(with = "rust_decimal::serde::float")]
-    #[schemars(with = "f64")]
+    /// Filled quantity (decimal string).
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schemars(with = "String")]
     pub filled_qty: Decimal,
-    /// Average fill price (JSON number), if any fill.
-    #[serde(default, with = "rust_decimal::serde::float_option")]
-    #[schemars(with = "Option<f64>")]
+    /// Average fill price (decimal string), if any fill.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schemars(with = "Option<String>")]
     pub avg_fill_price: Option<Decimal>,
     /// Time of the last fill.
     pub filled_at: Option<DateTime<Utc>>,
@@ -329,13 +330,4 @@ pub enum LedgerSideDto {
     Buy,
     /// Sell.
     Sell,
-}
-
-/// `GET /orders` data.
-///
-/// tantra-runtime gap 0079, plan 0020.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct LedgerOrdersResponse {
-    /// The caller's ledger rows, oldest first.
-    pub orders: Vec<LedgerOrderDto>,
 }

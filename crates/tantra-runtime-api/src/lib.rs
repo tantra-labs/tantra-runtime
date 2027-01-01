@@ -43,6 +43,7 @@ pub mod shared_ledger;
 pub mod strategies;
 pub mod strategy_ir;
 pub mod strategy_loop;
+pub mod trade_journal;
 pub mod trade_plan;
 pub mod universes;
 pub mod verify;
