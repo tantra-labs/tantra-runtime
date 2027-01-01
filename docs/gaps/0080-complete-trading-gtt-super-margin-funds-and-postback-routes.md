@@ -27,3 +27,15 @@ The initial `/api/v2` surface covered research/studies, portfolio accounting, an
 1. Type `OrdersRequest` against `tantra-core` (`core 0024`) including `trigger_price`, `variety`, `disclosed_qty`, and `AlgoId`.
 2. Implement and scope-gate the C1, C4–C10 routes in `tantra-runtime-server` delegating to `tantra-exec` (`exec 0021, 0022`), `tantra-market` (`market 0029, 0030`), `tantra-risk` (`risk 0021, 0022`), and `tantra-ledger` (`ledger 0032, 0033`), ensuring `semi_auto` approval mode never queues stale cancels/modifies.
 3. Regenerate `openapi.v2.json` + all 5 clients and verify with integration tests in `crates/tantra-runtime-server/tests/` (`make prod`).
+
+## Progress
+
+Waves (2027-01-01; items 3-4 are folded into the waves whose routes need them):
+
+- **W1 typed `OrdersRequest`** (planned): `side` (`OrderSideDto`, lowercase `buy`/`sell`; was `LedgerSideDto`), `order_type` (`OrderKindDto`: `market`/`limit`/`stop_market`/`stop_limit`), `tif` (`TimeInForceDto`: `day`/`ioc`/`gtc`; today the paper route ignores `tif` and stores every row as `Day`, and `fok` was documented but never supported), new `trigger_price` (stop-limit gets a real limit distinct from its trigger; a stop order without `trigger_price` keeps the legacy `price` = trigger form), `variety` (core `OrderVariety`; the paper route takes only `regular`, others refused with 422), `disclosed_qty` (validated `0 < d <= qty`; no effect on paper fills). Stored approval rows with a legacy unknown `tif` decode as `day` (what the old server did). `algo_id` stays with gap 0075, `account_id` with the live books wave.
+- **W2** `PATCH /orders/{id}` (modify through `RiskGate::check_modify` + `RestingOrderSnapshot`) and `POST /orders/cancel-all`; `semi_auto` never queues cancels/modifies.
+- **W3** books: `GET /funds`, `/positions`, `/holdings`, `/trades`, `POST /positions/convert`.
+- **W4** `POST /margins/{orders,basket}`, `GET|POST /kill-switch` (scoped), restricted scrips.
+- **W5** `/gtt` CRUD, `/orders/super`, `/orders/options-multi`, `/orders/smart`, `/orders/split` (ledger plan 0008 OMS adoption: `OrderSpec`, `ReplaceDelta`, GTT book, OCO).
+- **W6** `/options/{expiries,resolve,greeks,synthetic-future,payoff,expired-bars}`.
+- **W7** `/sessions/{broker}/*`, `/edis/authorizations`, `/strategies/runs/*` (mandatory `mode`), `POST /postbacks/{broker}`.
