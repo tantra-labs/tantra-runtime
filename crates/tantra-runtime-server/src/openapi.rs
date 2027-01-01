@@ -110,9 +110,18 @@ pub struct Operation {
     pub summary: String,
     pub operation_id: String,
     pub parameters: Vec<Parameter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body: Option<RequestBody>,
     pub responses: BTreeMap<String, Response>,
     pub security: Vec<SecurityRequirement>,
+    /// Non-JSON transport marker (`websocket`, `json-rpc`, `sse`); tantra-runtime gap 0079,
+    /// plan 0020.
+    #[serde(
+        rename = "x-tantra-transport",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transport: Option<String>,
     /// Request-body cap in bytes, from the route registry (POST/PUT/PATCH only).
     #[serde(
         rename = "x-tantra-max-body-bytes",
@@ -201,6 +210,7 @@ fn operation(
             },
         )]),
         max_body_bytes: None,
+        transport: None,
         deprecated: false,
         security: vec![SecurityRequirement {
             scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -332,6 +342,59 @@ fn synthesize_operation(entry: &RouteEntry, path: &str) -> Operation {
     )
 }
 
+/// Rewrites `op` for a non-JSON transport: the `200` response names the transport and carries no
+/// JSON content (SSE declares `text/event-stream`), websocket and SSE routes have no request
+/// body, and the operation is marked `x-tantra-transport`. A JSON-RPC route keeps a free-form
+/// request body. tantra-runtime gap 0079, plan 0020.
+fn apply_raw_transport(op: &mut Operation, kind: &str, schemas: &mut BTreeMap<String, Schema>) {
+    op.transport = Some(kind.to_string());
+    let (description, content) = match kind {
+        "websocket" => (
+            "WebSocket upgrade (101 Switching Protocols); frames are not described by this spec"
+                .to_string(),
+            BTreeMap::new(),
+        ),
+        "sse" => (
+            "Server-sent event stream (text/event-stream)".to_string(),
+            BTreeMap::from([(
+                "text/event-stream".to_string(),
+                MediaType {
+                    schema: schema_of::<String>(),
+                },
+            )]),
+        ),
+        _ => (
+            "JSON-RPC 2.0 response (MCP transport); not an API envelope".to_string(),
+            BTreeMap::new(),
+        ),
+    };
+    op.responses.clear();
+    op.responses.insert(
+        "200".to_string(),
+        Response {
+            description,
+            content,
+        },
+    );
+    if kind == "json-rpc" {
+        if op.request_body.is_some() {
+            op.request_body = Some(RequestBody {
+                required: true,
+                content: BTreeMap::from([(
+                    "application/json".to_string(),
+                    MediaType {
+                        schema: register_schema::<tantra_runtime_api::profile::FreeFormJson>(
+                            schemas,
+                        ),
+                    },
+                )]),
+            });
+        }
+    } else {
+        op.request_body = None;
+    }
+}
+
 /// OpenAPI components (schemas, security schemes, etc.).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,6 +439,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -410,6 +474,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -444,6 +509,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["trade".to_string()])]),
@@ -483,13 +549,18 @@ impl OpenApiDocument {
                                 content: BTreeMap::from([(
                                     "application/json".to_string(),
                                     MediaType {
-                                        schema: schema_of::<serde_json::Value>(),
+                                        schema: schema_of::<
+                                            ResponseEnvelope<
+                                                tantra_runtime_api::order_flow::PlaceOrderResponse,
+                                            >,
+                                        >(),
                                     },
                                 )]),
                             },
                         ),
                     ]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["trade".to_string()])]),
@@ -523,6 +594,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1501,6 +1573,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1545,6 +1618,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1587,6 +1661,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1628,6 +1703,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1671,6 +1747,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1715,6 +1792,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1756,6 +1834,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1800,6 +1879,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1842,6 +1922,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1883,6 +1964,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -1924,6 +2006,7 @@ impl OpenApiDocument {
                         },
                     )]),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: vec![SecurityRequirement {
                         scheme: BTreeMap::from([("Bearer".to_string(), vec!["read".to_string()])]),
@@ -2004,10 +2087,6 @@ impl OpenApiDocument {
         schemas.insert("TimeInForce".to_string(), schema_of::<TimeInForce>());
         schemas.insert("RiskLimits".to_string(), schema_of::<RiskLimits>());
         schemas.insert("RiskRefusal".to_string(), schema_of::<RiskRefusal>());
-        schemas.insert(
-            "ResponseEnvelope".to_string(),
-            schema_of::<ResponseEnvelope<serde_json::Value>>(),
-        );
         schemas.insert("ErrorCode".to_string(), schema_of::<ErrorCode>());
         schemas.insert("ErrorDetail".to_string(), schema_of::<ErrorDetail>());
         schemas.insert("QuoteTick".to_string(), schema_of::<QuoteTick>());
@@ -2253,14 +2332,18 @@ impl OpenApiDocument {
                 let description = entry.meta.response_description.unwrap_or("OK").to_string();
                 let content =
                     BTreeMap::from([("application/json".to_string(), MediaType { schema })]);
-                match op.responses.get_mut("200") {
+                let status = entry.meta.response_status.unwrap_or("200");
+                if status != "200" {
+                    op.responses.remove("200");
+                }
+                match op.responses.get_mut(status) {
                     Some(resp) => {
                         resp.description = description;
                         resp.content = content;
                     }
                     None => {
                         op.responses.insert(
-                            "200".to_string(),
+                            status.to_string(),
                             Response {
                                 description,
                                 content,
@@ -2268,6 +2351,12 @@ impl OpenApiDocument {
                         );
                     }
                 }
+            }
+            if entry.meta.no_request_body {
+                op.request_body = None;
+            }
+            if let Some(kind) = entry.meta.transport {
+                apply_raw_transport(&mut op, kind, &mut hand_schemas);
             }
             op.security = match entry.scope {
                 RouteScope::Public => vec![],
@@ -2350,6 +2439,7 @@ impl OpenApiDocument {
             request_body: None,
             responses: responses(any_schema.clone()),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: bearer(),
         });
@@ -2372,6 +2462,7 @@ impl OpenApiDocument {
             request_body: None,
             responses: responses(any_schema.clone()),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: bearer(),
         });
@@ -2403,6 +2494,7 @@ impl OpenApiDocument {
                 }),
                 responses: responses(any_schema.clone()),
                 max_body_bytes: None,
+                transport: None,
                 deprecated: false,
                 security: bearer(),
             });
@@ -2492,6 +2584,7 @@ impl OpenApiDocument {
                     request_body: None,
                     responses: responses("List of caller-owned chat threads", list_schema),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2506,6 +2599,7 @@ impl OpenApiDocument {
                     }),
                     responses: responses("Created chat thread metadata", thread_schema.clone()),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2526,6 +2620,7 @@ impl OpenApiDocument {
                     request_body: None,
                     responses: responses("Thread metadata and message history", detail_schema),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2542,6 +2637,7 @@ impl OpenApiDocument {
                     }),
                     responses: responses("Updated chat thread metadata", thread_schema),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2553,6 +2649,7 @@ impl OpenApiDocument {
                     request_body: None,
                     responses: responses("Deleted chat thread acknowledgement", delete_schema),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2624,6 +2721,7 @@ impl OpenApiDocument {
                         resp_schema,
                     ),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -2722,6 +2820,7 @@ impl OpenApiDocument {
                             schema,
                         ),
                         max_body_bytes: None,
+                        transport: None,
                         deprecated: false,
                         security: bearer(),
                     }),
@@ -2842,6 +2941,7 @@ impl OpenApiDocument {
             request_body: None,
             responses: ok("Matching rows and the next page cursor", scan_schema),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: vec![],
         });
@@ -2863,6 +2963,7 @@ impl OpenApiDocument {
                 rebalance_schema,
             ),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: vec![],
         });
@@ -2902,6 +3003,7 @@ impl OpenApiDocument {
             }),
             responses: ok("Per-leg fee breakdowns", fee_schema),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: vec![],
         });
@@ -2936,6 +3038,7 @@ impl OpenApiDocument {
             request_body: None,
             responses: ok("Realized lots and financial-year totals", cg_schema),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: vec![],
         });
@@ -2985,6 +3088,7 @@ impl OpenApiDocument {
                 },
             )]),
             max_body_bytes: None,
+            transport: None,
             deprecated: false,
             security: vec![],
         });
@@ -3050,6 +3154,7 @@ impl OpenApiDocument {
                         list_schema,
                     ),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),
@@ -3074,6 +3179,7 @@ impl OpenApiDocument {
                         detail_schema,
                     ),
                     max_body_bytes: None,
+                    transport: None,
                     deprecated: false,
                     security: bearer(),
                 }),

@@ -245,7 +245,13 @@ fn table() -> RouteTable {
             "Current broker session lease and outbound egress status",
         )
         .get("/openapi.json", openapi::get_openapi, PUBLIC)
+        .with_response_schema::<tantra_runtime_api::profile::FreeFormJson>(
+            "This OpenAPI 3.1 document",
+        )
         .get("/instruments", market::get_instruments, READ)
+        .with_enveloped_response::<tantra_runtime_api::InstrumentsResponse>(
+            "Instruments passing the query filters",
+        )
         .get("/instruments/:id", market::get_instrument_by_id, READ)
         .with_enveloped_response::<tantra_runtime_api::InstrumentDto>("One reference instrument")
         .get("/quotes", market::get_quotes, READ)
@@ -312,6 +318,9 @@ fn table() -> RouteTable {
             "Profile revision after the delete",
         )
         .get("/portfolio", portfolio::get_portfolio, READ)
+        .with_enveloped_response::<tantra_runtime_api::PortfolioSummaryResponse>(
+            "Valued portfolio summary",
+        )
         .get("/portfolio/accounts", portfolio::get_accounts, READ)
         .with_enveloped_response::<tantra_runtime_api::PortfolioAccountsResponse>("Valued accounts")
         .get("/portfolio/positions", portfolio::get_positions, READ)
@@ -390,6 +399,7 @@ fn table() -> RouteTable {
             AUTHED,
             DOSSIER_VERIFY_BODY_BYTES,
         )
+        .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::ResearchDossierResponse>(
             "The dossier after the receipt re-check",
         )
@@ -461,6 +471,7 @@ fn table() -> RouteTable {
             "Trades reconstructed from the run journal",
         )
         .get("/backtests/:id/events", get_backtest_events, RESEARCH)
+        .raw_transport("sse")
         .post_capped("/sweeps", post_sweeps, RESEARCH, STUDY_BODY_BYTES)
         .with_request_schema::<tantra_runtime_api::SweepRequest>()
         .with_enveloped_response::<tantra_runtime_api::SweepResponse>("The submitted sweep job")
@@ -498,6 +509,7 @@ fn table() -> RouteTable {
             "Fills belonging to the order",
         )
         .post("/positions/close", post_close_positions, TRADE)
+        .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::PositionsCloseResponse>(
             "Closing orders were generated",
         )
@@ -527,7 +539,8 @@ fn table() -> RouteTable {
         )
         .post("/trade-journal/accounts", post_trade_journal_account, TRADE)
         .with_request_schema::<crate::trade_journal::CreateAccountRequest>()
-        .with_enveloped_response::<crate::trade_journal::JournalAccountCreatedDto>(
+        .with_enveloped_response_status::<crate::trade_journal::JournalAccountCreatedDto>(
+            "201",
             "The created journal account",
         )
         .get("/trade-journal/overview", get_trade_journal_overview, READ)
@@ -557,7 +570,10 @@ fn table() -> RouteTable {
         )
         .post("/trade-journal/notes", post_trade_journal_note, TRADE)
         .with_request_schema::<crate::trade_journal::CreateNoteRequest>()
-        .with_enveloped_response::<crate::trade_journal::JournalNoteSavedResponse>("Note saved")
+        .with_enveloped_response_status::<crate::trade_journal::JournalNoteSavedResponse>(
+            "201",
+            "Note saved",
+        )
         .get("/trade-journal/compare", get_trade_journal_compare, READ)
         .with_enveloped_response::<crate::trade_journal::CompareResponse>(
             "Two-account or prior-period comparison",
@@ -565,8 +581,10 @@ fn table() -> RouteTable {
         // Paper-exchange live socket: accepts place/cancel order commands.
         // Chat WebSocket: hits a real LLM, so it requires any valid token.
         .get("/ws/chat", chat_ws_handler, AUTHED)
+        .raw_transport("websocket")
         // ACP agent WebSocket (agent plan 0019 Phase 2): real LLM + tools, any valid token.
         .get("/acp", acp_ws_handler, AUTHED)
+        .raw_transport("websocket")
         // MCP Streamable-HTTP (JSON replies): caller-scoped sessions, plan 0014 B3.
         .post_capped(
             "/mcp",
@@ -574,5 +592,7 @@ fn table() -> RouteTable {
             AUTHED,
             crate::mcp_route::MCP_BODY_BYTES,
         )
+        .raw_transport("json-rpc")
         .delete("/mcp", crate::mcp_route::delete_mcp, AUTHED)
+        .raw_transport("json-rpc")
 }

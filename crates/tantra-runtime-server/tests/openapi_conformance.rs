@@ -114,7 +114,6 @@ fn write_static_artifact() {
 fn wire_schemas_are_registered() {
     let doc = OpenApiDocument::generate();
     for name in [
-        "ResponseEnvelope",
         "ErrorDetail",
         "Profile",
         "QuoteTick",
@@ -459,4 +458,98 @@ fn wave_2c_operations_are_typed() {
         })
         .collect();
     assert!(still.is_empty(), "still AnyValue: {still:?}");
+}
+
+/// tantra-runtime gap 0079, plan 0020 wave 2d: the whole spec is free of the untyped `AnyValue`.
+#[test]
+fn spec_has_no_any_value() {
+    let doc = serde_json::to_string(&OpenApiDocument::generate()).expect("serialize");
+    assert!(
+        !doc.contains("AnyValue"),
+        "AnyValue still present in the spec"
+    );
+    assert!(
+        !OpenApiDocument::v2_json().contains("AnyValue"),
+        "AnyValue still present in the v2 JSON"
+    );
+}
+
+/// tantra-runtime gap 0079, plan 0020 wave 2d: no `null` operation members.
+#[test]
+fn spec_has_no_null_members() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        for (method, op) in item.as_object().expect("path item") {
+            assert!(!op.is_null(), "{method} {path} is null");
+            assert!(
+                !op.as_object()
+                    .expect("operation")
+                    .get("requestBody")
+                    .is_some_and(|b| b.is_null()),
+                "{method} {path} has requestBody: null"
+            );
+        }
+    }
+    assert!(!OpenApiDocument::v2_json().contains("\"requestBody\": null"));
+}
+
+/// tantra-runtime gap 0079, plan 0020 wave 2d: non-JSON transports are marked explicitly.
+#[test]
+fn raw_transport_routes_are_marked() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let want = [
+        ("get", "/acp", "websocket"),
+        ("get", "/ws/chat", "websocket"),
+        ("get", "/stream", "websocket"),
+        ("post", "/mcp", "json-rpc"),
+        ("delete", "/mcp", "json-rpc"),
+        ("get", "/backtests/{id}/events", "sse"),
+    ];
+    for (method, path, kind) in want {
+        assert_eq!(
+            doc["paths"][path][method]["x-tantra-transport"], kind,
+            "{method} {path}"
+        );
+    }
+    let marked = doc["paths"]
+        .as_object()
+        .expect("paths")
+        .values()
+        .flat_map(|i| i.as_object().expect("item").values())
+        .filter(|o| o.get("x-tantra-transport").is_some())
+        .count();
+    assert_eq!(
+        marked,
+        want.len(),
+        "unexpected extra raw-transport operations"
+    );
+    let registry_marked = route_registry()
+        .iter()
+        .filter(|e| e.meta.transport.is_some())
+        .count();
+    assert_eq!(registry_marked, want.len());
+}
+
+/// tantra-runtime gap 0079, plan 0020 wave 2d: every JSON route declares a non-empty 200/201
+/// JSON response.
+#[test]
+fn every_json_route_declares_its_response() {
+    let doc = serde_json::to_value(OpenApiDocument::generate()).expect("serialize");
+    let mut bad = Vec::new();
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        for (method, op) in item.as_object().expect("item") {
+            if op.get("x-tantra-transport").is_some() {
+                continue;
+            }
+            let res = &op["responses"];
+            let schema = ["200", "201"]
+                .iter()
+                .find_map(|s| res[*s]["content"]["application/json"].get("schema"));
+            match schema {
+                Some(s) if s.as_object().is_some_and(|o| !o.is_empty()) => {}
+                _ => bad.push(format!("{} {path}", method.to_uppercase())),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "no JSON response declared: {bad:?}");
 }

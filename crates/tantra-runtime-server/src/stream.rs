@@ -54,7 +54,9 @@ pub(crate) fn v2_only_manifest() -> Vec<RouteEntry> {
 }
 
 fn table() -> RouteTable {
-    RouteTable::new().get("/stream", stream_handler, RouteScope::Required("read"))
+    RouteTable::new()
+        .get("/stream", stream_handler, RouteScope::Required("read"))
+        .raw_transport("websocket")
 }
 
 /// Upgrades to the multiplexed stream socket.

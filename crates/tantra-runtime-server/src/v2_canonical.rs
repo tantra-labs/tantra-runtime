@@ -32,6 +32,7 @@ fn v2_only_table() -> RouteTable {
         .get("/orders/:id", orders::get_order_by_id, TRADE)
         .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>("The ledger row")
         .post("/orders/:id/cancel", orders::delete_order, TRADE)
+        .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::OrderCancelResponse>(
             "Cancel acknowledged",
         )
@@ -44,6 +45,7 @@ fn v2_only_table() -> RouteTable {
             orders::post_approve_order_by_id,
             ADMIN,
         )
+        .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::LedgerOrderDto>(
             "The order placed on approval",
         )
@@ -52,6 +54,7 @@ fn v2_only_table() -> RouteTable {
             orders::post_reject_order_by_id,
             ADMIN,
         )
+        .without_request_body()
         .with_enveloped_response::<tantra_runtime_api::order_flow::ApprovalRejectResponse>(
             "Order rejected",
         )
@@ -90,7 +93,7 @@ fn v2_only_table() -> RouteTable {
         .with_op_id("getFuturesHeatmap")
         .with_summary("Universe-wide futures buildup heatmap and sector aggregation")
         .with_tag("market")
-        .with_response_schema::<tantra_runtime_api::derivatives_lab::FuturesHeatmapResponse>(
+        .with_enveloped_response::<tantra_runtime_api::derivatives_lab::FuturesHeatmapResponse>(
             "Universe-wide futures buildup heatmap inside the v2 envelope",
         )
         .get("/universes", universes::get_universes, READ)
@@ -99,7 +102,7 @@ fn v2_only_table() -> RouteTable {
         .with_op_id("postTradePlan")
         .with_summary("Stateless trade-plan preview over recent daily bars; places no orders")
         .with_tag("research")
-        .with_response_schema::<tantra_runtime_api::TradePlanPreviewResponse>(
+        .with_enveloped_response::<tantra_runtime_api::TradePlanPreviewResponse>(
             "Quantized, risk-sized trade plan and optional detected chart pattern",
         )
         .post("/alerts/rules", alerts::create_alert_rule, AUTHED)
@@ -107,12 +110,15 @@ fn v2_only_table() -> RouteTable {
         .with_summary("Create a caller-scoped group alpha-alert rule")
         .with_tag("alerts")
         .with_request_schema::<tantra_runtime_api::CreateAlertRuleRequest>()
-        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Created group alpha-alert rule")
+        .with_enveloped_response_status::<tantra_runtime_api::AlertRuleDto>(
+            "201",
+            "Created group alpha-alert rule",
+        )
         .get("/alerts/rules", alerts::list_alert_rules, AUTHED)
         .with_op_id("listAlertRules")
         .with_summary("List caller-scoped group alpha-alert rules")
         .with_tag("alerts")
-        .with_response_schema::<tantra_runtime_api::AlertRulesResponse>(
+        .with_enveloped_response::<tantra_runtime_api::AlertRulesResponse>(
             "Caller-scoped group alpha-alert rules",
         )
         .patch("/alerts/rules/:id", alerts::update_alert_rule, AUTHED)
@@ -120,7 +126,9 @@ fn v2_only_table() -> RouteTable {
         .with_summary("Partially update a caller-scoped group alpha-alert rule")
         .with_tag("alerts")
         .with_request_schema::<tantra_runtime_api::UpdateAlertRuleRequest>()
-        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Updated group alpha-alert rule")
+        .with_enveloped_response::<tantra_runtime_api::AlertRuleDto>(
+            "Updated group alpha-alert rule",
+        )
         .delete("/alerts/rules/:id", alerts::delete_alert_rule, AUTHED)
         .with_enveloped_response::<tantra_runtime_api::order_flow::AlertRuleDeletedResponse>(
             "Rule deleted",
@@ -137,12 +145,14 @@ fn v2_only_table() -> RouteTable {
         .with_summary("Snooze a caller-scoped group alpha-alert rule")
         .with_tag("alerts")
         .with_request_schema::<tantra_runtime_api::SnoozeAlertRuleRequest>()
-        .with_response_schema::<tantra_runtime_api::AlertRuleDto>("Snoozed group alpha-alert rule")
+        .with_enveloped_response::<tantra_runtime_api::AlertRuleDto>(
+            "Snoozed group alpha-alert rule",
+        )
         .get("/alerts/presets", alerts::list_alert_presets, READ)
         .with_op_id("listAlertPresets")
         .with_summary("List built-in alpha-alert preset packs")
         .with_tag("alerts")
-        .with_response_schema::<tantra_runtime_api::AlertPresetsResponse>(
+        .with_enveloped_response::<tantra_runtime_api::AlertPresetsResponse>(
             "Built-in alpha-alert preset packs",
         )
         .post(
@@ -154,21 +164,22 @@ fn v2_only_table() -> RouteTable {
         .with_summary("Subscribe to a built-in alpha-alert preset pack")
         .with_tag("alerts")
         .with_request_schema::<tantra_runtime_api::SubscribeAlertPackRequest>()
-        .with_response_schema::<tantra_runtime_api::AlertRuleDto>(
+        .with_enveloped_response_status::<tantra_runtime_api::AlertRuleDto>(
+            "201",
             "Created alert rule from preset pack",
         )
         .get("/alerts/events", alerts::list_alert_events, AUTHED)
         .with_op_id("listAlertEvents")
         .with_summary("List caller-scoped fired group alert events")
         .with_tag("alerts")
-        .with_response_schema::<tantra_runtime_api::AlertEventsResponse>(
+        .with_enveloped_response::<tantra_runtime_api::AlertEventsResponse>(
             "Caller-scoped fired group alert events",
         )
         .get("/alerts/digests", alerts::list_alert_digests, AUTHED)
         .with_op_id("listAlertDigests")
         .with_summary("List caller digest preferences and pending digest alert events")
         .with_tag("alerts")
-        .with_response_schema::<tantra_runtime_api::AlertDigestsResponse>(
+        .with_enveloped_response::<tantra_runtime_api::AlertDigestsResponse>(
             "Digest preferences and pending alert events",
         )
         .post(
@@ -180,14 +191,15 @@ fn v2_only_table() -> RouteTable {
         .with_summary("Update caller notification digest preferences")
         .with_tag("alerts")
         .with_request_schema::<tantra_runtime_api::DigestPreferencesDto>()
-        .with_response_schema::<tantra_runtime_api::DigestPreferencesDto>(
+        .with_enveloped_response::<tantra_runtime_api::DigestPreferencesDto>(
             "Updated digest preferences",
         )
         .post("/alerts/evaluate", alerts::post_evaluate_alerts, AUTHED)
+        .without_request_body()
         .with_op_id("evaluateAlerts")
         .with_summary("Evaluate enabled, non-snoozed group alert rules for the caller")
         .with_tag("alerts")
-        .with_response_schema::<tantra_runtime_api::AlertEventsResponse>(
+        .with_enveloped_response::<tantra_runtime_api::AlertEventsResponse>(
             "Newly fired group alert events",
         )
 }

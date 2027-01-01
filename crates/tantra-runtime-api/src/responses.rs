@@ -365,6 +365,7 @@ pub struct BacktestResponse {
     pub metrics: Option<BacktestMetrics>,
     /// What the run did *not* model, stated explicitly.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<crate::profile::FreeFormJson>")]
     pub assumptions: Option<serde_json::Value>,
     /// Statistical overfitting validation block (E4-S6).
     #[serde(default, skip_serializing_if = "Option::is_none")]

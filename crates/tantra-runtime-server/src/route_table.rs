@@ -41,6 +41,14 @@ pub struct RouteMeta {
     pub response_schema: Option<SchemaRegisterFn>,
     /// Description paired with [`Self::response_schema`].
     pub response_description: Option<&'static str>,
+    /// The handler has no body extractor: the operation declares no request body
+    /// (tantra-runtime gap 0079, plan 0020).
+    pub no_request_body: bool,
+    /// Non-JSON transport (`"websocket"`, `"json-rpc"` or `"sse"`); the operation is marked with
+    /// `x-tantra-transport` (tantra-runtime gap 0079, plan 0020).
+    pub transport: Option<&'static str>,
+    /// HTTP status the success schema is registered under instead of `"200"`.
+    pub response_status: Option<&'static str>,
 }
 
 impl std::fmt::Debug for RouteMeta {
@@ -52,6 +60,9 @@ impl std::fmt::Debug for RouteMeta {
             .field("request_schema", &self.request_schema.is_some())
             .field("response_schema", &self.response_schema.is_some())
             .field("response_description", &self.response_description)
+            .field("no_request_body", &self.no_request_body)
+            .field("transport", &self.transport)
+            .field("response_status", &self.response_status)
             .finish()
     }
 }
@@ -245,6 +256,37 @@ impl RouteTable {
         description: &'static str,
     ) -> Self {
         self.with_response_schema::<tantra_runtime_api::ResponseEnvelope<T>>(description)
+    }
+
+    /// Marks the route as having no request body (its handler reads none).
+    /// tantra-runtime gap 0079, plan 0020.
+    pub(crate) fn without_request_body(mut self) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.no_request_body = true;
+        }
+        self
+    }
+
+    /// Marks the route as a non-JSON transport: `"websocket"`, `"json-rpc"` or `"sse"`.
+    /// tantra-runtime gap 0079, plan 0020.
+    pub(crate) fn raw_transport(mut self, kind: &'static str) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.transport = Some(kind);
+        }
+        self
+    }
+
+    /// Like [`Self::with_enveloped_response`] but registered under `status` (e.g. `"201"`).
+    /// tantra-runtime gap 0079, plan 0020.
+    pub(crate) fn with_enveloped_response_status<T: schemars::JsonSchema>(
+        mut self,
+        status: &'static str,
+        description: &'static str,
+    ) -> Self {
+        if let Some(last) = self.entries.last_mut() {
+            last.meta.response_status = Some(status);
+        }
+        self.with_enveloped_response::<T>(description)
     }
 
     bodyless!(get, "GET", get);
